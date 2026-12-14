@@ -30,7 +30,7 @@ const routeSelectColumns = `id, model_pattern, enabled, routing_mode, mapping_js
 	max_reasoning_effort, max_concurrent, proxy_url, header_override, system_prompt,
 	retry_config, payload_rules, stable_first, stable_first_denominator,
 	stable_first_promote_requests, stable_first_requests, sticky_session, model_group,
-	image_edit_shim, created_at, updated_at`
+	image_edit_shim, fallback_models, created_at, updated_at`
 
 // routeMemberChannelColumns is the one projection of a routing candidate:
 // member routing/pricing facts plus every channel column the relay reads. The
@@ -82,11 +82,13 @@ func scanRoute(scanner interface {
 	var maxConcurrent, stableFirst, stableFirstDenominator, stableFirstPromote, stickySession sql.NullInt64
 	var stableFirstRequests, imageEditShim int
 	var maxReasoning, proxyURL, headerOverride, systemPrompt, retryConfig, payloadRules sql.NullString
+	var fallbackModels sql.NullString
 	if err := scanner.Scan(&r.ID, &r.ModelPattern, &enabled, &r.RoutingMode, &r.MappingJSON, &r.Notes, &singleMemberID, &retryTimes, &channelRetryTimes,
 		&maxReasoning, &maxConcurrent, &proxyURL, &headerOverride, &systemPrompt, &retryConfig, &payloadRules,
-		&stableFirst, &stableFirstDenominator, &stableFirstPromote, &stableFirstRequests, &stickySession, &r.ModelGroup, &imageEditShim, scanTime(&r.CreatedAt), scanTime(&r.UpdatedAt)); err != nil {
+		&stableFirst, &stableFirstDenominator, &stableFirstPromote, &stableFirstRequests, &stickySession, &r.ModelGroup, &imageEditShim, &fallbackModels, scanTime(&r.CreatedAt), scanTime(&r.UpdatedAt)); err != nil {
 		return err
 	}
+	r.FallbackModels = fallbackModels.String
 	r.Enabled = enabled != 0
 	r.ImageEditShim = imageEditShim != 0
 	r.RoutingMode = domain.NormalizeRoutingMode(r.RoutingMode)
@@ -258,8 +260,8 @@ func createRoute(ex sqlExecutor, r *domain.Route) (int64, error) {
 	if r.Enabled {
 		enabled = 1
 	}
-	res, err := ex.Exec(`INSERT INTO routes (model_pattern, enabled, routing_mode, mapping_json, notes, single_member_id, retry_times, channel_retry_times, max_reasoning_effort, max_concurrent, proxy_url, header_override, system_prompt, retry_config, payload_rules, stable_first, stable_first_denominator, stable_first_promote_requests, stable_first_requests, sticky_session, model_group, image_edit_shim) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ModelPattern, enabled, domain.NormalizeRoutingMode(r.RoutingMode), r.MappingJSON, r.Notes, nullableInt64Ptr(r.SingleMemberID), nullableInt(r.RetryTimes), nullableInt(r.ChannelRetryTimes), nullableString(r.MaxReasoningEffort), nullableInt(r.MaxConcurrent), nullableString(r.ProxyURL), nullableString(r.HeaderOverride), nullableString(r.SystemPrompt), nullableString(r.RetryConfig), nullableString(r.PayloadRules), nullableBool(r.StableFirst), nullableInt(r.StableFirstDenominator), nullableInt(r.StableFirstPromoteRequests), r.StableFirstRequests, nullableBool(r.StickySession), strings.TrimSpace(r.ModelGroup), boolInt(r.ImageEditShim))
+	res, err := ex.Exec(`INSERT INTO routes (model_pattern, enabled, routing_mode, mapping_json, notes, single_member_id, retry_times, channel_retry_times, max_reasoning_effort, max_concurrent, proxy_url, header_override, system_prompt, retry_config, payload_rules, stable_first, stable_first_denominator, stable_first_promote_requests, stable_first_requests, sticky_session, model_group, image_edit_shim, fallback_models) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ModelPattern, enabled, domain.NormalizeRoutingMode(r.RoutingMode), r.MappingJSON, r.Notes, nullableInt64Ptr(r.SingleMemberID), nullableInt(r.RetryTimes), nullableInt(r.ChannelRetryTimes), nullableString(r.MaxReasoningEffort), nullableInt(r.MaxConcurrent), nullableString(r.ProxyURL), nullableString(r.HeaderOverride), nullableString(r.SystemPrompt), nullableString(r.RetryConfig), nullableString(r.PayloadRules), nullableBool(r.StableFirst), nullableInt(r.StableFirstDenominator), nullableInt(r.StableFirstPromoteRequests), r.StableFirstRequests, nullableBool(r.StickySession), strings.TrimSpace(r.ModelGroup), boolInt(r.ImageEditShim), strings.TrimSpace(r.FallbackModels))
 	if err != nil {
 		return 0, fmt.Errorf("route create: %w", err)
 	}
@@ -271,8 +273,8 @@ func (s *RouteStore) Update(r *domain.Route) error {
 	if r.Enabled {
 		enabled = 1
 	}
-	_, err := s.db.Exec(`UPDATE routes SET model_pattern=?, enabled=?, routing_mode=?, mapping_json=?, notes=?, single_member_id=?, retry_times=NULLIF(?, ''), channel_retry_times=NULLIF(?, ''), max_reasoning_effort=?, max_concurrent=?, proxy_url=?, header_override=?, system_prompt=?, retry_config=?, payload_rules=?, stable_first=?, stable_first_denominator=?, stable_first_promote_requests=?, stable_first_requests=CASE WHEN ? = 1 AND stable_first IS NOT 1 THEN 0 ELSE ? END, sticky_session=?, model_group=?, image_edit_shim=?, updated_at=datetime('now') WHERE id=?`,
-		r.ModelPattern, enabled, domain.NormalizeRoutingMode(r.RoutingMode), r.MappingJSON, r.Notes, nullableInt64Ptr(r.SingleMemberID), nullableInt(r.RetryTimes), nullableInt(r.ChannelRetryTimes), nullableString(r.MaxReasoningEffort), nullableInt(r.MaxConcurrent), nullableString(r.ProxyURL), nullableString(r.HeaderOverride), nullableString(r.SystemPrompt), nullableString(r.RetryConfig), nullableString(r.PayloadRules), nullableBool(r.StableFirst), nullableInt(r.StableFirstDenominator), nullableInt(r.StableFirstPromoteRequests), boolInt(r.StableFirst != nil && *r.StableFirst), r.StableFirstRequests, nullableBool(r.StickySession), strings.TrimSpace(r.ModelGroup), boolInt(r.ImageEditShim), r.ID)
+	_, err := s.db.Exec(`UPDATE routes SET model_pattern=?, enabled=?, routing_mode=?, mapping_json=?, notes=?, single_member_id=?, retry_times=NULLIF(?, ''), channel_retry_times=NULLIF(?, ''), max_reasoning_effort=?, max_concurrent=?, proxy_url=?, header_override=?, system_prompt=?, retry_config=?, payload_rules=?, stable_first=?, stable_first_denominator=?, stable_first_promote_requests=?, stable_first_requests=CASE WHEN ? = 1 AND stable_first IS NOT 1 THEN 0 ELSE ? END, sticky_session=?, model_group=?, image_edit_shim=?, fallback_models=?, updated_at=datetime('now') WHERE id=?`,
+		r.ModelPattern, enabled, domain.NormalizeRoutingMode(r.RoutingMode), r.MappingJSON, r.Notes, nullableInt64Ptr(r.SingleMemberID), nullableInt(r.RetryTimes), nullableInt(r.ChannelRetryTimes), nullableString(r.MaxReasoningEffort), nullableInt(r.MaxConcurrent), nullableString(r.ProxyURL), nullableString(r.HeaderOverride), nullableString(r.SystemPrompt), nullableString(r.RetryConfig), nullableString(r.PayloadRules), nullableBool(r.StableFirst), nullableInt(r.StableFirstDenominator), nullableInt(r.StableFirstPromoteRequests), boolInt(r.StableFirst != nil && *r.StableFirst), r.StableFirstRequests, nullableBool(r.StickySession), strings.TrimSpace(r.ModelGroup), boolInt(r.ImageEditShim), strings.TrimSpace(r.FallbackModels), r.ID)
 	if err != nil {
 		return fmt.Errorf("route update: %w", err)
 	}

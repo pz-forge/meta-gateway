@@ -266,6 +266,16 @@ type Request struct {
 	// RouteGroup narrows candidate selection to one route group (from the
 	// downstream key). Empty = every route's 'default' group.
 	RouteGroup string
+	// InModelFallback marks a replay started by the route's fallback_models
+	// chain. It is set by the fallback walk itself, never by a caller, and
+	// keeps a fallback replay from starting a chain of its own.
+	InModelFallback bool
+	// FallbackDepth counts model-level fallback hops already taken for this
+	// request (capped by maxModelFallbackDepth).
+	FallbackDepth int
+	// FallbackTried lists model names already attempted before this replay, so
+	// a fallback chain never loops back to an earlier model.
+	FallbackTried []string
 	// RouteID is filled after selection so usage accounting can update a
 	// model-level stable-first route without changing the public relay API.
 	RouteID int64
@@ -322,6 +332,9 @@ type AttemptMeta struct {
 	// shared by several upstream names looks identical in the channel name, so
 	// the console needs this to say WHAT it just tested.
 	UpstreamModel string `json:"upstream_model,omitempty"`
+	// FallbackFrom is the model the client originally requested when this
+	// attempt is a route fallback replay (fallback_models). Empty otherwise.
+	FallbackFrom string `json:"fallback_from,omitempty"`
 	// HookDecisions is the plugin decision trail for the whole request, in
 	// order (route, then per-attempt request/response decisions). Empty when no
 	// plugin was involved.

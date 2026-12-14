@@ -129,9 +129,19 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	defer func() {
 		if finalResult != nil && finalMeta != nil {
 			finalMeta.AttemptLogID = finalResult.AttemptLogID
-			finalMeta.ResolvedModel = req.Model
+			// A fallback replay returns the inner attempt's meta with its own
+			// ResolvedModel; keep it instead of overwriting it with the model
+			// this call was asked for.
+			if finalMeta.FallbackFrom == "" {
+				finalMeta.ResolvedModel = req.Model
+			}
 		}
 		if len(req.HookDecisions) == 0 {
+			return
+		}
+		// Same for the decision trail: the fallback replay already appended
+		// its decisions to a superset of this slice.
+		if finalMeta != nil && len(finalMeta.HookDecisions) >= len(req.HookDecisions) {
 			return
 		}
 		if finalMeta == nil {
@@ -266,6 +276,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// even when the request later fails or the UI is long gone.
 		s.insertDecisionSnapshot(req, decision, attempt+1)
 		if err != nil {
+			if res, meta, ok := s.tryModelFallbacks(ctx, &req, lastMeta); ok {
+				if last != nil && last.Body != nil {
+					_ = last.Body.Close()
+				}
+				return res, meta
+			}
 			if last != nil {
 				return last, lastMeta
 			}
@@ -990,6 +1006,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		if result.Body != nil {
 			_ = result.Body.Close()
 		}
+	}
+	if res, meta, ok := s.tryModelFallbacks(ctx, &req, lastMeta); ok {
+		if last != nil && last.Body != nil {
+			_ = last.Body.Close()
+		}
+		return res, meta
 	}
 	if last != nil {
 		// A Responses client whose request cannot be expressed as a chat

@@ -553,9 +553,15 @@ type Route struct {
 	// carrying an image is re-issued in the model's real protocol and the
 	// result is returned as a chat completion. Off by default — it changes the
 	// wire contract, so it must be a deliberate, per-route decision.
-	ImageEditShim bool      `json:"image_edit_shim,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ImageEditShim bool `json:"image_edit_shim,omitempty"`
+	// FallbackModels is a JSON array of model names ("models work as aliases
+	// too") tried in order when every attempt on this model has failed or no
+	// channel is eligible, in the spirit of LiteLLM/Bifrost fallbacks. The
+	// fallback model must still be allowed for the key that made the request.
+	// Empty = no model-level fallback.
+	FallbackModels string    `json:"fallback_models,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // ---------------------------------------------------------------------------
