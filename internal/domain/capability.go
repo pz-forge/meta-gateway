@@ -24,6 +24,11 @@ const (
 	CapabilitySourceDiscovery = "discovery"
 	CapabilitySourceManual    = "manual"
 	CapabilitySourceCatalog   = "catalog"
+	// CapabilitySourceLearned is written by the proxy when an upstream rejects a
+	// multimodal request with a "text-only" error: real evidence beats a name
+	// heuristic, so it is treated as curated by the gate, but it is not an
+	// operator override and may be refreshed by discovery/catalog later.
+	CapabilitySourceLearned = "learned"
 )
 
 // CatalogWritable reports whether a catalog sync may replace a row holding the
@@ -135,6 +140,8 @@ func NormalizeCapabilitySource(source string) string {
 		return CapabilitySourceManual
 	case CapabilitySourceCatalog:
 		return CapabilitySourceCatalog
+	case CapabilitySourceLearned:
+		return CapabilitySourceLearned
 	default:
 		return CapabilitySourceBuiltin
 	}

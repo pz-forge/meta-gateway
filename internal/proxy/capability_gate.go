@@ -152,3 +152,59 @@ func (s *Service) cachedCapability(name string) *domain.Capability {
 func capabilityMismatch(model string, reasons []string) error {
 	return fmt.Errorf("%w: %s does not accept %s input", ErrCapabilityMismatch, model, strings.Join(reasons, ", "))
 }
+
+// learnTextOnlyCapability records a "text-only" capability row after an upstream
+// explicitly rejected a multimodal request for this model. A manual row wins
+// (the operator may know better); otherwise we preserve the existing row's
+// protocol fields and only narrow the input modalities, tagging the row as
+// learned so the cache can be invalidated and the gate applies immediately.
+func (s *Service) learnTextOnlyCapability(effectiveModel, requestedModel, errorText string) {
+	if s.db == nil || s.db.ModelCapability == nil {
+		return
+	}
+	if !isTextOnlyRejection(errorText) {
+		return
+	}
+	name := strings.TrimSpace(effectiveModel)
+	if name == "" {
+		name = strings.TrimSpace(requestedModel)
+	}
+	if name == "" {
+		return
+	}
+	existing, err := s.db.ModelCapability.Get(name)
+	if err != nil {
+		log.Printf("proxy: capability lookup before learning %q: %v", name, err)
+		return
+	}
+	if existing != nil {
+		if domain.NormalizeCapabilitySource(existing.Source) == domain.CapabilitySourceManual {
+			return
+		}
+		if !domain.ClassifierOwned(existing.Source) &&
+			len(existing.InputModalities) == 1 &&
+			strings.EqualFold(strings.TrimSpace(existing.InputModalities[0]), "text") {
+			return
+		}
+	}
+	var capability domain.Capability
+	if existing != nil {
+		capability = *existing
+	} else {
+		capability = domain.ClassifyModel(name)
+	}
+	capability.Model = name
+	capability.InputModalities = []string{"text"}
+	capability.Source = domain.CapabilitySourceLearned
+	if strings.TrimSpace(capability.Notes) == "" {
+		capability.Notes = "auto-learned: upstream rejected multimodal input"
+	}
+	if err := s.db.ModelCapability.Upsert(&capability); err != nil {
+		log.Printf("proxy: learn text-only capability %q: %v", name, err)
+		return
+	}
+	s.capabilityMu.Lock()
+	delete(s.capabilityCache, name)
+	s.capabilityMu.Unlock()
+	log.Printf("proxy: learned capability for %q: text-only (upstream rejected multimodal input)", name)
+}

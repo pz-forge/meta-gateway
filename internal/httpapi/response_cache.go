@@ -283,30 +283,98 @@ func (h *RelayHandler) handleResponseCacheStats(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, h.responseCache.snapshot())
 }
 
+type usageTokenProbe struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+}
+
+func (u usageTokenProbe) prompt() int {
+	if u.PromptTokens > 0 {
+		return u.PromptTokens
+	}
+	return u.InputTokens
+}
+
+func (u usageTokenProbe) completion() int {
+	if u.CompletionTokens > 0 {
+		return u.CompletionTokens
+	}
+	return u.OutputTokens
+}
+
 // extractUsageTokens pulls prompt/completion token counts out of a cached
-// response body. It understands both the OpenAI chat/embeddings shape
-// (prompt_tokens/completion_tokens) and the responses/messages shape
-// (input_tokens/output_tokens). Missing fields come back as 0, which the hit
-// counter treats as "no saving to credit".
+// response body. It understands the OpenAI chat/embeddings shape
+// (prompt_tokens/completion_tokens), the responses/messages shape
+// (input_tokens/output_tokens), and SSE streams where usage arrives in a
+// `data: {...}` event (OpenAI's final usage chunk, Anthropic's message_start
+// and message_delta, or the Responses API's response.completed event). Missing
+// fields come back as 0, which the hit counter treats as "no saving to credit".
 func extractUsageTokens(body []byte) (prompt, completion int) {
-	var probe struct {
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			InputTokens      int `json:"input_tokens"`
-			OutputTokens     int `json:"output_tokens"`
-		} `json:"usage"`
+	absorb := func(probe usageTokenProbe) {
+		if p := probe.prompt(); p > prompt {
+			prompt = p
+		}
+		if c := probe.completion(); c > completion {
+			completion = c
+		}
 	}
-	if err := json.Unmarshal(body, &probe); err != nil {
-		return 0, 0
+	// Non-streaming JSON: {"usage": {...}} or Anthropic {"message":{"usage":{...}}}.
+	var single struct {
+		Usage   *usageTokenProbe `json:"usage"`
+		Message *struct {
+			Usage *usageTokenProbe `json:"usage"`
+		} `json:"message"`
+		Response *struct {
+			Usage *usageTokenProbe `json:"usage"`
+		} `json:"response"`
 	}
-	prompt = probe.Usage.PromptTokens
-	if prompt == 0 {
-		prompt = probe.Usage.InputTokens
+	if err := json.Unmarshal(body, &single); err == nil {
+		if single.Usage != nil {
+			absorb(*single.Usage)
+		}
+		if single.Message != nil && single.Message.Usage != nil {
+			absorb(*single.Message.Usage)
+		}
+		if single.Response != nil && single.Response.Usage != nil {
+			absorb(*single.Response.Usage)
+		}
+		if prompt > 0 || completion > 0 {
+			return prompt, completion
+		}
 	}
-	completion = probe.Usage.CompletionTokens
-	if completion == 0 {
-		completion = probe.Usage.OutputTokens
+	// SSE: scan data: lines and take the latest/max usage across events.
+	for _, rawLine := range bytes.Split(body, []byte("\n")) {
+		line := bytes.TrimSpace(rawLine)
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(line[len("data:"):])
+		if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+			continue
+		}
+		var event struct {
+			Usage   *usageTokenProbe `json:"usage"`
+			Message *struct {
+				Usage *usageTokenProbe `json:"usage"`
+			} `json:"message"`
+			Response *struct {
+				Usage *usageTokenProbe `json:"usage"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(payload, &event); err != nil {
+			continue
+		}
+		if event.Usage != nil {
+			absorb(*event.Usage)
+		}
+		if event.Message != nil && event.Message.Usage != nil {
+			absorb(*event.Message.Usage)
+		}
+		if event.Response != nil && event.Response.Usage != nil {
+			absorb(*event.Response.Usage)
+		}
 	}
 	return prompt, completion
 }
@@ -325,14 +393,16 @@ func responseCacheKey(openAIPath string, body []byte) string {
 // responseCacheTTL decides whether this request may use the cache and for how
 // long. It returns 0 for "do not cache". Callers should treat 0 as bypass.
 //
+// Both buffered JSON and SSE streaming responses are eligible: a streaming
+// response is teed into the capture buffer while it flows to the client and
+// stored as raw SSE bytes only once the stream completes cleanly. Non-2xx,
+// interrupted streams and oversized bodies are never stored.
+//
 // X-Meta-Cache-Control overrides the deployment default per request:
 //
 //	<seconds>  opt in for that many seconds (even when the default is 0)
 //	no-store   bypass the cache entirely (never read, never write)
-func responseCacheTTL(header http.Header, openAIPath string, body []byte, stream bool, defaultTTL time.Duration) time.Duration {
-	if stream {
-		return 0
-	}
+func responseCacheTTL(header http.Header, openAIPath string, body []byte, defaultTTL time.Duration) time.Duration {
 	switch openAIPath {
 	case "chat/completions", "completions", "embeddings", "responses", "messages":
 	default:

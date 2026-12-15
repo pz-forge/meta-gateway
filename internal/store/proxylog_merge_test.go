@@ -113,6 +113,53 @@ func TestProxyLogMergeCollapsesFailoverChain(t *testing.T) {
 	}
 }
 
+// TestProxyLogCanceledExcludedFromFailureStats: a client closing the connection
+// mid-stream produces status 502 with completion_outcome='canceled'. That is
+// not a channel failure and must not inflate the fail rate or show up as a
+// failing channel / error brief.
+func TestProxyLogCanceledExcludedFromFailureStats(t *testing.T) {
+	db := openTestDB(t)
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-cancel-001", ChannelID: 31, Model: "m", Status: 502,
+		ErrorBrief: "cancelled", CompletionOutcome: "canceled",
+	})
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-fail-001", ChannelID: 32, Model: "m", Status: 502,
+		ErrorBrief: "upstream_5xx", CompletionOutcome: "failed",
+	})
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-ok-001", ChannelID: 33, Model: "m", Status: 200,
+		CompletionOutcome: "ok",
+	})
+
+	since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	total, failed := db.ProxyLog.FailRate(since)
+	if total != 2 || failed != 1 {
+		t.Fatalf("fail rate = %d/%d, want 1/2 (canceled row excluded)", failed, total)
+	}
+	channels, err := db.ProxyLog.TopFailingChannels(since, 10)
+	if err != nil {
+		t.Fatalf("top failing channels: %v", err)
+	}
+	if len(channels) != 1 || channels[0].ChannelID != 32 {
+		t.Fatalf("failing channels = %+v, want only channel 32", channels)
+	}
+	briefs, err := db.ProxyLog.TopFailBriefs(since, 10)
+	if err != nil {
+		t.Fatalf("top fail briefs: %v", err)
+	}
+	if len(briefs) != 1 || briefs[0].Brief != "upstream_5xx" {
+		t.Fatalf("fail briefs = %+v, want only upstream_5xx", briefs)
+	}
+	failedRows, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{FailedOnly: true, Limit: 50})
+	if err != nil {
+		t.Fatalf("list failed: %v", err)
+	}
+	if len(failedRows) != 1 || failedRows[0].RequestID != "req-fail-001" {
+		t.Fatalf("failedOnly rows = %+v, want only req-fail-001", failedRows)
+	}
+}
+
 // TestProxyLogSearchSpansTheChain is why the search no longer joins on the
 // surviving row: the error an operator greps for is usually the one a hop
 // returned BEFORE the request was retried somewhere else, and that hop has been

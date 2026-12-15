@@ -166,18 +166,25 @@ type LatencyHistogram struct {
 	SampleSize int `json:"sample_size"`
 }
 
+// canceledOutcomePredicate excludes client-canceled requests (and requests still
+// delivering) from failure statistics: a user closing their terminal or agent
+// aborting a stream is not a channel failure and must not trip alerts or
+// degrade routing. Both proxy_logs and the delivery path set
+// completion_outcome='canceled' for those rows.
+const canceledOutcomePredicate = `COALESCE(completion_outcome, '') NOT IN ('canceled', 'pending')`
+
 // FailRate returns (total, failed) relay requests since the given time.
-// Failed = status >= 400 or a non-empty error_brief. The since bound is
-// formatted to match proxy_logs.created_at (datetime('now') = SQLite UTC
-// "YYYY-MM-DD HH:MM:SS"); an RFC3339 bound would string-compare greater
-// than every row and silently return zeros.
+// Failed = status >= 400 or a non-empty error_brief, excluding client-canceled
+// requests. The since bound is formatted to match proxy_logs.created_at
+// (datetime('now') = SQLite UTC "YYYY-MM-DD HH:MM:SS"); an RFC3339 bound would
+// string-compare greater than every row and silently return zeros.
 func (s *ProxyLogStore) FailRate(since time.Time) (total, failed int) {
 	// Count requests, not attempts: the console lists one row per request, so a
 	// request that failed over and then succeeded must read as one success here
 	// too. Counting raw rows made the two numbers disagree.
 	row := s.db.QueryRow(
 		`SELECT COUNT(*), COALESCE(SUM(CASE WHEN status >= 400 OR error_brief <> '' THEN 1 ELSE 0 END), 0)
-		 FROM proxy_logs WHERE created_at >= ? AND merged_into IS NULL`,
+		 FROM proxy_logs WHERE created_at >= ? AND merged_into IS NULL AND `+canceledOutcomePredicate,
 		sqliteUTC(since),
 	)
 	_ = row.Scan(&total, &failed)
@@ -205,6 +212,7 @@ func (s *ProxyLogStore) TopFailingChannels(since time.Time, limit int) ([]FailCh
 		 FROM proxy_logs l LEFT JOIN channels c ON c.id = l.channel_id
 		 WHERE l.created_at >= ? AND l.merged_into IS NULL
 		   AND (l.status >= 400 OR l.error_brief <> '')
+		   AND COALESCE(l.completion_outcome, '') NOT IN ('canceled', 'pending')
 		 GROUP BY l.channel_id ORDER BY n DESC, l.channel_id LIMIT ?`,
 		sqliteUTC(since), limit,
 	)
@@ -241,6 +249,7 @@ func (s *ProxyLogStore) TopFailBriefs(since time.Time, limit int) ([]FailBriefSt
 		 FROM proxy_logs
 		 WHERE created_at >= ? AND merged_into IS NULL
 		   AND (status >= 400 OR error_brief <> '')
+		   AND `+canceledOutcomePredicate+`
 		 GROUP BY brief ORDER BY n DESC, brief LIMIT ?`,
 		sqliteUTC(since), limit,
 	)
@@ -399,7 +408,7 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 		where = append(where, "pl.status = ?")
 		args = append(args, *f.Status)
 	} else if f.FailedOnly {
-		where = append(where, "pl.status >= 400")
+		where = append(where, "pl.status >= 400", "COALESCE(pl.completion_outcome, '') NOT IN ('canceled', 'pending')")
 	}
 	if f.BeforeID != nil {
 		where = append(where, "pl.id < ?")

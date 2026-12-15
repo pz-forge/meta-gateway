@@ -54,7 +54,7 @@ func (b *observedBody) Read(data []byte) (int, error) {
 // successful request, while a stream broken after HTTP 200 is not a success.
 func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx context.Context,
 	req proxy.Request, meta *proxy.AttemptMeta, result *relay.Result, stream bool,
-	onUsage func(usage.Tokens, int, int, int64), onProgress func(int64), onStreamError func(), estimate ...bool) {
+	onUsage func(usage.Tokens, int, int, int64), onProgress func(int64), onStreamError func(), estimate ...bool) (outcome string) {
 	tracked := &observedWriter{ResponseWriter: w}
 	var body *observedBody
 	if result != nil && result.Body != nil {
@@ -62,14 +62,14 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		result.Body = body
 	}
 	defer func() {
-		if h.db == nil || req.Probe || req.Diagnostic {
-			return
-		}
-		outcome := "failed"
+		outcome = "failed"
 		if ctx != nil && errors.Is(ctx.Err(), context.Canceled) || tracked.writeErr != nil {
 			outcome = "canceled"
 		} else if tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil && (body != nil && !body.readFailed.Load()) {
 			outcome = "ok"
+		}
+		if h.db == nil || req.Probe || req.Diagnostic {
+			return
 		}
 		routeID, memberID, channelID := int64(0), int64(0), int64(0)
 		upstream := ""
@@ -102,4 +102,5 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		}
 	}()
 	writeUpstreamResult(tracked, ctx, req.RequestID, result, stream, onUsage, onProgress, onStreamError, estimate...)
+	return
 }

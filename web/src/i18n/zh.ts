@@ -828,7 +828,7 @@ export const zh: Dict = {
   "dashboard.cacheRead": "缓存读取",
   "dashboard.cacheReadHint": "所选时间区间内命中缓存的提示词 tokens。",
   "cache.title": "响应缓存",
-  "cache.lede": "对非流式请求做精确匹配回放，直接走内存、不打上游。",
+  "cache.lede": "对流式与非流式请求做精确匹配回放，直接走内存、不打上游。",
   "cache.clear": "清空缓存",
   "cache.clearing": "清空中…",
   "cache.cleared": "已清空 {count} 条缓存。",
@@ -3367,6 +3367,7 @@ export const zh: Dict = {
   "workbench.cap.source.discovery": "发现",
   "workbench.cap.source.manual": "人工",
   "workbench.cap.source.catalog": "目录同步",
+  "workbench.cap.source.learned": "自动学习",
   "workbench.cap.catalog.sync": "从外部目录同步",
   "workbench.cap.catalog.title": "从公开模型目录同步",
   "workbench.cap.catalog.desc":

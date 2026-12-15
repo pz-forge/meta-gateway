@@ -897,7 +897,7 @@ export const en: Dict = {
   "dashboard.cacheReadHint": "Prompt tokens served from cache inside the selected range.",
   "cache.title": "Response cache",
   "cache.lede":
-    "Exact-match replays of non-streaming requests, served from memory without calling upstream.",
+    "Exact-match replays of streaming and non-streaming requests, served from memory without calling upstream.",
   "cache.clear": "Flush cache",
   "cache.clearing": "Flushing…",
   "cache.cleared": "Flushed {count} cached responses.",
@@ -3619,6 +3619,7 @@ export const en: Dict = {
   "workbench.cap.source.discovery": "discovery",
   "workbench.cap.source.manual": "manual",
   "workbench.cap.source.catalog": "catalog",
+  "workbench.cap.source.learned": "learned",
   "workbench.cap.catalog.sync": "Sync from catalogs",
   "workbench.cap.catalog.title": "Sync from the public model indexes",
   "workbench.cap.catalog.desc":

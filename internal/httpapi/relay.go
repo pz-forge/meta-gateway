@@ -970,15 +970,16 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, shimErr.Error())
 		return
 	}
-	// Exact-match response cache: only non-streaming, text-surface requests with
-	// deterministic sampling are eligible (see responseCacheTTL). A hit replays
-	// the stored 2xx JSON without touching upstream and books zero tokens; a miss
-	// lets the response stream through a capture writer so it can be stored.
+	// Exact-match response cache: text-surface requests with deterministic
+	// sampling are eligible (see responseCacheTTL), including SSE streams. A hit
+	// replays the stored 2xx body without touching upstream and books zero
+	// tokens; a miss tees the response through a capture writer (and only stores
+	// it once delivery completes cleanly).
 	var cacheKey string
 	var cacheTTL time.Duration
 	var cachedEntry *responseCacheEntry
-	if h.responseCache != nil && !imageEditShim && !stream {
-		if ttl := responseCacheTTL(r.Header, openAIPath, body, stream, h.responseCache.defaultTTL); ttl > 0 {
+	if h.responseCache != nil && !imageEditShim {
+		if ttl := responseCacheTTL(r.Header, openAIPath, body, h.responseCache.defaultTTL); ttl > 0 {
 			key := responseCacheKey(openAIPath, body)
 			if entry, ok := h.responseCache.get(key); ok {
 				h.replayCachedResponse(w, proxyReq, entry)
@@ -1016,7 +1017,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		result, imageTokens = imageEditChatResult(watchCtx, result, modelName, stream, h.mediaFetcher())
 	}
 	var lastProgress time.Time
-	h.writeObservedUpstreamResult(
+	deliveryOutcome := h.writeObservedUpstreamResult(
 		responseWriter, watchCtx, proxyReq, meta, result, stream,
 		func(tokens usage.Tokens, status int, firstByteMs int, bytesSent int64) {
 			if imageEditShim {
@@ -1059,8 +1060,13 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		h.streamErrorCallback(watchCtx, meta),
 		!imageEditShim,
 	)
-	if capture != nil && result != nil && result.Err == nil && capture.status >= 200 && capture.status < 300 && !capture.overflow {
-		h.responseCache.put(cacheKey, capture.status, w.Header().Get("Content-Type"), capture.buf.Bytes(), cacheTTL)
+	if capture != nil && deliveryOutcome == "ok" && result != nil && result.Err == nil &&
+		capture.status >= 200 && capture.status < 300 && !capture.overflow {
+		contentType := w.Header().Get("Content-Type")
+		if contentType == "" && stream {
+			contentType = "text/event-stream"
+		}
+		h.responseCache.put(cacheKey, capture.status, contentType, capture.buf.Bytes(), cacheTTL)
 		cachedEntry, _ = h.responseCache.get(cacheKey)
 	}
 	if h.liveTrace != nil && requestID != "" {

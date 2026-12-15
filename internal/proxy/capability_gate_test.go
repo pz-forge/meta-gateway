@@ -141,6 +141,53 @@ func TestCapabilityGateReturns400WhenEveryMemberIsTextOnly(t *testing.T) {
 	}
 }
 
+func TestTextOnlyRejectionLearnsCapability(t *testing.T) {
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusBadRequest, `{"error":{"message":"该模型不支持图片/音频/文件输入 (model model is text-only)"}}`),
+	}}
+	service, db, _, lowMemberID := setupProxy(t, upstream)
+	low, err := db.RouteMember.GetByID(lowMemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	low.Enabled = false
+	if err := db.RouteMember.Update(low); err != nil {
+		t.Fatal(err)
+	}
+
+	first := service.ChatCompletions(context.Background(), Request{Model: "model", Body: imageBody()})
+	if first == nil || (first.StatusCode != http.StatusBadRequest && first.Err == nil) {
+		t.Fatalf("expected the upstream 400 to surface, got %#v", first)
+	}
+	if len(upstream.calls) != 1 {
+		t.Fatalf("upstream calls = %d, want 1", len(upstream.calls))
+	}
+
+	capability, err := db.ModelCapability.Get("model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capability == nil {
+		t.Fatal("text-only rejection did not create a capability row")
+	}
+	if domain.NormalizeCapabilitySource(capability.Source) != domain.CapabilitySourceLearned {
+		t.Fatalf("source = %q, want learned", capability.Source)
+	}
+	if len(capability.InputModalities) != 1 || capability.InputModalities[0] != "text" {
+		t.Fatalf("input modalities = %v, want [text]", capability.InputModalities)
+	}
+
+	// The learned row is effective immediately: a second image request is gated
+	// before reaching upstream.
+	second := service.ChatCompletions(context.Background(), Request{Model: "model", Body: imageBody()})
+	if second == nil || second.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected the second image request to be gated with 400, got %#v", second)
+	}
+	if len(upstream.calls) != 1 {
+		t.Fatalf("upstream calls after gated request = %d, want 1", len(upstream.calls))
+	}
+}
+
 func TestCapabilityGateUsesKnownFamiliesWithoutAnnotations(t *testing.T) {
 	service := &Service{}
 	image := map[string]struct{}{RequestTypeImage: {}}

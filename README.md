@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 24 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 28 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -47,6 +47,10 @@
 | v4.10.0 | **OpenAI `prompt_cache_key` 自动注入**：渠道 `auto_prompt_cache` 策略里加 `"prompt_cache_key": true` 后，OpenAI 协议渠道在请求没带该字段时按静态前缀（system/instructions/tools/首条消息）hash 注入；客户端自带的不覆盖 |
 | v4.11.0 | **响应缓存可观测 + 控制台卡片**：新增 `GET /admin/response-cache/stats`（命中率/命中数/未命中数/有效条目/估算省下 token），Dashboard 加「响应缓存」卡片（15s 刷新）和「清空缓存」按钮，不用再手敲 curl；命中口径与 `/metrics` 一致（含 singleflight 回放） |
 | v4.11.0 | **model_change 待处理项分诊**：变更面板加「信号」筛选（反复上下线/稳定/无候选/有候选）和「全选当前筛选（N）/清空选择」，配合已有批量忽略/替换/丢弃，把大量 pending removals 按证据分桶后一键批处理 |
+| v4.12.0 | **流式响应缓存 + 流式 singleflight**：响应缓存覆盖 SSE（边转发边 tee，完整送达才落缓存）；命中回放原始 SSE、`X-Meta-Cache: HIT`、0 token；从 SSE usage 事件累计省下 token |
+| v4.12.0 | **model_not_found 文案扩展 + text-only 自动学习**：新增 `is not available for this group`/`Неизвестная модель`/`模型不存在` 等匹配；上游 400 说 `is text-only` 时自动落 `learned` 能力行（text-only），后续多模态请求直接跳过 |
+| v4.12.0 | **429 正文限流提示解析**：从「请 2 秒后重试」「1分钟内最多请求10次」「retry after 5s」等正文抽冷却时长（1 秒~10 分钟），作为冷却下限 |
+| v4.12.0 | **客户端取消不计失败**：`completion_outcome=canceled` 的 502 不再计入 `FailRate`/失败渠道/失败文案排行与失败率告警 |
 
 ### 探测与自动化
 
@@ -104,7 +108,7 @@ curl -s http://127.0.0.1:4000/healthz
 # {"commit":"3380c18c912b…","status":"ok","version":"v4.8.6"}
 ```
 
-GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0`（以及滚动的 `4.11`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
+GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0`（以及滚动的 `4.12`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
 
 ```bash
 IMAGE_TAG=4.8.5 sudo -E docker compose up -d --no-deps meta-gateway
@@ -215,7 +219,7 @@ Actions 跑完（约 10 分钟：先等 CI 绿，再构建多架构镜像、建 
 
 上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
-每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）。
+每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）。
 
 ---
 

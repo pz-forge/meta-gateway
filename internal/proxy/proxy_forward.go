@@ -1001,6 +1001,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// skip bookkeeping entirely.
 			if !monitorSkipped && !req.Probe && !req.Diagnostic {
 				penalty := retryAfterCooldown(result.Header, s.now(), cooldown)
+				// Some upstreams omit Retry-After and put the wait in the
+				// message instead ("请 2 秒后重试", "1分钟内最多请求10次",
+				// "retry after 5 seconds"). Use that text as a floor so we do
+				// not re-hit a rate-limited channel before it opens again.
+				if result.Err == nil && result.StatusCode == http.StatusTooManyRequests {
+					if hint := retryHintFromText(modelNotFoundText(result)); hint > penalty {
+						penalty = hint
+					}
+				}
 				if category == "account_error" {
 					// The upstream account itself is dead for now (out of
 					// quota/balance, not linked, suspended): the next request
@@ -1049,7 +1058,14 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// write below keys on the EFFECTIVE (mapped) name so sibling
 			// variants sharing the alias stay untouched, and the failover tail
 			// retires only this member even when monitor bookkeeping is skipped.
-			notFound := isModelNotFoundError(result.StatusCode, modelNotFoundText(result))
+			errorText := modelNotFoundText(result)
+			notFound := isModelNotFoundError(result.StatusCode, errorText)
+			if !notFound {
+				// Upstream says the model is text-only (a 400 with
+				// "model X is text-only"). Remember it as a learned capability
+				// so future multimodal requests skip this model up front.
+				s.learnTextOnlyCapability(req.UpstreamModel, req.Model, errorText)
+			}
 			if notFound {
 				memberScopedFailure = true
 			}

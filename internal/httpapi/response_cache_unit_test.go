@@ -19,7 +19,7 @@ func TestResponseCacheTTL(t *testing.T) {
 		{"chat default", "", "chat/completions", `{"temperature":0}`, false, 30 * time.Second, 30 * time.Second},
 		{"absent temperature", "", "chat/completions", `{"messages":[]}`, false, 30 * time.Second, 30 * time.Second},
 		{"sampled", "", "chat/completions", `{"temperature":0.5}`, false, 30 * time.Second, 0},
-		{"stream", "", "chat/completions", `{"temperature":0}`, true, 30 * time.Second, 0},
+		{"stream", "", "chat/completions", `{"temperature":0}`, true, 30 * time.Second, 30 * time.Second},
 		{"image surface", "", "images/generations", `{"temperature":0}`, false, 30 * time.Second, 0},
 		{"count_tokens", "", "messages/count_tokens", `{"temperature":0}`, false, 30 * time.Second, 0},
 		{"no-store", "no-store", "chat/completions", `{"temperature":0}`, false, 30 * time.Second, 0},
@@ -35,7 +35,7 @@ func TestResponseCacheTTL(t *testing.T) {
 			if tc.header != "" {
 				h.Set("X-Meta-Cache-Control", tc.header)
 			}
-			got := responseCacheTTL(h, tc.path, []byte(tc.body), tc.stream, tc.defaultTTL)
+			got := responseCacheTTL(h, tc.path, []byte(tc.body), tc.defaultTTL)
 			if got != tc.want {
 				t.Fatalf("responseCacheTTL = %v, want %v", got, tc.want)
 			}

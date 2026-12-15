@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -132,7 +133,8 @@ func isAccountLevelError(status int, text string) bool {
 		"insufficient balance", "quota exceeded", "quota_exceeded",
 		"exceeded your current quota", "billing hard limit",
 		"credit balance is too low", "余额不足", "额度不足", "额度已用尽",
-		"预扣费额度失败", "link_required", "account suspended", "account disabled",
+		"预扣费额度失败", "免费请求额度", "free request quota",
+		"link_required", "account suspended", "account disabled",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -201,7 +203,98 @@ func isModelNotFoundError(status int, text string) bool {
 			return true
 		}
 	}
+	// Free-text variants seen from new-api/one-api gateways and other upstreams:
+	// "Model X is not available for this group", Russian "Неизвестная модель X",
+	// Chinese "模型不存在" / "未知模型", and OpenAI's long-form "does not exist
+	// or you do not have access to it".
+	for _, marker := range []string{
+		"is not available for this group", "is not available in this group",
+		"does not exist or you do not have access", "model does not exist",
+		"неизвестная модель", "модель не найдена",
+		"未知模型", "模型不存在", "不存在的模型", "模型未找到",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
 	return false
+}
+
+// isTextOnlyRejection reports whether an upstream 4xx error says the model only
+// accepts text input. Matching is deliberately conservative: we only learn
+// "text-only" from messages that state it outright, so a model that rejects
+// one modality (e.g. audio) is not wrongly narrowed for the others.
+func isTextOnlyRejection(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"is text-only", "text-only model", "text only model", "only supports text",
+		"supports text only", "不支持多模态", "仅支持文本", "只支持文本", "仅支持纯文本",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+const maxRetryHintCooldown = 10 * time.Minute
+
+var (
+	retryHintEnglishAfter = regexp.MustCompile(`(?i)(?:retry|try again|reset|wait)\s*(?:after|in|for)?\s*(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)\b`)
+	retryHintZhAfter      = regexp.MustCompile(`(\d+)\s*(秒|秒钟|分钟)\s*(?:后|再)`)
+	retryHintZhWindow     = regexp.MustCompile(`(\d+)\s*(秒|秒钟|分钟)\s*内`)
+)
+
+// retryHintFromText extracts a cool-down hint from a free-text rate-limit
+// message, e.g. "请 2 秒后重试", "1分钟内最多请求10次", "60 秒内最多 15 次",
+// "retry after 5 seconds". Returns 0 when no hint is found. The result is
+// clamped to [1s, 10m] so a weird message cannot park a channel for a day.
+func retryHintFromText(text string) time.Duration {
+	if strings.TrimSpace(text) == "" {
+		return 0
+	}
+	best := time.Duration(0)
+	consider := func(d time.Duration) {
+		if d > best {
+			best = d
+		}
+	}
+	unitDuration := func(unit string) time.Duration {
+		switch strings.ToLower(unit) {
+		case "m", "min", "mins", "minute", "minutes", "分钟":
+			return time.Minute
+		default:
+			return time.Second
+		}
+	}
+	for _, m := range retryHintEnglishAfter.FindAllStringSubmatch(text, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			consider(time.Duration(n) * unitDuration(m[2]))
+		}
+	}
+	for _, m := range retryHintZhAfter.FindAllStringSubmatch(text, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			consider(time.Duration(n) * unitDuration(m[2]))
+		}
+	}
+	for _, m := range retryHintZhWindow.FindAllStringSubmatch(text, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			consider(time.Duration(n) * unitDuration(m[2]))
+		}
+	}
+	if best <= 0 {
+		return 0
+	}
+	if best < time.Second {
+		best = time.Second
+	}
+	if best > maxRetryHintCooldown {
+		best = maxRetryHintCooldown
+	}
+	return best
 }
 
 // upstreamErrorText extracts the upstream error message from a non-2xx relay

@@ -4,6 +4,19 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.12.0] - 2026-12-16
+
+### Added
+
+- **流式响应缓存 + 流式 singleflight**：`RELAY_RESPONSE_CACHE_SECONDS` 现在同样覆盖 SSE 流式请求（`responseCacheTTL` 不再对 `stream=true` 返回 0）。未命中时边转发边 tee 到内存缓冲（不增加首字节延迟），只有正常送达（2xx、无读错误、客户端未断开、未超 `RELAY_RESPONSE_CACHE_MAX_BODY_KB`）才落缓存；命中时原样回放 SSE 字节（`Content-Type: text/event-stream`、`X-Meta-Cache: HIT`、`billing_status = "cached"`、0 token）。`extractUsageTokens` 新增 SSE 解析：从 `data:` 事件里取 OpenAI 末尾 usage 块、Anthropic `message_start`/`message_delta` 或 Responses API `response.completed` 的 usage，计入「省下 token」。并发相同流式请求的合并也走同一套 singleflight。
+- **model_not_found 文案扩展 + text-only 自动学习**：`isModelNotFoundError` 新增 `is not available for this group`、`does not exist or you do not have access`、俄语 `Неизвестная модель`、中文 `模型不存在`/`未知模型` 等变体，命中后按模型级失败并写入黑名单；`isAccountLevelError` 补上 `免费请求额度`。当上游 4xx 明确表示模型只接受文本（如 `该模型不支持图片/音频/文件输入 (model X is text-only)`）时，proxy 自动写入一条 `source = learned` 的 text-only 能力标注并立刻失效能力缓存，后续多模态请求在路由阶段直接跳过该模型（人工 `manual` 行不会被覆盖，可撤销）。
+- **429 响应正文限流提示解析**：上游不给 `Retry-After` 头、只在正文写「请 2 秒后重试」「1分钟内最多请求10次」「请求过于频繁：60 秒内最多 15 次」「retry after 5 seconds」时，从错误文本解析等待时长作为冷却下限（取 `Retry-After`、默认冷却、正文提示三者最大值，限制在 1 秒~10 分钟），避免刚被限流就又撞上去。
+- **客户端取消不再计为失败**：`context canceled` / 写端断开导致 502 的请求（`completion_outcome = canceled`）从 `FailRate`、`TopFailingChannels`、`TopFailBriefs` 和日志「只看失败」筛选中剔除；失败率告警、失败渠道排行不会再被用户主动中断的流带偏。
+
+### Changed
+
+- 本轮无迁移，`schema_migrations` 最新仍是 `150_channel_prompt_cache.sql`。能力面板新增 `learned`（自动学习）来源显示。
+
 ## [v4.11.0] - 2026-12-15
 
 ### Added

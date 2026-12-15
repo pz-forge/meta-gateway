@@ -69,6 +69,68 @@ func TestResponseCacheReplaysIdenticalRequest(t *testing.T) {
 	}
 }
 
+func TestResponseCacheReplaysStreamingRequest(t *testing.T) {
+	var calls int32
+	const sse = "data: {\"id\":\"chatcmpl-s\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"index\":0}]}\n\n" +
+		"data: {\"id\":\"chatcmpl-s\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"total_tokens\":8}}\n\n" +
+		"data: [DONE]\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sse)
+	}))
+	t.Cleanup(srv.Close)
+
+	base, token, db := setupServerWithConfig(t, srv.URL, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+		cfg.RelayResponseCacheMaxEntries = 16
+		cfg.RelayResponseCacheMaxBodyKB = 64
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"stream me"}],"temperature":0,"stream":true}`
+
+	first, firstHeader := doChat(t, base, token, body, nil)
+	if firstHeader.Get("X-Meta-Cache") != "MISS" {
+		t.Fatalf("first stream X-Meta-Cache=%q, want MISS", firstHeader.Get("X-Meta-Cache"))
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("upstream calls after first stream = %d, want 1", got)
+	}
+
+	second, secondHeader := doChat(t, base, token, body, nil)
+	if secondHeader.Get("X-Meta-Cache") != "HIT" {
+		t.Fatalf("second stream X-Meta-Cache=%q, want HIT", secondHeader.Get("X-Meta-Cache"))
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("upstream calls after stream replay = %d, want 1", got)
+	}
+	if second != first {
+		t.Fatalf("replayed SSE differs:\nfirst:  %s\nsecond: %s", first, second)
+	}
+	if ct := secondHeader.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("replayed Content-Type=%q, want text/event-stream", ct)
+	}
+
+	var tokens int
+	var status string
+	deadline := time.Now().Add(2 * time.Second)
+	var err error
+	for {
+		err = db.QueryRow("SELECT total_tokens, billing_status FROM usage_records ORDER BY id DESC LIMIT 1").Scan(&tokens, &status)
+		if (err == nil && status == "cached") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("cached usage not recorded: %v", err)
+	}
+	if status != "cached" || tokens != 0 {
+		t.Fatalf("stream replay billing status=%q tokens=%d, want cached/0", status, tokens)
+	}
+}
+
 func TestResponseCacheSkipsSampledRequests(t *testing.T) {
 	var calls int32
 	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
