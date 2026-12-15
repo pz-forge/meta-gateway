@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.8.6] - 2026-12-15
+
+### Added
+
+- **按模型的超时策略 `timeout_policy`**（参考 uni-api 的 `timeout_policy`）：渠道级 JSON，`{"default":{...},"models":{"claude-opus-*":{...}}}`，每项可写 `first_byte_seconds`（流式首字超时，默认 30s）、`idle_seconds`（流式两段之间的最大静默，默认 120s）、`total_seconds`（非流式/聚合尝试的总预算，覆盖渠道的 `non_stream_timeout_seconds`）。模型通配匹配、最长模式优先，未写字段逐层继承；思考模型首字慢的渠道不用再被 30s 自己砍掉。
+- **上下文窗口感知路由**（参考 LiteLLM 的 `context_window_fallbacks`、Claude Code Router 的 `longContext`）：从请求体估算 prompt + max output tokens（内联 base64 图片不计入），超过模型元数据声明的 `ContextWindow` 时，在花掉一次尝试之前跳过该 member，由现有的 `fallback_models` / 路由兜底落到窗口更大的模型；不消耗重试次数，元数据未声明窗口时不拦。所有候选都放不下时直接返回 400 而不是让上游白跑一趟。
+
+### Changed
+
+- 本地跳过（上下文窗口、payload filter）不再消耗重试次数；路由 hook 改为只执行一次（不再依赖 `attempt == 0`）。
+
 ## [v4.8.5] - 2026-12-15
 
 ### Added
