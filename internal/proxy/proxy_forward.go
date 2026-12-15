@@ -289,6 +289,9 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			return &relay.Result{StatusCode: http.StatusForbidden, Err: errors.New("model not authorized")}, nil
 		}
 		decision, err := s.selector.SelectSticky(ctx, req.Model, excludedChannels, sessionKey, constraint)
+		if err == nil {
+			s.recordRoutingDecision(decision.RoutingMode)
+		}
 		if err == nil && !req.TeamAccess.AllowsMember(req.Model, decision.Selected.Member.ID) {
 			return &relay.Result{StatusCode: http.StatusForbidden, Err: errors.New("route member not authorized")}, nil
 		}
@@ -860,6 +863,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				if !retrySafe && !imagesReplayUncertain && !(result.Err == nil && result.StatusCode >= 500) {
 					break
 				}
+				// An account-level failure (quota/balance/link/suspension) will
+				// not heal by re-sending to the same account: move straight on
+				// to the next key/channel instead of burning the same-key budget.
+				if category == "account_error" {
+					break
+				}
 				if keyAttempt >= keyRetries {
 					break
 				}
@@ -992,6 +1001,17 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// skip bookkeeping entirely.
 			if !monitorSkipped && !req.Probe && !req.Diagnostic {
 				penalty := retryAfterCooldown(result.Header, s.now(), cooldown)
+				if category == "account_error" {
+					// The upstream account itself is dead for now (out of
+					// quota/balance, not linked, suspended): the next request
+					// will fail the same way, so cool the whole channel down
+					// for accountErrorCooldown instead of the default window.
+					// A longer Retry-After still wins.
+					if penalty < accountErrorCooldown {
+						penalty = accountErrorCooldown
+					}
+					s.observeAccountError(result.StatusCode)
+				}
 				if category == "transport" {
 					penalty = s.transportPenalty(candidate.Member.ID, cooldown)
 					s.observeTransportFailure(candidate.Member.ID)
@@ -1005,6 +1025,11 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// No HTTP response at all (connection refused, TLS, DNS) or an auth
 			// failure applies to everything on the channel.
 			switch {
+			case category == "account_error":
+				// Account-level failure (quota/balance/link/suspension) is
+				// channel-wide: every model served by this channel shares the
+				// account, so exclude the whole channel, not just this member.
+				memberScopedFailure = false
 			case category == "stream_interrupted":
 				memberScopedFailure = true
 			case errors.Is(result.Err, ErrEmptyCompletion):

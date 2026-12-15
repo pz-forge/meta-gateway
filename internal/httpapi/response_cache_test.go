@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -156,4 +157,114 @@ func doChat(t *testing.T, base, token, body string, headers map[string]string) (
 		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
 	}
 	return string(raw), resp.Header
+}
+
+func TestResponseCacheCoalescesConcurrentRequests(t *testing.T) {
+	var calls int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"coalesced"}}],"usage":{"prompt_tokens":2,"completion_tokens":2,"total_tokens":4}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	base, token, _ := setupServerWithConfig(t, srv.URL, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+		cfg.RelayRequestCoalesce = true
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"same"}]}`
+	const n = 5
+	type outcome struct {
+		header http.Header
+		err    error
+	}
+	out := make(chan outcome, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			_, header, err := postChatRaw(base, token, body)
+			out <- outcome{header, err}
+		}()
+	}
+	// Wait until the leader is in flight, give followers a moment to join it,
+	// then let the leader's upstream call finish.
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&calls) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	close(release)
+
+	hits, misses := 0, 0
+	for i := 0; i < n; i++ {
+		r := <-out
+		if r.err != nil {
+			t.Fatalf("request failed: %v", r.err)
+		}
+		switch r.header.Get("X-Meta-Cache") {
+		case "HIT":
+			hits++
+		case "MISS":
+			misses++
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("upstream calls = %d, want 1 (concurrent identical requests should coalesce)", got)
+	}
+	if misses != 1 || hits != n-1 {
+		t.Fatalf("hits=%d misses=%d, want hits=%d misses=1", hits, misses, n-1)
+	}
+}
+
+func TestResponseCacheAdminClear(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	base, token, _ := setupServerWithConfig(t, upstream, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"clear me"}]}`
+	doChat(t, base, token, body, nil)
+	if _, header := doChat(t, base, token, body, nil); header.Get("X-Meta-Cache") != "HIT" {
+		t.Fatalf("expected HIT before clear, got %q", header.Get("X-Meta-Cache"))
+	}
+
+	req, err := http.NewRequest(http.MethodPost, base+"/admin/response-cache/clear", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear status = %d, want 200", resp.StatusCode)
+	}
+
+	if _, header := doChat(t, base, token, body, nil); header.Get("X-Meta-Cache") != "MISS" {
+		t.Fatalf("expected MISS after clear, got %q", header.Get("X-Meta-Cache"))
+	}
+}
+
+func postChatRaw(base, token, body string) (string, http.Header, error) {
+	req, err := http.NewRequest(http.MethodPost, base+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return string(raw), resp.Header, fmt.Errorf("status %d: %s", resp.StatusCode, raw)
+	}
+	return string(raw), resp.Header, nil
 }

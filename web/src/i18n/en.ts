@@ -420,6 +420,11 @@ export const en: Dict = {
   "err.upstreamReject.title": "Upstream rejected the request",
   "err.upstreamReject.cause": "The upstream returned an HTTP error for this request.",
   "err.upstreamReject.fix": "Review the request, the model, and the key permissions.",
+  "err.accountError.title": "Upstream account unavailable (quota/balance/link)",
+  "err.accountError.cause":
+    "The upstream account is out of quota/balance, not linked, or suspended; this channel has been cooled down.",
+  "err.accountError.fix":
+    "Top up / relink the upstream account, or wait for the cooldown; other channels will take over.",
   "err.notFound.title": "Not found",
   "err.notFound.cause": "The requested channel, route, or credential does not exist.",
   "err.notFound.fix": "Refresh the list and try again.",
@@ -1206,7 +1211,7 @@ export const en: Dict = {
   "channels.timeoutPolicy": "Timeout policy",
   "channels.autoPromptCache": "Auto prompt caching",
   "channels.autoPromptCacheHint":
-    "Anthropic only: writes cache_control breakpoints on the last system block, the last tool and the newest user message, so long prompts are not billed at full price on every turn. Empty or {} turns it off; requests smaller than min_bytes are left alone.",
+    'Anthropic: writes cache_control breakpoints on the last system block, the last tool and the newest user message, so long prompts are not billed at full price on every turn. Add "prompt_cache_key": true to also inject an OpenAI prompt_cache_key hashed from the static prefix (system/tools/first message), steering identical prefixes to the same cache shard. Empty or {} turns it off; requests smaller than min_bytes are left alone.',
   "channels.timeoutPolicyHint":
     'JSON object: {"default":{...},"models":{"claude-opus-*":{...}}}. Each entry may set first_byte_seconds (stream first byte, default 30s), idle_seconds (max silence between stream chunks, default 120s) and total_seconds (non-stream budget, overrides non_stream_timeout_seconds). Model patterns are globs, longest match wins; omitted fields inherit. Raise it for slow first-token reasoning models.',
   "channels.endpointMap": "Custom endpoint and field mapping",
@@ -2146,6 +2151,7 @@ export const en: Dict = {
   "logsPage.errorClass.rate_limited": "Rate limited",
   "logsPage.errorClass.upstream_shape": "Upstream response not understood",
   "logsPage.errorClass.upstream_reject": "Upstream rejected",
+  "logsPage.errorClass.account_error": "Upstream account unavailable (quota/balance/link)",
   "logsPage.errorClass.pinned_upstream": "Selected upstream unavailable",
   "logsPage.errorClass.not_found": "Not found",
   "logsPage.errorClass.server": "Server error",

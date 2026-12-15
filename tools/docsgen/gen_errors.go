@@ -282,6 +282,7 @@ func classHint(class string) string {
 		"missing_user_token": "缺少用户令牌（该渠道需要用户自带凭据）",
 		"rate_limited":       "被上游或本地限流",
 		"upstream_reject":    "上游明确拒绝了这次请求",
+		"account_error":      "上游账户不可用：余额/额度耗尽、未绑定或被停用（渠道长冷却）",
 		"pinned_upstream":    "固定成员（`single_member_id`）不可用",
 		"not_found":          "模型或资源不存在",
 		"server":             "网关侧错误",

@@ -164,3 +164,92 @@ func TestAutoPromptCacheIgnoredForOpenAIChannel(t *testing.T) {
 		t.Fatalf("OpenAI channel got an Anthropic-only field: %s", upstream.bodies[0])
 	}
 }
+
+func TestApplyPromptCacheKeyStableAndNonOverriding(t *testing.T) {
+	a := `{"model":"gpt-4o","messages":[{"role":"system","content":"sys"},{"role":"user","content":"hi"}]}`
+	b := `{"model":"gpt-4o","messages":[{"role":"system","content":"sys"},{"role":"user","content":"something else"}]}`
+	ka, ok := ApplyPromptCacheKey([]byte(a))
+	if !ok {
+		t.Fatal("expected a prompt_cache_key to be injected")
+	}
+	kb, ok := ApplyPromptCacheKey([]byte(b))
+	if !ok {
+		t.Fatal("expected a prompt_cache_key to be injected")
+	}
+	if keyOf(t, ka) != keyOf(t, kb) {
+		t.Fatal("same static prefix should yield the same prompt_cache_key")
+	}
+
+	c := `{"model":"gpt-4o","messages":[{"role":"system","content":"another system"},{"role":"user","content":"hi"}]}`
+	kc, _ := ApplyPromptCacheKey([]byte(c))
+	if keyOf(t, ka) == keyOf(t, kc) {
+		t.Fatal("different static prefix should yield a different prompt_cache_key")
+	}
+
+	withKey := `{"model":"gpt-4o","prompt_cache_key":"client-key","messages":[{"role":"user","content":"hi"}]}`
+	if out, changed := ApplyPromptCacheKey([]byte(withKey)); changed || string(out) != withKey {
+		t.Fatalf("client-supplied key was overridden: %s", out)
+	}
+	if _, changed := ApplyPromptCacheKey([]byte("not json")); changed {
+		t.Fatal("non-JSON body was modified")
+	}
+}
+
+func keyOf(t *testing.T, body []byte) string {
+	t.Helper()
+	var doc struct {
+		PromptCacheKey string `json:"prompt_cache_key"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("decode keyed body: %v", err)
+	}
+	if doc.PromptCacheKey == "" {
+		t.Fatalf("no prompt_cache_key in body: %s", body)
+	}
+	return doc.PromptCacheKey
+}
+
+func TestAutoPromptCacheKeyInjectedOnOpenAIChannel(t *testing.T) {
+	upstream := &queuedRelay{results: []*relay.Result{response(http.StatusOK, `{"ok":true}`)}}
+	service, db, highMemberID, _ := setupProxy(t, upstream)
+
+	member, _ := db.RouteMember.GetByID(highMemberID)
+	channel, _ := db.Channel.GetByID(member.ChannelID)
+	channel.AutoPromptCache = `{"enabled":true,"prompt_cache_key":true}`
+	if err := db.Channel.Update(channel); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"model":"model","messages":[{"role":"system","content":"sys"},{"role":"user","content":"hello"}]}`
+	result, _ := service.ForwardWithMeta(context.Background(), Request{Model: "model", Body: []byte(body)})
+	if result == nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("result = %#v", result)
+	}
+	if len(upstream.bodies) != 1 || !strings.Contains(string(upstream.bodies[0]), `"prompt_cache_key"`) {
+		t.Fatalf("upstream body has no prompt_cache_key: %s", upstream.bodies)
+	}
+	if strings.Contains(string(upstream.bodies[0]), `"cache_control"`) {
+		t.Fatalf("OpenAI channel got an Anthropic-only field: %s", upstream.bodies[0])
+	}
+}
+
+func TestAutoPromptCacheKeyNotInjectedWithoutOptIn(t *testing.T) {
+	upstream := &queuedRelay{results: []*relay.Result{response(http.StatusOK, `{"ok":true}`)}}
+	service, db, highMemberID, _ := setupProxy(t, upstream)
+
+	member, _ := db.RouteMember.GetByID(highMemberID)
+	channel, _ := db.Channel.GetByID(member.ChannelID)
+	channel.AutoPromptCache = `{"enabled":true}`
+	if err := db.Channel.Update(channel); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"model":"model","messages":[{"role":"user","content":"hello"}]}`
+	result, _ := service.ForwardWithMeta(context.Background(), Request{Model: "model", Body: []byte(body)})
+	if result == nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("result = %#v", result)
+	}
+	if strings.Contains(string(upstream.bodies[0]), `"prompt_cache_key"`) {
+		t.Fatalf("prompt_cache_key injected without the opt-in: %s", upstream.bodies[0])
+	}
+}

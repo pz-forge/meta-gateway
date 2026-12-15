@@ -16,6 +16,7 @@ export type ErrorClass =
   | "missing_user_token"
   | "rate_limited"
   | "upstream_reject"
+  | "account_error"
   | "pinned_upstream"
   | "not_found"
   | "server"
@@ -57,6 +58,10 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   auth_failed: "auth",
   upstream_status_401: "auth",
   upstream_status_403: "auth",
+  // Upstream account itself is out of quota/balance (insufficient_quota,
+  // 预扣费额度失败, link_required, …): the whole channel is cooled down for a
+  // long window, so the operator needs to top up / relink rather than retry.
+  account_error: "account_error",
   user_token_not_for_models: "auth",
   session_expired: "auth",
 

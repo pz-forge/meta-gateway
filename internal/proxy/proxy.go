@@ -13,6 +13,7 @@ import (
 	"github.com/lan/meta-gateway/internal/adapters"
 	"github.com/lan/meta-gateway/internal/crypto"
 	"github.com/lan/meta-gateway/internal/domain"
+	"github.com/lan/meta-gateway/internal/observability"
 	"github.com/lan/meta-gateway/internal/relay"
 	"github.com/lan/meta-gateway/internal/routing"
 	"github.com/lan/meta-gateway/internal/store"
@@ -145,6 +146,8 @@ type Service struct {
 	cooldownNs    atomic.Int64
 	now           func() time.Time
 	registry      *adapters.Registry
+	// metrics is the optional Prometheus-style registry; nil disables counters.
+	metrics *observability.Registry
 	// autoDisableThreshold: consecutive member failures before a channel is
 	// auto-disabled (0 = feature off).
 	autoDisableThreshold   atomic.Int64

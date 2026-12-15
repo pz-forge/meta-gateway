@@ -387,6 +387,9 @@ export const zh: Dict = {
   "err.upstreamReject.title": "上游拒绝了请求",
   "err.upstreamReject.cause": "上游对该请求返回了 HTTP 错误。",
   "err.upstreamReject.fix": "检查请求内容、模型和 Key 权限。",
+  "err.accountError.title": "上游账户不可用（余额/额度/绑定）",
+  "err.accountError.cause": "上游账户余额或额度耗尽、未绑定账号或被停用，该渠道已长冷却。",
+  "err.accountError.fix": "去上游充值/重新绑定账号，或等冷却结束后重试；其它渠道会自动顶上。",
   "err.notFound.title": "未找到",
   "err.notFound.cause": "请求的通道、路由或凭据不存在。",
   "err.notFound.fix": "刷新列表后重试。",
@@ -1122,7 +1125,7 @@ export const zh: Dict = {
   "channels.timeoutPolicy": "超时策略",
   "channels.autoPromptCache": "自动 Prompt 缓存",
   "channels.autoPromptCacheHint":
-    "仅对 Anthropic 协议生效：自动在 system 末块、最后一个 tool、最后一条 user 消息上打 cache_control 断点，省下长提示词的重复输入费用。留空或 {} 关闭；min_bytes 小于该字节数的请求不注入。",
+    'Anthropic 协议：自动在 system 末块、最后一个 tool、最后一条 user 消息上打 cache_control 断点，省下长提示词的重复输入费用。再加上 "prompt_cache_key": true 后，OpenAI 协议渠道会按静态前缀（system/tools/首条消息）的 hash 注入 prompt_cache_key，帮上游把相同前缀路由到同一缓存分片。留空或 {} 关闭；min_bytes 小于该字节数的请求不注入。',
   "channels.timeoutPolicyHint":
     'JSON 对象：{"default":{...},"models":{"claude-opus-*":{...}}}，每项可写 first_byte_seconds（流式首字，默认 30s）、idle_seconds（流式两段间隔，默认 120s）、total_seconds（非流式总预算，覆盖渠道的 non_stream_timeout_seconds）。模型按通配匹配、最长模式优先；未写的字段逐层继承。思考模型首字慢就把它调大。',
   "channels.endpointMap": "自定义端点与字段映射",
@@ -1586,6 +1589,7 @@ export const zh: Dict = {
   "logsPage.errorClass.rate_limited": "被限流",
   "logsPage.errorClass.upstream_shape": "上游响应无法识别",
   "logsPage.errorClass.upstream_reject": "上游拒绝请求",
+  "logsPage.errorClass.account_error": "上游账户不可用（余额/额度/绑定）",
   "logsPage.errorClass.pinned_upstream": "所选上游不可用",
   "logsPage.errorClass.not_found": "未找到",
   "logsPage.errorClass.server": "服务端错误",

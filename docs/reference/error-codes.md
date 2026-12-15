@@ -8,7 +8,7 @@
 
 ## 错误类
 
-共 **13** 个错误类。
+共 **14** 个错误类。
 
 | 错误类 | 含义 |
 | --- | --- |
@@ -20,6 +20,7 @@
 | `missing_user_token` | 缺少用户令牌（该渠道需要用户自带凭据） |
 | `rate_limited` | 被上游或本地限流 |
 | `upstream_reject` | 上游明确拒绝了这次请求 |
+| `account_error` | 上游账户不可用：余额/额度耗尽、未绑定或被停用（渠道长冷却） |
 | `pinned_upstream` | 固定成员（`single_member_id`）不可用 |
 | `not_found` | 模型或资源不存在 |
 | `server` | 网关侧错误 |
@@ -30,7 +31,7 @@
 
 下表由 `web/src/errorCatalog.ts` 生成。它是跨服务层的分类总表——后端新产出一个分类而这里没有对应项时，控制台会把它渲染成通用兜底文案。
 
-共 **102** 个已知分类。
+共 **103** 个已知分类。
 
 | 分类 | 错误类 |
 | --- | --- |
@@ -49,6 +50,7 @@
 | `auth_failed` | `auth` |
 | `upstream_status_401` | `auth` |
 | `upstream_status_403` | `auth` |
+| `account_error` | `account_error` |
 | `user_token_not_for_models` | `auth` |
 | `session_expired` | `auth` |
 | `invalid_base_url` | `config` |
@@ -143,6 +145,7 @@
 
 | 分类 | 控制台错误类 |
 | --- | --- |
+| `account_error` | account_error |
 | `adapter_request` | config |
 | `cancelled` | cancelled |
 | `content_blocked` | upstream_reject |
@@ -167,8 +170,8 @@
 
 | 语言 | 已覆盖 | 缺失 |
 | --- | --- | --- |
-| `zh` | 13 / 13 | — |
-| `en` | 13 / 13 | — |
+| `zh` | 14 / 14 | — |
+| `en` | 14 / 14 | — |
 
 两种语言的每一个错误类都有对应文案。
 

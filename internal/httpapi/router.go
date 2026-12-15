@@ -325,6 +325,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	stickyStore := routing.NewStickyStore(stickyTTL, nil)
 	selector.SetSticky(stickyStore, cfg.StickyEnabled)
 	proxyService := proxy.New(selector, relay.NewWithClient(outboundClient), db, enc, cfg.RetryTimes, cfg.Cooldown)
+	proxyService.SetMetrics(metrics)
 	proxyService.SetImageRelay(relay.NewWithClient(imageClient))
 	// Seed the deployment default; the runtime settings (images_failover_enabled
 	// and its warned images_failover_include_ambiguous tier) can override it
@@ -821,8 +822,12 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 			time.Duration(cfg.RelayResponseCacheSeconds)*time.Second,
 			cfg.RelayResponseCacheMaxEntries,
 			int64(cfg.RelayResponseCacheMaxBodyKB)<<10,
+			cfg.RelayRequestCoalesce,
 		)
 	}
+	relayHandler.SetMetrics(metrics)
+	// Flush the exact-match response cache after changing upstreams/prices.
+	adminGroup.Post("/response-cache/clear", relayHandler.handleClearResponseCache)
 	if pluginService != nil {
 		// A router plugin's match_models make a model name reachable that has
 		// no route of its own ("auto"): list it so clients can discover it.

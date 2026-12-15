@@ -4,6 +4,20 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.10.0] - 2026-12-15
+
+### Added
+
+- **上游账户级错误 `account_error`**：上游返回 402/403/429 且文案命中 `insufficient_quota` / `insufficient_user_quota` / `预扣费额度失败` / `余额不足` / `额度已用尽` / `link_required` / `account suspended` 等时，归类为 `account_error`：视为可重试（立刻换下一个候选，不再重试同一个 key）、整条渠道长冷却 30 分钟（比默认 30 秒长得多，`Retry-After` 更长时以它为准），不会永久禁用。`upstreamErrorText` 现在也会带上 `error.code`/`error.type`，所以结构化错误码也能匹配。控制台错误类新增 `account_error`（含中英文案）。
+- **并发相同请求合并（singleflight）**：`RELAY_REQUEST_COALESCE=true`（需先启用响应缓存）后，同一缓存键的并发未命中只让第一个请求打上游（leader），其余等它的结果回放（`X-Meta-Cache: HIT`、`billing_status = "cached"`、0 token）；leader 失败或客户端断开时跟随者各自回退到自己请求。
+- **`/metrics` 新指标**：`meta_gateway_response_cache_requests_total{result="hit|miss"}`、`meta_gateway_routing_decisions_total{mode="…"}`、`meta_gateway_upstream_account_errors_total{status="…"}`。
+- **`POST /admin/response-cache/clear`**：清空精确响应缓存，改完上游或价格不用等 TTL 过期。
+- **OpenAI `prompt_cache_key` 自动注入**：渠道 `auto_prompt_cache` 策略里新增 `"prompt_cache_key": true`（如 `{"enabled":true,"prompt_cache_key":true}`），OpenAI 协议渠道在请求没带该字段时，按静态前缀（system/instructions/tools + 首条消息）的 SHA-256 前 32 位注入 `prompt_cache_key`；客户端自带的值不覆盖，Anthropic/Gemini 渠道不受影响。
+
+### Changed
+
+- 本轮无迁移，`schema_migrations` 最新仍是 `150_channel_prompt_cache.sql`。
+
 ## [v4.9.1] - 2026-12-15
 
 ### Added

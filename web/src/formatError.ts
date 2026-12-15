@@ -13,6 +13,7 @@ const CLASS_KEY: Record<ErrorClass, string> = {
   missing_user_token: "err.missingUserToken.title",
   rate_limited: "err.rateLimited.title",
   upstream_reject: "err.upstreamReject.title",
+  account_error: "err.accountError.title",
   pinned_upstream: "err.pinnedUpstream.title",
   not_found: "err.notFound.title",
   server: "err.server.title",
@@ -247,6 +248,8 @@ function clsKey(cls: ErrorClass): string {
       return "rateLimited";
     case "upstream_reject":
       return "upstreamReject";
+    case "account_error":
+      return "accountError";
     case "pinned_upstream":
       return "pinnedUpstream";
     case "not_found":

@@ -171,14 +171,19 @@ type Config struct {
 	RelayResponseCacheMaxEntries int `env:"RELAY_RESPONSE_CACHE_MAX_ENTRIES"`
 	// RelayResponseCacheMaxBodyKB bounds a single cached response body in KiB
 	// (default 1024); larger responses stream through uncached.
-	RelayResponseCacheMaxBodyKB int           `env:"RELAY_RESPONSE_CACHE_MAX_BODY_KB"`
-	ServerReadHeaderTimeout     time.Duration `env:"SERVER_READ_HEADER_TIMEOUT_SECONDS"`
-	ServerReadTimeout           time.Duration `env:"SERVER_READ_TIMEOUT_SECONDS"`
-	ServerIdleTimeout           time.Duration `env:"SERVER_IDLE_TIMEOUT_SECONDS"`
-	ServerShutdownTimeout       time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT_SECONDS"`
-	ReadinessTimeout            time.Duration `env:"READINESS_TIMEOUT_SECONDS"`
-	AuditRetentionDays          int           `env:"AUDIT_RETENTION_DAYS"`
-	AuditRetentionRows          int           `env:"AUDIT_RETENTION_ROWS"`
+	RelayResponseCacheMaxBodyKB int `env:"RELAY_RESPONSE_CACHE_MAX_BODY_KB"`
+	// RelayRequestCoalesce merges concurrent identical cache-eligible requests
+	// into one upstream call: the first caller becomes the leader, the rest wait
+	// for its response and replay it (booked as cached, zero tokens). Only takes
+	// effect when the response cache is enabled. Off by default.
+	RelayRequestCoalesce    bool          `env:"RELAY_REQUEST_COALESCE"`
+	ServerReadHeaderTimeout time.Duration `env:"SERVER_READ_HEADER_TIMEOUT_SECONDS"`
+	ServerReadTimeout       time.Duration `env:"SERVER_READ_TIMEOUT_SECONDS"`
+	ServerIdleTimeout       time.Duration `env:"SERVER_IDLE_TIMEOUT_SECONDS"`
+	ServerShutdownTimeout   time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT_SECONDS"`
+	ReadinessTimeout        time.Duration `env:"READINESS_TIMEOUT_SECONDS"`
+	AuditRetentionDays      int           `env:"AUDIT_RETENTION_DAYS"`
+	AuditRetentionRows      int           `env:"AUDIT_RETENTION_ROWS"`
 	// HealthHistoryRetentionDays bounds channel_health_history rows (default 90).
 	HealthHistoryRetentionDays int `env:"HEALTH_HISTORY_RETENTION_DAYS"`
 	// BalanceHistoryRetentionDays and DecisionSnapshotRetentionDays control
@@ -491,6 +496,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	requestCoalesce, err := envBool("RELAY_REQUEST_COALESCE", false)
+	if err != nil {
+		return nil, err
+	}
 	readHeaderTimeout, err := envDurationSeconds("SERVER_READ_HEADER_TIMEOUT_SECONDS", 10, 1, 300)
 	if err != nil {
 		return nil, err
@@ -699,6 +708,7 @@ func Load() (*Config, error) {
 		RelayResponseCacheSeconds:    responseCacheSeconds,
 		RelayResponseCacheMaxEntries: responseCacheMaxEntries,
 		RelayResponseCacheMaxBodyKB:  responseCacheMaxBodyKB,
+		RelayRequestCoalesce:         requestCoalesce,
 		ServerReadHeaderTimeout:      readHeaderTimeout, ServerReadTimeout: readTimeout,
 		ServerIdleTimeout: idleTimeout, ServerShutdownTimeout: shutdownTimeout,
 		ReadinessTimeout: readinessTimeout, AuditRetentionDays: auditDays,

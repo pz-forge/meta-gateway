@@ -297,9 +297,20 @@ func (s *Service) prepareAttempt(
 	// the plugin hook so the plugin still sees the client's own body, and only
 	// for native Anthropic upstreams: OpenAI and Gemini cache long prefixes on
 	// their own, so injecting cache_control there would just break the schema.
-	if policy, err := parsePromptCachePolicy(candidate.Channel.AutoPromptCache); err == nil && policy.Enabled && adapter.Name() == "anthropic" {
-		if cached, changed := ApplyPromptCache(requestBody, policy); changed {
-			requestBody = cached
+	if policy, err := parsePromptCachePolicy(candidate.Channel.AutoPromptCache); err == nil && policy.Enabled {
+		if adapter.Name() == "anthropic" {
+			if cached, changed := ApplyPromptCache(requestBody, policy); changed {
+				requestBody = cached
+			}
+		}
+		// OpenAI prompt_cache_key routing hint (policy field "prompt_cache_key"):
+		// OpenAI caches long prefixes automatically, but the key steers requests
+		// with the same static prefix onto the same cache shard. Never overrides
+		// a key the client already sent.
+		if policy.PromptCacheKey && upstreamFamily(adapter) == "openai" {
+			if keyed, changed := ApplyPromptCacheKey(requestBody); changed {
+				requestBody = keyed
+			}
 		}
 	}
 	return &attemptPlan{

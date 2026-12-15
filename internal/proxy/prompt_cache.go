@@ -2,9 +2,13 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/lan/meta-gateway/internal/adapters"
 )
 
 // Anthropic is the only provider here that needs help with prompt caching: its
@@ -33,12 +37,16 @@ type PromptCachePolicy struct {
 	Enabled  bool
 	MinBytes int
 	Targets  map[string]bool
+	// PromptCacheKey also injects OpenAI's prompt_cache_key routing hint (see
+	// ApplyPromptCacheKey) for OpenAI-family upstreams.
+	PromptCacheKey bool
 }
 
 type promptCachePolicyJSON struct {
-	Enabled  *bool    `json:"enabled"`
-	MinBytes *int     `json:"min_bytes"`
-	Targets  []string `json:"targets"`
+	Enabled        *bool    `json:"enabled"`
+	MinBytes       *int     `json:"min_bytes"`
+	Targets        []string `json:"targets"`
+	PromptCacheKey *bool    `json:"prompt_cache_key"`
 }
 
 func parsePromptCachePolicy(raw string) (PromptCachePolicy, error) {
@@ -68,6 +76,9 @@ func parsePromptCachePolicy(raw string) (PromptCachePolicy, error) {
 			return policy, fmt.Errorf("auto_prompt_cache.min_bytes must be >= 0")
 		}
 		policy.MinBytes = *parsed.MinBytes
+	}
+	if parsed.PromptCacheKey != nil {
+		policy.PromptCacheKey = *parsed.PromptCacheKey
 	}
 	if len(parsed.Targets) > 0 {
 		targets := map[string]bool{}
@@ -270,4 +281,72 @@ func countCacheBreakpoints(doc map[string]any) int {
 		}
 	}
 	return count
+}
+
+// ApplyPromptCacheKey injects OpenAI's prompt_cache_key routing hint when the
+// body has none. OpenAI caches long prompt prefixes automatically, but the key
+// is what keeps requests sharing the same static prefix landing on the same
+// cache shard. The value is a stable hash of the static prefix (system /
+// instructions / tools plus the first message), so identical conversations get
+// identical keys and different ones do not. Bodies that are not JSON objects,
+// or that already carry a non-empty prompt_cache_key, are returned untouched.
+func ApplyPromptCacheKey(body []byte) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return body, false
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return body, false
+	}
+	if raw, ok := doc["prompt_cache_key"]; ok {
+		if s := strings.TrimSpace(string(raw)); s != "" && s != "null" && s != `""` {
+			return body, false
+		}
+	}
+	h := sha256.New()
+	wrote := false
+	for _, field := range []string{"system", "instructions", "tools"} {
+		if raw, ok := doc[field]; ok && len(raw) > 0 {
+			h.Write(raw)
+			h.Write([]byte{0})
+			wrote = true
+		}
+	}
+	if raw, ok := doc["messages"]; ok {
+		var messages []json.RawMessage
+		if err := json.Unmarshal(raw, &messages); err == nil && len(messages) > 0 {
+			h.Write(messages[0])
+			h.Write([]byte{0})
+			wrote = true
+		}
+	}
+	if raw, ok := doc["input"]; ok && len(raw) > 0 {
+		h.Write(raw)
+		h.Write([]byte{0})
+		wrote = true
+	}
+	if !wrote {
+		return body, false
+	}
+	key, _ := json.Marshal(hex.EncodeToString(h.Sum(nil))[:32])
+	doc["prompt_cache_key"] = json.RawMessage(key)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
+// upstreamFamily returns the canonical provider family of the adapter that will
+// actually talk to the upstream, unwrapping protocol-composition adapters.
+func upstreamFamily(adapter adapters.ForwardAdapter) string {
+	for {
+		composed, ok := adapter.(*adapters.ComposeForwardAdapter)
+		if !ok {
+			break
+		}
+		adapter = composed.Upstream
+	}
+	return adapters.CanonicalFamily(adapter.Name())
 }

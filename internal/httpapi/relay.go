@@ -19,6 +19,7 @@ import (
 
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/livetrace"
+	"github.com/lan/meta-gateway/internal/observability"
 	"github.com/lan/meta-gateway/internal/ratelimit"
 
 	"github.com/go-chi/chi/v5"
@@ -107,16 +108,29 @@ type RelayHandler struct {
 	// responseCache is the optional exact-match response cache for
 	// non-streaming requests (nil disables; see response_cache.go).
 	responseCache *responseCache
+	// metrics is the optional Prometheus-style registry; nil disables counters.
+	metrics *observability.Registry
+}
+
+// SetMetrics installs the metrics registry used for the response-cache counter.
+func (h *RelayHandler) SetMetrics(reg *observability.Registry) { h.metrics = reg }
+
+func (h *RelayHandler) recordCacheResult(result string) {
+	if h.metrics != nil {
+		h.metrics.ResponseCache(result)
+	}
 }
 
 // SetResponseCache installs the exact-match response cache when defaultTTL > 0.
-// A non-positive TTL leaves the cache off entirely.
-func (h *RelayHandler) SetResponseCache(defaultTTL time.Duration, maxEntries int, maxBodyBytes int64) {
+// A non-positive TTL leaves the cache off entirely. coalesce additionally
+// merges concurrent identical misses into one upstream call (singleflight).
+func (h *RelayHandler) SetResponseCache(defaultTTL time.Duration, maxEntries int, maxBodyBytes int64, coalesce bool) {
 	if defaultTTL <= 0 {
 		h.responseCache = nil
 		return
 	}
 	h.responseCache = newResponseCache(defaultTTL, maxEntries, maxBodyBytes)
+	h.responseCache.coalesce = coalesce
 }
 
 func NewRelayHandler(db *store.DB, service RelayProxy, modelLimiter *ratelimit.Limiter, groupLimiter *groupRateLimiter, modelsCache *modelsCache) *RelayHandler {
@@ -962,22 +976,29 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 	// lets the response stream through a capture writer so it can be stored.
 	var cacheKey string
 	var cacheTTL time.Duration
+	var cachedEntry *responseCacheEntry
 	if h.responseCache != nil && !imageEditShim && !stream {
 		if ttl := responseCacheTTL(r.Header, openAIPath, body, stream, h.responseCache.defaultTTL); ttl > 0 {
 			key := responseCacheKey(openAIPath, body)
 			if entry, ok := h.responseCache.get(key); ok {
-				w.Header().Set("X-Meta-Cache", "HIT")
-				w.Header().Set("X-Meta-Cache-Age", strconv.Itoa(int(time.Since(entry.storedAt).Seconds())))
-				if entry.contentType != "" {
-					w.Header().Set("Content-Type", entry.contentType)
-				}
-				w.WriteHeader(entry.status)
-				_, _ = w.Write(entry.body)
-				h.recordCachedUsage(proxyReq, entry.status)
+				h.replayCachedResponse(w, proxyReq, entry)
 				return
 			}
 			cacheKey, cacheTTL = key, ttl
+			if h.responseCache.coalesce {
+				// Singleflight: the first caller for this key becomes the
+				// leader and calls upstream; concurrent identical requests
+				// wait for its response and replay it instead of each paying
+				// for the same upstream call.
+				if call, leader := h.responseCache.begin(key); leader {
+					defer func() { h.responseCache.finish(key, call, cachedEntry) }()
+				} else if entry, ok := h.responseCache.wait(r.Context(), call); ok {
+					h.replayCachedResponse(w, proxyReq, entry)
+					return
+				}
+			}
 			w.Header().Set("X-Meta-Cache", "MISS")
+			h.recordCacheResult("miss")
 		}
 	}
 	var capture *cacheCaptureWriter
@@ -1039,6 +1060,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 	)
 	if capture != nil && result != nil && result.Err == nil && capture.status >= 200 && capture.status < 300 && !capture.overflow {
 		h.responseCache.put(cacheKey, capture.status, w.Header().Get("Content-Type"), capture.buf.Bytes(), cacheTTL)
+		cachedEntry, _ = h.responseCache.get(cacheKey)
 	}
 	if h.liveTrace != nil && requestID != "" {
 		switch {

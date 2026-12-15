@@ -95,10 +95,50 @@ func classifyForChannel(result *relay.Result, cfg domain.RetryConfig) (string, b
 		return "transport", true
 	}
 	category := fmt.Sprintf("upstream_status_%d", result.StatusCode)
-	if isRetryableForChannel(result.StatusCode, upstreamErrorText(result), cfg) {
+	text := upstreamErrorText(result)
+	if isAccountLevelError(result.StatusCode, text) {
+		return "account_error", true
+	}
+	if isRetryableForChannel(result.StatusCode, text, cfg) {
 		return category, true
 	}
 	return category, false
+}
+
+// accountErrorCooldown is how long a channel is cooled down after an
+// account-level failure (out of quota/balance, account not linked, suspended).
+// Such failures do not heal on the next request, so the default 30s cooldown
+// would just keep hammering a dead account; half an hour gives the operator
+// time to top up / relink without permanently disabling the channel.
+const accountErrorCooldown = 30 * time.Minute
+
+// isAccountLevelError reports whether an upstream 4xx is about the upstream
+// ACCOUNT rather than the request: out of quota/balance (new-api's
+// insufficient_user_quota / 预扣费额度失败, OpenAI's insufficient_quota, …),
+// account not linked (link_required), suspended/disabled. These are permanent
+// for the channel until someone fixes the account, so the walk treats them as
+// retryable (fail over to the next candidate immediately) and cools the whole
+// channel down for accountErrorCooldown.
+func isAccountLevelError(status int, text string) bool {
+	if status < 400 || status > 499 {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"insufficient_quota", "insufficient quota", "insufficient_user_quota",
+		"insufficient balance", "quota exceeded", "quota_exceeded",
+		"exceeded your current quota", "billing hard limit",
+		"credit balance is too low", "余额不足", "额度不足", "额度已用尽",
+		"预扣费额度失败", "link_required", "account suspended", "account disabled",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // modelNotFoundText returns the error text used for model-not-found
@@ -183,16 +223,23 @@ func upstreamErrorText(result *relay.Result) string {
 	var payload struct {
 		Error struct {
 			Message string `json:"message"`
+			Code    string `json:"code"`
+			Type    string `json:"type"`
 		} `json:"error"`
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return string(raw)
 	}
-	if payload.Error.Message != "" {
-		return payload.Error.Message
+	// Join code/type with the message so structured identifiers like
+	// insufficient_user_quota or link_required match as well as free text.
+	parts := make([]string, 0, 4)
+	for _, part := range []string{payload.Error.Code, payload.Error.Type, payload.Error.Message, payload.Message} {
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
-	return payload.Message
+	return strings.Join(parts, " ")
 }
 
 func isRetryableStatus(status int) bool {

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,10 +37,22 @@ type responseCache struct {
 	mu         sync.Mutex
 	entries    map[string]*list.Element
 	order      *list.List
+	inflight   map[string]*inflightCall
 	maxEntries int
 	maxBody    int64
 	defaultTTL time.Duration
-	now        func() time.Time
+	// coalesce enables in-flight request merging (singleflight) for
+	// cache-eligible misses: one leader calls upstream, the rest wait for it.
+	coalesce bool
+	now      func() time.Time
+}
+
+// inflightCall is one leader's in-progress upstream call that concurrent
+// identical requests can wait on. done is closed once the call finishes (with
+// entry set when a cacheable response was stored, nil otherwise).
+type inflightCall struct {
+	done  chan struct{}
+	entry *responseCacheEntry
 }
 
 type responseCacheEntry struct {
@@ -61,11 +74,50 @@ func newResponseCache(defaultTTL time.Duration, maxEntries int, maxBody int64) *
 	return &responseCache{
 		entries:    make(map[string]*list.Element),
 		order:      list.New(),
+		inflight:   make(map[string]*inflightCall),
 		maxEntries: maxEntries,
 		maxBody:    maxBody,
 		defaultTTL: defaultTTL,
 		now:        time.Now,
 	}
+}
+
+// begin claims the leader slot for key. It returns (call, true) to the first
+// caller and (existing, false) to concurrent followers, which should wait on
+// the returned call instead of calling upstream themselves.
+func (c *responseCache) begin(key string) (*inflightCall, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if call, ok := c.inflight[key]; ok {
+		return call, false
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	c.inflight[key] = call
+	return call, true
+}
+
+// wait blocks until the leader finishes or ctx is done. It returns the stored
+// entry when the leader produced one (nil/false when it failed or ctx ended).
+func (c *responseCache) wait(ctx context.Context, call *inflightCall) (*responseCacheEntry, bool) {
+	select {
+	case <-call.done:
+		return call.entry, call.entry != nil
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// finish publishes the leader's result to waiting followers and releases the
+// leader slot. entry may be nil when the leader failed or got an uncacheable
+// response, in which case followers fall back to calling upstream themselves.
+func (c *responseCache) finish(key string, call *inflightCall, entry *responseCacheEntry) {
+	call.entry = entry
+	close(call.done)
+	c.mu.Lock()
+	if cur, ok := c.inflight[key]; ok && cur == call {
+		delete(c.inflight, key)
+	}
+	c.mu.Unlock()
 }
 
 // get returns a live entry and refreshes its LRU position. Expired entries are
@@ -128,6 +180,28 @@ func (c *responseCache) removeLocked(el *list.Element) {
 	entry := el.Value.(*responseCacheEntry)
 	delete(c.entries, entry.key)
 	c.order.Remove(el)
+}
+
+// clear drops every cached response and returns how many entries were removed.
+func (c *responseCache) clear() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := len(c.entries)
+	c.entries = make(map[string]*list.Element)
+	c.order.Init()
+	return n
+}
+
+// handleClearResponseCache is the admin hook that flushes the exact-match
+// response cache (POST /admin/response-cache/clear), e.g. after changing
+// upstreams or prices and not wanting to wait out the TTL.
+func (h *RelayHandler) handleClearResponseCache(w http.ResponseWriter, r *http.Request) {
+	if h.responseCache == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "cleared": 0})
+		return
+	}
+	cleared := h.responseCache.clear()
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "cleared": cleared})
 }
 
 // responseCacheKey is the exact-match cache key: the relay surface plus the
@@ -223,6 +297,21 @@ func (w *cacheCaptureWriter) Flush() {
 }
 
 func (w *cacheCaptureWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// replayCachedResponse writes a stored entry to the client and books it as a
+// zero-token cached hit. It is shared by the plain cache-hit path and by
+// singleflight followers that waited on a leader's call.
+func (h *RelayHandler) replayCachedResponse(w http.ResponseWriter, req proxy.Request, entry *responseCacheEntry) {
+	w.Header().Set("X-Meta-Cache", "HIT")
+	w.Header().Set("X-Meta-Cache-Age", strconv.Itoa(int(time.Since(entry.storedAt).Seconds())))
+	if entry.contentType != "" {
+		w.Header().Set("Content-Type", entry.contentType)
+	}
+	w.WriteHeader(entry.status)
+	_, _ = w.Write(entry.body)
+	h.recordCacheResult("hit")
+	h.recordCachedUsage(req, entry.status)
+}
 
 // recordCachedUsage books a cache hit as a zero-token, zero-cost usage row
 // marked billing_status="cached". The request shows up in the ledger (so the
