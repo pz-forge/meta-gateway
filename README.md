@@ -48,44 +48,59 @@
 | 提交 | 内容 |
 | :--- | :--- |
 | `1c231b4` | `docker-compose.yml` 的宿主端口改为 `4000:4100`，与生产一致 |
+| `d8efe42`~`849b556` | 「一键更新」改走本 fork 自己的镜像：`image:` 指向 `ghcr.io/pz-forge/meta-gateway`，新增 `UPDATE_CHECK_REPO`（默认 `pz-forge/meta-gateway`），`release.yml` 改推 GHCR（`packages: write` + `GITHUB_TOKEN`） |
 
 ### 关于探测的默认值
 
 这个 fork 的代码没有改探测的默认节奏，但生产实例在**运行设置**里关掉了定时模型探测（`probe_cron` 为空、`probe_auto_disable=0`）—— 那是库里的数据，不是这里的代码，重新部署不会带回来。
 
+### 新加的渠道级配置速查
+
+这几项都能在控制台「编辑渠道 → 高级设置」里直接填，全部存成 JSON：
+
+| 字段 | 作用 | 例子 |
+| :--- | :--- | :--- |
+| `exclude_request_types` | 请求带这些类型就跳过该渠道（选渠道之前，不消耗重试） | `["image","audio"]` |
+| `exclude_request_rules` | 按内容条件跳过该渠道 | `[{"name":"no-tools","match":{"payload":{"tools":{"exists":true}}}}]` |
+| `max_request_body_bytes` | 请求体超过这个大小就跳过该渠道 | `65536` |
+| `post_body_overrides` | 每条走该渠道的请求都注入的字段 | `{"stream_options.include_usage": true}` |
+| `timeout_policy` | 按模型/默认覆盖超时（首字、空闲、总预算） | `{"default":{"first_byte_seconds":90},"models":{"claude-opus-*":{"idle_seconds":600}}}` |
+| `payload_rules`（上游已有） | 按条件改写/删除/拦截请求体 | 见官方文档站 |
+
+`payload_rules` 与 `post_body_overrides` 的分工：前者**按条件**改写，后者**无条件**注入。两者都在转发前生效，`post_body_overrides` 先跑，`payload_rules` 可以再覆盖它。
+
+上下文窗口感知路由不需要配置：它读的是模型元数据里的 `ContextWindow`，元数据没写就不拦。
+
 ---
 
-## 构建与部署
+## 部署与升级
 
-### 镜像
+### 镜像从哪来
 
-Docker Hub 上的 `zichuanlan/meta-gateway` 是**上游官方镜像，不含本 fork 的补丁**。要跑这些补丁必须本地构建：
+`docker-compose.yml` 里的 `image:` 指向 `ghcr.io/pz-forge/meta-gateway:${IMAGE_TAG:-latest}`，镜像由 GitHub Actions 在推 `v*` tag 时构建（linux/amd64 + linux/arm64）。**部署不需要本地编译**：`VERSION` 是 tag 名（如 `v4.8.6`），`COMMIT` 是构建时的 sha，都由 CI 注入。
 
 ```bash
-cd /opt/meta-gateway
-git pull                                   # 从本仓库取最新
-sudo VERSION=4.8.3-local COMMIT=$(git rev-parse --short HEAD) \
-  docker compose build meta-gateway
-sudo docker compose up -d --no-deps meta-gateway
+curl -s http://127.0.0.1:4000/healthz
+# {"commit":"3380c18c912b…","status":"ok","version":"v4.8.6"}
+```
+
+GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6`（以及滚动的 `4.8`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
+
+```bash
+IMAGE_TAG=4.8.5 sudo -E docker compose up -d --no-deps meta-gateway
 ```
 
 `--no-deps` 是有意的：只重建网关本身，不连带重启 `compose-updater` 侧车。漏了它，侧车会跟着一起重建，正在跑的一键更新任务就断了。
 
-`VERSION` / `COMMIT` 会通过 `-ldflags` 编译进二进制，`GET /healthz` 会原样返回，用来确认跑的到底是哪个版本：
+### 服务器上的源码目录不跟着镜像走
+
+`/opt/meta-gateway` 只是仓库的一份 checkout。一键更新只 `pull` 镜像，**不会**改这里的文件——`README.md`、`docker-compose.yml` 都会停在当初 `git pull` 的那个提交上（本文件就踩过这个坑：镜像已经是 v4.8.6，目录里的 README 还写着 8 个补丁）。所以升级镜像后顺手同步一下：
 
 ```bash
-curl -s http://127.0.0.1:4000/healthz
-# {"commit":"1c231b4","status":"ok","version":"4.8.3-local"}
+cd /opt/meta-gateway && git pull --ff-only origin master
 ```
 
-注意 `commit` 是**构建那一刻**的 `HEAD`，不是当前 `git rev-parse HEAD`。拉了新代码但没重建，`/healthz` 还会报旧 commit —— 这正好可以用来判断"我到底有没有真的重新构建过"。
-
-**构建很慢。** 两阶段构建，第一段是 `node:24-alpine` 里跑 `npm ci && npm run build` 生成前端产物，第二段才编译 Go。1GB 内存的机器上大约 12 分钟，前端改一行也要全量重建。建议放后台：
-
-```bash
-sudo VERSION=4.8.3-local COMMIT=$(git rev-parse --short HEAD) \
-  docker compose build meta-gateway > /tmp/build.log 2>&1 &
-```
+有本地改动时先看 `git status`；`--ff-only` 不会覆盖未提交的修改，但会拒绝合并。
 
 ### 端口
 
@@ -102,6 +117,20 @@ METRICS_TOKEN=$(openssl rand -hex 16)    # /metrics 抓取令牌
 ```
 
 > **`MASTER_KEY` 必须和数据库一起备份、一起迁移。** 换一个 `MASTER_KEY` 打开同一个库，所有已存的上游 API Key 都解不开，只能逐个重填。
+
+### 从源码本地构建（一般用不到）
+
+只有在改代码、或者 CI 不可用时才需要。两阶段构建（`node:24-alpine` 里生成前端产物 → `golang:1.26-alpine` 交叉编译），1GB 内存的机器上大约 12 分钟，前端改一行也要全量重建：
+
+```bash
+cd /opt/meta-gateway
+git pull
+sudo VERSION=dev-$(git rev-parse --short HEAD) \
+  docker compose build meta-gateway
+sudo docker compose up -d --no-deps meta-gateway
+```
+
+`VERSION` / `COMMIT` 会通过 `-ldflags` 编译进二进制，`GET /healthz` 原样返回。注意 `commit` 是**构建那一刻**的 `HEAD`，不是当前 `git rev-parse HEAD` —— 拉了新代码但没重建，它会诚实地报旧 commit，正好用来判断"我到底有没有真的重新构建过"。
 
 ---
 
@@ -128,14 +157,16 @@ git merge upstream/vX.Y.Z          # 冲突大概率集中在 internal/store/*.s
 - **迁移编号冲突** —— 本 fork 占了 `145`~`149`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`、`148_channel_request_filters`、`149_channel_timeout_policy`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `151`）。
 - **`docker-compose.yml`** —— 端口 `4000:4100`、`image:` 指向 `ghcr.io/pz-forge/meta-gateway`、`UPDATE_CHECK_REPO` 指向本 fork，这三处是本 fork 改的，冲突时保留本 fork 的版本。
 
-改完照常验证，再重建：
+改完照常验证，再发版：
 
 ```bash
 go build ./... && go vet ./... && go test ./...
 (cd web && npm run typecheck && npm test -- --run)
 ```
 
-### 关于面板上的「一键更新」
+验证过了就打 tag（见下面「发版与一键更新」）：`git tag vX.Y.Z && git push origin vX.Y.Z`，Actions 会构建镜像并建 Release，面板上一键更新即可。
+
+## 发版与「一键更新」
 
 那个按钮执行的是 `docker compose pull` + `up -d --no-build`，**拉的就是 `docker-compose.yml` 里 `image:` 那一行**，所以它装的是这个 fork 自己的镜像，不是上游的。整条链路上有三样东西，缺一个都会"看着成功、其实不对"：
 
@@ -148,36 +179,50 @@ go build ./... && go vet ./... && go test ./...
 发一个版本：
 
 ```bash
-git tag v4.8.4 && git push origin v4.8.4
+git tag v4.8.6 && git push origin v4.8.6
 ```
 
-Actions 跑完（约 10 分钟）后，面板出现 v4.8.4，点更新 → 拉 `ghcr.io/pz-forge/meta-gateway:latest` → 重建容器，`/healthz` 的 `version` 变成 `v4.8.4`。
+Actions 跑完（约 10 分钟：先等 CI 绿，再构建多架构镜像、建 Release）后，面板出现 v4.8.6，点更新 → 拉 `ghcr.io/pz-forge/meta-gateway:latest` → 重建容器，`/healthz` 的 `version` 变成 `v4.8.6`。
 
-第一次要手动做两件事，之后就不用了：
+已经手动做过的两件事（换新机器或换仓库时才需要重做）：
 
 - **确认 GHCR 包是 public**。workflow 用 `GITHUB_TOKEN` 推，推上去的包默认 private —— 第一次推完去仓库的 Packages 页面把 `meta-gateway` 的可见性改成 public。（或在那台机器上 `docker login ghcr.io` 一次，但那要把凭据放进生产，不推荐。）
 - **首次切换镜像要手动 `docker compose pull && docker compose up -d`**：compose 里 `image:` 换了，侧车不会自己发现。之后就都能用按钮了。
+
+实际验证过的完整链路（v4.8.5 / v4.8.6 各跑过一次）：`POST /admin/update-check/refresh` 返回 `latest=4.8.6, has_update=true` → `POST /admin/self-update/apply {"target":"v4.8.6"}` 返回 `{"started":true,"backup":"meta-gateway-…db"}` → 约 40 秒后 `/healthz` 的 `version` 变成 `v4.8.6`，`self-update` 状态里的 `pull=ok up=ok exit=0`。
 
 不想用 GitHub Actions 也行：`image:` 指到你自己的仓库，本地 `docker build` 再 `docker tag` / `docker push` 同样成立 —— 按钮只认 `image:` 这一行。
 
 上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
+每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）。
+
 ---
 
 ## 回滚
 
-每次重建前打一个 tag，出问题直接切回去：
+每次升级前打一个 tag，出问题直接切回去：
 
 ```bash
-REPO=ghcr.io/pz-forge/meta-gateway   # 换镜像前的旧快照在 zichuanlan/meta-gateway 名下
+REPO=ghcr.io/pz-forge/meta-gateway
 sudo docker tag "$REPO:latest" "$REPO:rollback-$(date +%Y%m%d-%H%M)"
 ```
 
-回滚就是把 `IMAGE_TAG` 指到那个 tag 再 `up -d`。注意**迁移不会回退**：库里的 `schema_migrations` 记着已经加过的列，回滚镜像后新列还在，只是旧代码不读它 —— 通常无害，但要心里有数。
+回滚有两条路：
 
-下表里的旧快照都在 `zichuanlan/meta-gateway` 名下；`image:` 换成 ghcr 之后想用它们回滚，先补一个同名的 tag（`sudo docker tag zichuanlan/meta-gateway:rollback-xxx ghcr.io/pz-forge/meta-gateway:rollback-xxx`），或者把 `image:` 临时指回 `zichuanlan/meta-gateway`。
+- **只回滚镜像**（最快）：`IMAGE_TAG` 指到那个 tag 再 `up -d`：
 
-现有的锚点（都是重建前的快照，按加补丁的顺序）：
+  ```bash
+  IMAGE_TAG=rollback-20261215-072855 sudo -E docker compose up -d --no-deps meta-gateway
+  ```
+
+- **回滚代码 + 镜像**：在 `/opt/meta-gateway` 里 `git checkout <旧提交>`，再按上面的本地构建流程重建。
+
+注意**迁移不会回退**：库里的 `schema_migrations` 记着已经加过的列，回滚镜像后新列还在，只是旧代码不读它 —— 通常无害，但要心里有数。
+
+旧快照都在 `zichuanlan/meta-gateway` 名下（换镜像之前打的）；`image:` 换成 ghcr 之后想用它们回滚，先补一个同名的 tag（`sudo docker tag zichuanlan/meta-gateway:rollback-xxx ghcr.io/pz-forge/meta-gateway:rollback-xxx`），或者把 `IMAGE_TAG` 临时指回 `zichuanlan/meta-gateway`。
+
+现有的锚点（都是升级前的快照，按加补丁的顺序）：
 
 | Tag | 说明 |
 | :--- | :--- |
@@ -190,6 +235,8 @@ sudo docker tag "$REPO:latest" "$REPO:rollback-$(date +%Y%m%d-%H%M)"
 
 用 `IMG=$(sudo docker images --format '{{.Repository}}:{{.Tag}}' | grep meta-gateway)` 先看一眼手上到底有哪些，别照着记忆猜名字。
 
+另外，升级前后的数据库备份由一键更新自己管：每次 apply 会先在数据卷里留一份 `meta-gateway-<时间戳>.db`，出问题时可以从那儿捞。
+
 ---
 
 ## 排障常用
@@ -197,7 +244,11 @@ sudo docker tag "$REPO:latest" "$REPO:rollback-$(date +%Y%m%d-%H%M)"
 ```bash
 curl -s http://127.0.0.1:4000/healthz          # {"commit":...,"status":"ok","version":...}
 curl -s http://127.0.0.1:4000/readyz           # {"status":"ok"}，库不通时 503
+sudo docker ps --format '{{.Names}} {{.Image}} {{.Status}}' | grep meta-gateway
 sudo docker logs --tail 100 meta-gateway-meta-gateway-1
+
+# 源码目录是不是和镜像同步（README/compose 停在哪一版）
+git -C /opt/meta-gateway log --oneline -1
 
 # 库在哪（容器卷）
 sudo sqlite3 /var/lib/docker/volumes/meta-gateway_meta-gateway-data/_data/meta-gateway.db
