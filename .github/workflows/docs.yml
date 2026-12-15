@@ -25,6 +25,9 @@ concurrency:
 
 jobs:
   build:
+    # Pages only exists upstream; on a fork this job would fail at
+    # configure-pages with "Get Pages site failed".
+    if: github.repository == 'ZiChuanLan/meta-gateway'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +58,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.repository == 'ZiChuanLan/meta-gateway'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
