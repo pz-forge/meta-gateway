@@ -145,7 +145,7 @@ Actions 跑完（约 10 分钟）后，面板出现 v4.8.4，点更新 → 拉 `
 
 第一次要手动做两件事，之后就不用了：
 
-- **让 GHCR 包能被匿名拉**。workflow 用 `GITHUB_TOKEN` 推，推上去的包默认 private —— 去仓库的 Packages 页面把 `meta-gateway` 的可见性改成 public。（或在那台机器上 `docker login ghcr.io` 一次，但那要把凭据放进生产，不推荐。）
+- **确认 GHCR 包是 public**。workflow 用 `GITHUB_TOKEN` 推，推上去的包默认 private —— 第一次推完去仓库的 Packages 页面把 `meta-gateway` 的可见性改成 public。（或在那台机器上 `docker login ghcr.io` 一次，但那要把凭据放进生产，不推荐。）
 - **首次切换镜像要手动 `docker compose pull && docker compose up -d`**：compose 里 `image:` 换了，侧车不会自己发现。之后就都能用按钮了。
 
 不想用 GitHub Actions 也行：`image:` 指到你自己的仓库，本地 `docker build` 再 `docker tag` / `docker push` 同样成立 —— 按钮只认 `image:` 这一行。
