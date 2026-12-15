@@ -374,6 +374,14 @@ func (s *Service) billingDecision(req Request, tokens usage.Tokens) (float64, st
 			ratio = value
 		}
 	}
+	estimatedCatalog := false
+	if !priced && s.catalogPriceEstimate.Load() {
+		if catLayer, ok := s.catalogReferenceLayer(req); ok {
+			layer = catLayer
+			priced = true
+			estimatedCatalog = true
+		}
+	}
 	if !priced {
 		return 0, "unpriced", ""
 	}
@@ -388,13 +396,69 @@ func (s *Service) billingDecision(req Request, tokens usage.Tokens) (float64, st
 		status = "explicitly_free"
 	} else if layer.State == "explicit" && layer.Mode != "request" && ((tokens.CacheReadTokens > 0 && !layer.CachePresent && len(layer.Tiers) == 0) || (tokens.CacheCreationTokens > 0 && layer.CacheWrite == nil)) {
 		cost, status = 0, "price_missing"
-	} else if tokens.Estimated {
+	} else if tokens.Estimated || estimatedCatalog {
 		status = "estimated"
 	} else if !tokens.Valid() && rates.PerRequest == 0 {
 		status = "usage_missing"
 	}
-	evidence, _ := json.Marshal(map[string]any{"owner": layer.Owner, "revision": layer.Revision, "source": layer.Source, "quote_id": layer.QuoteID, "rule_state": layer.State, "rates": rates, "ratio": ratio, "evaluated_at": at, "usage_source": tokens.Source(), "ordinary_input_tokens": ordinary, "cache_read_tokens": tokens.CacheReadTokens, "cache_write_tokens": tokens.CacheCreationTokens})
+	evidenceMap := map[string]any{"owner": layer.Owner, "revision": layer.Revision, "source": layer.Source, "quote_id": layer.QuoteID, "rule_state": layer.State, "rates": rates, "ratio": ratio, "evaluated_at": at, "usage_source": tokens.Source(), "ordinary_input_tokens": ordinary, "cache_read_tokens": tokens.CacheReadTokens, "cache_write_tokens": tokens.CacheCreationTokens}
+	if estimatedCatalog {
+		evidenceMap["estimated"] = true
+		evidenceMap["estimate_source"] = "catalog_reference"
+	}
+	evidence, _ := json.Marshal(evidenceMap)
 	return cost, status, string(evidence)
+}
+
+// catalogReferenceLayer builds an estimated price layer from the newest usable
+// catalog reference quote for the request model (falling back to the upstream
+// model when a route maps it). Reference prices are USD per million tokens;
+// PriceLayer rates are USD per thousand.
+func (s *Service) catalogReferenceLayer(req Request) (domain.PriceLayer, bool) {
+	if s.db == nil {
+		return domain.PriceLayer{}, false
+	}
+	candidates := []string{req.Model}
+	if req.UpstreamModel != "" && req.UpstreamModel != req.Model {
+		candidates = append(candidates, req.UpstreamModel)
+	}
+	for _, model := range candidates {
+		quote, err := s.db.LatestCatalogReferenceQuote(model)
+		if err != nil {
+			log.Printf("proxy: catalog reference quote model=%s: %v", model, err)
+			continue
+		}
+		if quote == nil {
+			continue
+		}
+		prompt := *quote.Values.Input / 1000
+		completion := *quote.Values.Output / 1000
+		layer := domain.PriceLayer{
+			Prompt:       prompt,
+			Completion:   completion,
+			State:        "estimated",
+			Mode:         "token",
+			Owner:        quote.ScopeKey,
+			Source:       "catalog_reference",
+			QuoteID:      quote.ID,
+			Timezone:     "UTC",
+			CachePresent: true,
+		}
+		if quote.Values.CacheRead != nil {
+			layer.Cache = *quote.Values.CacheRead / 1000
+		} else {
+			// No cache-read reference: charge cached input at the input rate
+			// rather than throwing the whole estimate away as price_missing.
+			layer.Cache = prompt
+		}
+		cacheWrite := prompt
+		if quote.Values.CacheWrite != nil {
+			cacheWrite = *quote.Values.CacheWrite / 1000
+		}
+		layer.CacheWrite = &cacheWrite
+		return layer, true
+	}
+	return domain.PriceLayer{}, false
 }
 
 // Explicit rules freeze when the serving member is chosen. Legacy rules keep

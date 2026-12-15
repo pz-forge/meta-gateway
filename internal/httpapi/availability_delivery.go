@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/lan/meta-gateway/internal/proxy"
 	"github.com/lan/meta-gateway/internal/relay"
@@ -14,12 +16,23 @@ import (
 	"github.com/lan/meta-gateway/internal/usage"
 )
 
+// observedWriter tracks the status and first write error so a broken stream
+// is not mistaken for success. For SSE responses it also sniffs the byte
+// stream for a protocol-level terminal signal (finish_reason / stop_reason /
+// [DONE] / message_stop / response.completed): clients commonly close the
+// socket right after receiving the terminal event, which used to be recorded
+// as "canceled" even though the upstream answer was complete.
 type observedWriter struct {
 	http.ResponseWriter
-	status   int
-	writeErr error
+	status      int
+	writeErr    error
+	sniffSSE    bool
+	tail        []byte
+	sawTerminal atomic.Bool
 }
 
+// WriteHeader records the status. Write records errors and, when sniffSSE is
+// set, scans the chunk for an SSE terminal marker.
 func (w *observedWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
@@ -32,10 +45,68 @@ func (w *observedWriter) Write(data []byte) (int, error) {
 	if err != nil {
 		w.writeErr = err
 	}
+	if w.sniffSSE && !w.sawTerminal.Load() {
+		w.scanTerminal(data)
+	}
 	return n, err
 }
 func (w *observedWriter) Flush()                      { _ = http.NewResponseController(w.ResponseWriter).Flush() }
 func (w *observedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// scanTerminal keeps a small tail so a marker split across two Write calls is
+// still recognised, then tests the window for SSE terminal signals.
+func (w *observedWriter) scanTerminal(data []byte) {
+	window := data
+	if len(w.tail) > 0 {
+		window = make([]byte, 0, len(w.tail)+len(data))
+		window = append(window, w.tail...)
+		window = append(window, data...)
+	}
+	if sseTerminalSignal(window) {
+		w.sawTerminal.Store(true)
+		w.tail = nil
+		return
+	}
+	const keep = 64
+	if len(window) > keep {
+		window = window[len(window)-keep:]
+	}
+	w.tail = append(w.tail[:0], window...)
+}
+
+// sseTerminalSignal reports whether the SSE window contains a normal stream
+// completion marker. It recognises OpenAI chat/completions ([DONE] or a
+// non-null finish_reason), Anthropic messages (message_stop or a non-null
+// stop_reason) and the Responses API (response.completed / response.incomplete).
+func sseTerminalSignal(buf []byte) bool {
+	if bytes.Contains(buf, []byte("[DONE]")) ||
+		bytes.Contains(buf, []byte("message_stop")) ||
+		bytes.Contains(buf, []byte("response.completed")) ||
+		bytes.Contains(buf, []byte("response.incomplete")) {
+		return true
+	}
+	return jsonStringFieldPresent(buf, "finish_reason") || jsonStringFieldPresent(buf, "stop_reason")
+}
+
+// jsonStringFieldPresent reports whether the buffer contains `"field" : "..."`,
+// i.e. the field with a non-null string value.
+func jsonStringFieldPresent(buf []byte, field string) bool {
+	needle := []byte(`"` + field + `"`)
+	for {
+		i := bytes.Index(buf, needle)
+		if i < 0 {
+			return false
+		}
+		rest := bytes.TrimLeft(buf[i+len(needle):], " \t\r\n")
+		if len(rest) > 0 && rest[0] == ':' {
+			rest = bytes.TrimLeft(rest[1:], " \t\r\n")
+			if len(rest) > 0 && rest[0] == '"' {
+				return true
+			}
+		}
+		buf = buf[i+len(needle):]
+	}
+}
 
 type observedBody struct {
 	io.ReadCloser
@@ -55,7 +126,8 @@ func (b *observedBody) Read(data []byte) (int, error) {
 func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx context.Context,
 	req proxy.Request, meta *proxy.AttemptMeta, result *relay.Result, stream bool,
 	onUsage func(usage.Tokens, int, int, int64), onProgress func(int64), onStreamError func(), estimate ...bool) (outcome string) {
-	tracked := &observedWriter{ResponseWriter: w}
+	tracked := &observedWriter{ResponseWriter: w, sniffSSE: stream}
+	deliveryStart := time.Now()
 	var body *observedBody
 	if result != nil && result.Body != nil {
 		body = &observedBody{ReadCloser: result.Body}
@@ -63,10 +135,17 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 	}
 	defer func() {
 		outcome = "failed"
-		if ctx != nil && errors.Is(ctx.Err(), context.Canceled) || tracked.writeErr != nil {
-			outcome = "canceled"
-		} else if tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil && (body != nil && !body.readFailed.Load()) {
+		// A completed SSE answer may still be followed by a client close or
+		// writer error (the client got its terminal event and hung up), so a
+		// sniffed terminal signal wins over the cancel/error heuristic.
+		terminal := tracked.sawTerminal.Load()
+		canceledErr := ctx != nil && errors.Is(ctx.Err(), context.Canceled) || tracked.writeErr != nil
+		completed := tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil &&
+			body != nil && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal)
+		if completed {
 			outcome = "ok"
+		} else if canceledErr {
+			outcome = "canceled"
 		}
 		if h.db == nil || req.Probe || req.Diagnostic {
 			return
@@ -95,7 +174,14 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			log.Printf("availability: final request: %v", err)
 		}
 		if meta != nil && meta.AttemptLogID > 0 {
-			_, err := h.db.Exec(`UPDATE proxy_logs SET completion_outcome = ? WHERE id = ?`, outcome, meta.AttemptLogID)
+			// total_ms is the full client-visible duration (time to upstream
+			// headers plus delivery/streaming), while latency_ms keeps its
+			// historical time-to-first-byte meaning for existing charts.
+			totalMs := int(time.Since(deliveryStart).Milliseconds())
+			if result != nil && result.LatencyMs > 0 {
+				totalMs += result.LatencyMs
+			}
+			_, err := h.db.Exec(`UPDATE proxy_logs SET completion_outcome = ?, total_ms = ? WHERE id = ?`, outcome, totalMs, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}

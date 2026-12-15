@@ -909,6 +909,11 @@ export const en: Dict = {
   "cache.savedHint": "Estimated upstream tokens avoided by cache hits.",
   "cache.entries": "Cached responses",
   "cache.entriesHint": "Live entries in memory / capacity.",
+  "cache.skipped": "Skipped requests",
+  "cache.skippedBreakdown":
+    "temperature {sampling} · no-store {noStore} · ineligible path {path} · invalid {invalid}",
+  "cache.allowSamplingOn": "Sampled requests (temperature>0) may hit the cache.",
+  "cache.allowSamplingOff": "temperature>0 bypasses the cache by default.",
   "dashboard.bucketStats": "{req} requests · {tok} tokens · {cache} cache",
   "dashboard.bucketEmpty": "No traffic in this period.",
   "dashboard.quickstart.title": "Quick start",
@@ -1236,6 +1241,7 @@ export const en: Dict = {
     'Anthropic: writes cache_control breakpoints on the last system block, the last tool and the newest user message, so long prompts are not billed at full price on every turn. Add "prompt_cache_key": true to also inject an OpenAI prompt_cache_key hashed from the static prefix (system/tools/first message), steering identical prefixes to the same cache shard. Empty or {} turns it off; requests smaller than min_bytes are left alone.',
   "channels.timeoutPolicyHint":
     'JSON object: {"default":{...},"models":{"claude-opus-*":{...}}}. Each entry may set first_byte_seconds (stream first byte, default 30s), idle_seconds (max silence between stream chunks, default 120s) and total_seconds (non-stream budget, overrides non_stream_timeout_seconds). Model patterns are globs, longest match wins; omitted fields inherit. Raise it for slow first-token reasoning models.',
+  "channels.timeoutPolicyTemplate": "Fill reasoning-channel template (90s first byte / 300s idle)",
   "channels.endpointMap": "Custom endpoint and field mapping",
   "channels.endpointMapSummaryNone": "Not configured (plain passthrough)",
   "channels.endpointMapSummaryActive": "Configured: {parts}",
@@ -2248,6 +2254,7 @@ export const en: Dict = {
   "rateLimits.col.resetTokens": "Token reset",
   "rateLimits.col.observedAt": "Observed at",
   "logsPage.detail.session": "Session",
+  "logsPage.detail.totalTime": "Total time",
   "logsPage.detail.tokenSplit": "Input / output",
   "logsPage.detail.keyFingerprint": "Upstream key fingerprint",
   "logsPage.detail.keyFingerprintHint":

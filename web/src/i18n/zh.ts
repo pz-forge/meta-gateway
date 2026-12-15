@@ -839,6 +839,11 @@ export const zh: Dict = {
   "cache.savedHint": "命中缓存估计避免的上游 token 消耗。",
   "cache.entries": "缓存条目",
   "cache.entriesHint": "内存中的有效条目 / 容量。",
+  "cache.skipped": "跳过请求",
+  "cache.skippedBreakdown":
+    "temperature {sampling} · no-store {noStore} · 非缓存接口 {path} · 无效 {invalid}",
+  "cache.allowSamplingOn": "已允许 temperature>0 的请求命中缓存。",
+  "cache.allowSamplingOff": "temperature>0 默认跳过缓存。",
   "dashboard.bucketStats": "{req} 请求 · {tok} tokens · 缓存 {cache}",
   "dashboard.bucketEmpty": "该时段没有流量。",
   "dashboard.quickstart.title": "快速开始",
@@ -1148,6 +1153,7 @@ export const zh: Dict = {
     'Anthropic 协议：自动在 system 末块、最后一个 tool、最后一条 user 消息上打 cache_control 断点，省下长提示词的重复输入费用。再加上 "prompt_cache_key": true 后，OpenAI 协议渠道会按静态前缀（system/tools/首条消息）的 hash 注入 prompt_cache_key，帮上游把相同前缀路由到同一缓存分片。留空或 {} 关闭；min_bytes 小于该字节数的请求不注入。',
   "channels.timeoutPolicyHint":
     'JSON 对象：{"default":{...},"models":{"claude-opus-*":{...}}}，每项可写 first_byte_seconds（流式首字，默认 30s）、idle_seconds（流式两段间隔，默认 120s）、total_seconds（非流式总预算，覆盖渠道的 non_stream_timeout_seconds）。模型按通配匹配、最长模式优先；未写的字段逐层继承。思考模型首字慢就把它调大。',
+  "channels.timeoutPolicyTemplate": "填入推理渠道模板（首字 90s / 空闲 300s）",
   "channels.endpointMap": "自定义端点与字段映射",
   "channels.endpointMapSummaryNone": "未配置（完全透传）",
   "channels.endpointMapSummaryActive": "已配置：{parts}",
@@ -1683,6 +1689,7 @@ export const zh: Dict = {
   "rateLimits.col.resetTokens": "Token 重置",
   "rateLimits.col.observedAt": "观测时间",
   "logsPage.detail.session": "会话",
+  "logsPage.detail.totalTime": "总耗时",
   "logsPage.detail.tokenSplit": "输入 / 输出",
   "logsPage.detail.keyFingerprint": "上游密钥指纹",
   "logsPage.detail.keyFingerprintHint":

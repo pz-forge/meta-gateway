@@ -177,6 +177,19 @@ type Config struct {
 	// for its response and replay it (booked as cached, zero tokens). Only takes
 	// effect when the response cache is enabled. Off by default.
 	RelayRequestCoalesce bool `env:"RELAY_REQUEST_COALESCE"`
+	// RelayResponseCacheAllowSampling also caches requests with temperature > 0.
+	// Off by default: the cache is exact-body replay, but sampled requests are
+	// not deterministic, so this is an explicit opt-in trade-off.
+	RelayResponseCacheAllowSampling bool `env:"RELAY_RESPONSE_CACHE_ALLOW_SAMPLING"`
+	// RelayCatalogPriceEstimate, when enabled (default), estimates cost from the
+	// latest USD catalog reference price when no explicit billing rule exists.
+	// usage_records then carry billing_status="estimated" with evidence marking
+	// the catalog source. Disable to keep unpriced usage at cost 0.
+	RelayCatalogPriceEstimate bool `env:"RELAY_CATALOG_PRICE_ESTIMATE"`
+	// ReasoningFirstByteMultiplier relaxes the default first-byte timeout for
+	// requests that carry reasoning fields (reasoning_effort / thinking). A
+	// channel's explicit timeout_policy still wins; 0 or 1 disables relaxation.
+	ReasoningFirstByteMultiplier int `env:"RELAY_REASONING_FIRST_BYTE_MULTIPLIER"`
 	// RelayBodyCaptureMode controls optional request/response body capture for
 	// relay calls: off (default), failures_only (4xx/5xx or non-ok delivery),
 	// or all. Bodies land in proxy_log_bodies and are pruned after
@@ -510,6 +523,18 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	cacheAllowSampling, err := envBool("RELAY_RESPONSE_CACHE_ALLOW_SAMPLING", false)
+	if err != nil {
+		return nil, err
+	}
+	catalogPriceEstimate, err := envBool("RELAY_CATALOG_PRICE_ESTIMATE", true)
+	if err != nil {
+		return nil, err
+	}
+	reasoningFirstByteMultiplier, err := envInt("RELAY_REASONING_FIRST_BYTE_MULTIPLIER", 3, 0, 20)
+	if err != nil {
+		return nil, err
+	}
 	bodyCaptureMode := strings.ToLower(strings.TrimSpace(envStr("RELAY_BODY_CAPTURE_MODE", "off")))
 	switch bodyCaptureMode {
 	case "", "off", "none", "disabled":
@@ -734,14 +759,17 @@ func Load() (*Config, error) {
 		CORSAllowedOrigins: corsOrigins,
 		MaxHeaderBytes:     maxHeaderBytes, MaxAdminBodyBytes: int64(maxAdminBodyBytes),
 		RelayMaxBodyBytes: int64(maxRelayBodyMB) << 20, RelayMaxImageBytes: int64(maxRelayImageMB) << 20,
-		RelayResponseCacheSeconds:     responseCacheSeconds,
-		RelayResponseCacheMaxEntries:  responseCacheMaxEntries,
-		RelayResponseCacheMaxBodyKB:   responseCacheMaxBodyKB,
-		RelayRequestCoalesce:          requestCoalesce,
-		RelayBodyCaptureMode:          bodyCaptureMode,
-		RelayBodyCaptureMaxKB:         bodyCaptureMaxKB,
-		RelayBodyCaptureRetentionDays: bodyCaptureRetentionDays,
-		ServerReadHeaderTimeout:       readHeaderTimeout, ServerReadTimeout: readTimeout,
+		RelayResponseCacheSeconds:       responseCacheSeconds,
+		RelayResponseCacheMaxEntries:    responseCacheMaxEntries,
+		RelayResponseCacheMaxBodyKB:     responseCacheMaxBodyKB,
+		RelayRequestCoalesce:            requestCoalesce,
+		RelayResponseCacheAllowSampling: cacheAllowSampling,
+		RelayCatalogPriceEstimate:       catalogPriceEstimate,
+		ReasoningFirstByteMultiplier:    reasoningFirstByteMultiplier,
+		RelayBodyCaptureMode:            bodyCaptureMode,
+		RelayBodyCaptureMaxKB:           bodyCaptureMaxKB,
+		RelayBodyCaptureRetentionDays:   bodyCaptureRetentionDays,
+		ServerReadHeaderTimeout:         readHeaderTimeout, ServerReadTimeout: readTimeout,
 		ServerIdleTimeout: idleTimeout, ServerShutdownTimeout: shutdownTimeout,
 		ReadinessTimeout: readinessTimeout, AuditRetentionDays: auditDays,
 		AuditRetentionRows: auditRows, HealthHistoryRetentionDays: healthHistoryDays,

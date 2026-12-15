@@ -102,6 +102,21 @@ export function ResponseCachePanel() {
             <span className="response-cache-label">{t("cache.entries")}</span>
             <span className="response-cache-hint">{t("cache.entriesHint")}</span>
           </div>
+          <div className="response-cache-stat">
+            <span className="response-cache-value">{data?.skipped_total ?? 0}</span>
+            <span className="response-cache-label">{t("cache.skipped")}</span>
+            <span className="response-cache-hint">
+              {t("cache.skippedBreakdown", {
+                sampling: data?.skipped_sampling ?? 0,
+                noStore: data?.skipped_no_store ?? 0,
+                path: data?.skipped_path ?? 0,
+                invalid: data?.skipped_invalid ?? 0,
+              })}
+            </span>
+            <span className="response-cache-hint">
+              {data?.allow_sampling ? t("cache.allowSamplingOn") : t("cache.allowSamplingOff")}
+            </span>
+          </div>
         </div>
       )}
     </Panel>

@@ -452,6 +452,8 @@ export interface ProxyLog {
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
   first_byte_ms?: number;
+  /** Full client-visible duration (headers + delivery/streaming). */
+  total_ms?: number;
   client_family?: string;
   /** The caller's raw User-Agent, the evidence behind client_family. */
   client_ua?: string;
@@ -1968,6 +1970,15 @@ export interface ResponseCacheStats {
   saved_completion_tokens: number;
   /** Estimated tokens a cache hit avoided calling upstream for. */
   saved_total_tokens: number;
+  /** Whether temperature > 0 requests are allowed to use the cache. */
+  allow_sampling: boolean;
+  /** RFC3339 timestamp when this counter generation started (process start). */
+  started_at?: string;
+  skipped_path: number;
+  skipped_sampling: number;
+  skipped_no_store: number;
+  skipped_invalid: number;
+  skipped_total: number;
 }
 export interface ModelReplacementRequest {
   change_ids: number[];

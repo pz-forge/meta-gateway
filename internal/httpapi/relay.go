@@ -127,13 +127,14 @@ func (h *RelayHandler) recordCacheResult(result string) {
 // SetResponseCache installs the exact-match response cache when defaultTTL > 0.
 // A non-positive TTL leaves the cache off entirely. coalesce additionally
 // merges concurrent identical misses into one upstream call (singleflight).
-func (h *RelayHandler) SetResponseCache(defaultTTL time.Duration, maxEntries int, maxBodyBytes int64, coalesce bool) {
+func (h *RelayHandler) SetResponseCache(defaultTTL time.Duration, maxEntries int, maxBodyBytes int64, coalesce bool, allowSampling bool) {
 	if defaultTTL <= 0 {
 		h.responseCache = nil
 		return
 	}
 	h.responseCache = newResponseCache(defaultTTL, maxEntries, maxBodyBytes)
 	h.responseCache.coalesce = coalesce
+	h.responseCache.allowSampling = allowSampling
 }
 
 func NewRelayHandler(db *store.DB, service RelayProxy, modelLimiter *ratelimit.Limiter, groupLimiter *groupRateLimiter, modelsCache *modelsCache) *RelayHandler {
@@ -982,7 +983,11 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 	var cacheTTL time.Duration
 	var cachedEntry *responseCacheEntry
 	if h.responseCache != nil && !imageEditShim {
-		if ttl := responseCacheTTL(r.Header, openAIPath, body, h.responseCache.defaultTTL); ttl > 0 {
+		ttl, skipReason := responseCacheDecision(r.Header, openAIPath, body, h.responseCache.defaultTTL, h.responseCache.allowSampling)
+		if ttl <= 0 {
+			h.responseCache.recordSkip(skipReason)
+		}
+		if ttl > 0 {
 			key := responseCacheKey(openAIPath, body)
 			if entry, ok := h.responseCache.get(key); ok {
 				h.replayCachedResponse(w, proxyReq, entry)

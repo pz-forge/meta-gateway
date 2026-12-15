@@ -73,6 +73,12 @@ services:
       RELAY_RESPONSE_CACHE_MAX_BODY_KB: "${RELAY_RESPONSE_CACHE_MAX_BODY_KB:-1024}"
       # 同键并发未命中只让第一个请求打上游，其余等结果回放（需先开上面的缓存）。
       RELAY_REQUEST_COALESCE: "${RELAY_REQUEST_COALESCE:-false}"
+      # 允许 temperature>0 的请求也命中精确响应缓存（默认 false；开启即接受回放采样结果）。
+      RELAY_RESPONSE_CACHE_ALLOW_SAMPLING: "${RELAY_RESPONSE_CACHE_ALLOW_SAMPLING:-false}"
+      # 没有显式计费规则时，用目录参考价估算花费并标记 billing_status=estimated（默认 true）。
+      RELAY_CATALOG_PRICE_ESTIMATE: "${RELAY_CATALOG_PRICE_ESTIMATE:-true}"
+      # 推理请求（reasoning_effort/thinking）默认首字超时放宽倍数，0/1 关闭（默认 3）。
+      RELAY_REASONING_FIRST_BYTE_MULTIPLIER: "${RELAY_REASONING_FIRST_BYTE_MULTIPLIER:-3}"
       # 可选请求/响应正文留存与重放：off（默认）/ failures_only / all；超限截断、按天数清理。
       RELAY_BODY_CAPTURE_MODE: "${RELAY_BODY_CAPTURE_MODE:-off}"
       RELAY_BODY_CAPTURE_MAX_KB: "${RELAY_BODY_CAPTURE_MAX_KB:-32}"

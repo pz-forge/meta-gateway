@@ -206,6 +206,50 @@ func (db *DB) PriceQuotes(model string) ([]domain.PriceQuoteSnapshot, error) {
 	return out, rows.Err()
 }
 
+// LatestCatalogReferenceQuote returns the newest usable USD reference price
+// for model: purpose=reference, status=calculable, positive token rates and
+// not expired. It powers the estimated-cost fallback when no explicit billing
+// rule exists, and returns nil when the catalog has nothing usable.
+func (db *DB) LatestCatalogReferenceQuote(model string) (*domain.PriceQuoteSnapshot, error) {
+	if model == "" {
+		return nil, nil
+	}
+	rows, err := db.Query("SELECT id,payload FROM price_quotes WHERE model=? AND purpose='reference' ORDER BY observed_at DESC, id DESC LIMIT 32", model)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err = rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var q domain.PriceQuoteSnapshot
+		if err = json.Unmarshal([]byte(raw), &q); err != nil {
+			continue
+		}
+		q.ID = id
+		if q.Status != "calculable" || q.Unit.Kind != "iso" || !strings.EqualFold(q.Unit.Code, "USD") {
+			continue
+		}
+		if q.Values.Input == nil || q.Values.Output == nil {
+			continue
+		}
+		if *q.Values.Input < 0 || *q.Values.Output < 0 || (*q.Values.Input == 0 && *q.Values.Output == 0) {
+			continue
+		}
+		if q.ExpiresAt != "" {
+			if exp, perr := time.Parse(time.RFC3339Nano, q.ExpiresAt); perr == nil && !exp.After(now) {
+				continue
+			}
+		}
+		return &q, nil
+	}
+	return nil, rows.Err()
+}
+
 // ResolveBillingLayer is shared by the relay and the public price preview.
 // An explicit inherit suppresses that scope's legacy columns; free stops fallback.
 func (db *DB) ResolveBillingLayer(model, upstream string, memberID int64) (domain.PriceLayer, bool, error) {

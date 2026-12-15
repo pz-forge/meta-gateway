@@ -165,6 +165,12 @@ type Service struct {
 	transportFails map[int64]int
 	// sticky is the optional session-affinity store; nil disables sticky routing.
 	sticky atomic.Pointer[routing.StickyStore]
+	// catalogPriceEstimate enables costing from the latest catalog reference
+	// quote when no explicit billing rule exists (usage marked "estimated").
+	catalogPriceEstimate atomic.Bool
+	// reasoningFirstByteMultiplier multiplies the default first-byte timeout
+	// for requests carrying reasoning fields (0/1 = off).
+	reasoningFirstByteMultiplier atomic.Int64
 	// grayPromoteRequests is the stable-first promotion threshold (successful
 	// grayscale relay attempts before the channel graduates; 0 disables).
 	grayPromoteRequests atomic.Int64
@@ -530,6 +536,21 @@ func (s *Service) releaseChannel(channelID int64) {
 // selector so affinity is honored on the next request.
 func (s *Service) SetSticky(store *routing.StickyStore) {
 	s.sticky.Store(store)
+}
+
+// SetCatalogPriceEstimate enables estimating cost from catalog reference
+// prices for usage that has no explicit billing rule.
+func (s *Service) SetCatalogPriceEstimate(enabled bool) {
+	s.catalogPriceEstimate.Store(enabled)
+}
+
+// SetReasoningFirstByteMultiplier relaxes the default first-byte timeout for
+// reasoning requests. Values <= 1 disable relaxation.
+func (s *Service) SetReasoningFirstByteMultiplier(multiplier int) {
+	if multiplier < 0 {
+		multiplier = 0
+	}
+	s.reasoningFirstByteMultiplier.Store(int64(multiplier))
 }
 
 // SetLatencyAware enables latency-weighted routing and installs this service

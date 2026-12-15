@@ -255,3 +255,84 @@ func mentionsParam(lower, param string) bool {
 func isParamNameChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
 }
+
+// isReasoningRequest reports whether the request explicitly asks the model to
+// reason/think (OpenAI reasoning_effort, reasoning.effort, Anthropic thinking,
+// DeepSeek/others enable_thinking). Such requests routinely wait longer than
+// the default 30s first-byte budget before emitting the first token.
+func isReasoningRequest(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var probe struct {
+		ReasoningEffort string          `json:"reasoning_effort"`
+		Reasoning       json.RawMessage `json:"reasoning"`
+		Thinking        json.RawMessage `json:"thinking"`
+		EnableThinking  *bool           `json:"enable_thinking"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return false
+	}
+	if strings.TrimSpace(probe.ReasoningEffort) != "" {
+		effort := strings.ToLower(strings.TrimSpace(probe.ReasoningEffort))
+		if effort != "none" && effort != "off" && effort != "disabled" {
+			return true
+		}
+	}
+	if probe.EnableThinking != nil && *probe.EnableThinking {
+		return true
+	}
+	return reasoningValueActive(probe.Reasoning) || reasoningValueActive(probe.Thinking)
+}
+
+// reasoningValueActive interprets a reasoning/thinking field that can be a
+// bool, a string (effort/type) or an object ({type:"enabled"}, {effort:"high"},
+// {budget_tokens:1024}).
+func reasoningValueActive(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "false" || trimmed == "{}" || trimmed == "[]" || trimmed == `""` {
+		return false
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			s = strings.ToLower(strings.TrimSpace(s))
+			return s != "" && s != "none" && s != "off" && s != "disabled" && s != "false"
+		}
+		return true
+	}
+	var obj struct {
+		Type         string `json:"type"`
+		Effort       string `json:"effort"`
+		BudgetTokens *int   `json:"budget_tokens"`
+		Enabled      *bool  `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return trimmed == "true"
+	}
+	if obj.Enabled != nil && !*obj.Enabled {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(obj.Type)) {
+	case "disabled", "none", "off", "false":
+		return false
+	}
+	if strings.TrimSpace(obj.Effort) != "" {
+		effort := strings.ToLower(strings.TrimSpace(obj.Effort))
+		if effort != "none" && effort != "off" && effort != "disabled" {
+			return true
+		}
+	}
+	if obj.BudgetTokens != nil {
+		return *obj.BudgetTokens > 0
+	}
+	if obj.Type != "" || (obj.Enabled != nil && *obj.Enabled) {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		// Non-empty object with unknown keys (e.g. {"exclude":false,"effort":"high"}
+		// is covered above; be conservative and treat unknown config as active).
+		return true
+	}
+	return trimmed == "true"
+}

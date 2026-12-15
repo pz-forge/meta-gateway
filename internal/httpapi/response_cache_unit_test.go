@@ -89,3 +89,58 @@ func TestResponseCacheKeyDependsOnBodyAndPath(t *testing.T) {
 		t.Fatal("different surfaces must hash differently")
 	}
 }
+
+func TestResponseCacheDecisionReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		header     string
+		path       string
+		body       string
+		allow      bool
+		defaultTTL time.Duration
+		wantTTL    time.Duration
+		wantReason string
+	}{
+		{"ok", "", "chat/completions", `{"messages":[]}`, false, 30 * time.Second, 30 * time.Second, ""},
+		{"path", "", "images/generations", `{}`, false, 30 * time.Second, 0, responseCacheSkipPath},
+		{"sampling", "", "chat/completions", `{"temperature":0.7}`, false, 30 * time.Second, 0, responseCacheSkipSampling},
+		{"sampling allowed", "", "chat/completions", `{"temperature":0.7}`, true, 30 * time.Second, 30 * time.Second, ""},
+		{"invalid body", "", "chat/completions", `not json`, false, 30 * time.Second, 0, responseCacheSkipInvalid},
+		{"no-store", "no-store", "chat/completions", `{}`, false, 30 * time.Second, 0, responseCacheSkipNoStore},
+		{"bad header", "soon", "chat/completions", `{}`, false, 30 * time.Second, 0, responseCacheSkipInvalid},
+		{"default off", "", "chat/completions", `{}`, false, 0, 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			if tc.header != "" {
+				h.Set("X-Meta-Cache-Control", tc.header)
+			}
+			ttl, reason := responseCacheDecision(h, tc.path, []byte(tc.body), tc.defaultTTL, tc.allow)
+			if ttl != tc.wantTTL || reason != tc.wantReason {
+				t.Fatalf("got ttl=%v reason=%q, want ttl=%v reason=%q", ttl, reason, tc.wantTTL, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestResponseCacheSkipCounters(t *testing.T) {
+	c := newResponseCache(time.Minute, 4, 1024)
+	c.allowSampling = false
+	c.recordSkip(responseCacheSkipSampling)
+	c.recordSkip(responseCacheSkipSampling)
+	c.recordSkip(responseCacheSkipNoStore)
+	c.recordSkip(responseCacheSkipPath)
+	c.recordSkip(responseCacheSkipInvalid)
+	c.recordSkip("")
+	stats := c.snapshot()
+	if stats.SkippedSampling != 2 || stats.SkippedNoStore != 1 || stats.SkippedPath != 1 || stats.SkippedInvalid != 1 || stats.SkippedTotal != 5 {
+		t.Fatalf("unexpected skip counters: %+v", stats)
+	}
+	if stats.AllowSampling {
+		t.Fatal("allow_sampling should be false")
+	}
+	if stats.StartedAt == "" {
+		t.Fatal("started_at should be set")
+	}
+}

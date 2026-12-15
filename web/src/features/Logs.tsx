@@ -645,6 +645,12 @@ function LogDetails({ log }: { log: ProxyLog }) {
       value: t("common.ms", { n: log.first_byte_ms }),
     });
   }
+  if (log.total_ms) {
+    items.push({
+      label: t("logsPage.detail.totalTime"),
+      value: t("common.ms", { n: log.total_ms }),
+    });
+  }
   if (log.tokens_per_second) {
     items.push({
       label: t("logsPage.throughput"),

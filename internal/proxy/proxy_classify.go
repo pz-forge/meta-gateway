@@ -231,7 +231,11 @@ func isTextOnlyRejection(text string) bool {
 	}
 	for _, marker := range []string{
 		"is text-only", "text-only model", "text only model", "only supports text",
-		"supports text only", "不支持多模态", "仅支持文本", "只支持文本", "仅支持纯文本",
+		"supports text only", "supports only text", "only supports text input",
+		"text input only", "accepts text input only", "supports text input only",
+		"unsupported input or output modalities", "unsupported input or output modality",
+		"不支持多模态", "仅支持文本", "只支持文本", "仅支持纯文本", "仅支持文本输入",
+		"只接受文本", "只能处理文本", "仅支持文字",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

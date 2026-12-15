@@ -770,6 +770,10 @@ type ProxyLog struct {
 	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"`
 	// FirstByteMs is the time to the first streamed byte (0 for non-stream).
 	FirstByteMs int `json:"first_byte_ms,omitempty"`
+	// TotalMs is the full client-visible request duration (time to upstream
+	// headers plus response delivery/streaming). latency_ms keeps its
+	// historical time-to-headers meaning; total_ms is 0 on older rows.
+	TotalMs int `json:"total_ms,omitempty"`
 	// ClientFamily is the coarse client classification from the User-Agent.
 	ClientFamily string `json:"client_family,omitempty"`
 	// ClientUA is the caller's raw User-Agent (truncated), the evidence the

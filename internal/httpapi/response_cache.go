@@ -44,16 +44,28 @@ type responseCache struct {
 	// coalesce enables in-flight request merging (singleflight) for
 	// cache-eligible misses: one leader calls upstream, the rest wait for it.
 	coalesce bool
-	now      func() time.Time
+	// allowSampling relaxes the deterministic-output rule so requests with
+	// temperature > 0 can use the exact-match cache. Off by default because
+	// replaying a sampled response is still exact-body replay, but callers
+	// may not expect a sampled request to be served from memory.
+	allowSampling bool
+	now           func() time.Time
 	// Lifetime counters for the admin stats surface. hits counts replays
 	// (direct hits plus singleflight follower replays); misses counts
 	// cache-eligible requests that had to call upstream. saved* accumulates
 	// the token usage the cached response originally billed to upstream, i.e.
-	// an estimate of what a hit avoided. All reset on process restart.
+	// an estimate of what a hit avoided. skipped* explains why requests
+	// bypassed the cache. All reset on process restart; startedAt records when
+	// this generation of counters began.
 	hits                  uint64
 	misses                uint64
 	savedPromptTokens     uint64
 	savedCompletionTokens uint64
+	skippedPath           uint64
+	skippedSampling       uint64
+	skippedNoStore        uint64
+	skippedInvalid        uint64
+	startedAt             time.Time
 }
 
 // inflightCall is one leader's in-progress upstream call that concurrent
@@ -92,6 +104,7 @@ func newResponseCache(defaultTTL time.Duration, maxEntries int, maxBody int64) *
 		maxBody:    maxBody,
 		defaultTTL: defaultTTL,
 		now:        time.Now,
+		startedAt:  time.Now(),
 	}
 }
 
@@ -239,6 +252,26 @@ func (c *responseCache) recordMiss() {
 	c.mu.Unlock()
 }
 
+// recordSkip counts a request that bypassed the cache, grouped by reason
+// (see responseCacheDecision). Empty or unknown reasons are ignored.
+func (c *responseCache) recordSkip(reason string) {
+	if c == nil || reason == "" {
+		return
+	}
+	c.mu.Lock()
+	switch reason {
+	case "path":
+		c.skippedPath++
+	case "sampling":
+		c.skippedSampling++
+	case "no_store":
+		c.skippedNoStore++
+	case "invalid":
+		c.skippedInvalid++
+	}
+	c.mu.Unlock()
+}
+
 // responseCacheStats is the JSON payload for the admin stats endpoint.
 type responseCacheStats struct {
 	Enabled               bool    `json:"enabled"`
@@ -250,6 +283,13 @@ type responseCacheStats struct {
 	SavedPromptTokens     uint64  `json:"saved_prompt_tokens"`
 	SavedCompletionTokens uint64  `json:"saved_completion_tokens"`
 	SavedTotalTokens      uint64  `json:"saved_total_tokens"`
+	AllowSampling         bool    `json:"allow_sampling"`
+	StartedAt             string  `json:"started_at,omitempty"`
+	SkippedPath           uint64  `json:"skipped_path"`
+	SkippedSampling       uint64  `json:"skipped_sampling"`
+	SkippedNoStore        uint64  `json:"skipped_no_store"`
+	SkippedInvalid        uint64  `json:"skipped_invalid"`
+	SkippedTotal          uint64  `json:"skipped_total"`
 }
 
 func (c *responseCache) snapshot() responseCacheStats {
@@ -258,6 +298,10 @@ func (c *responseCache) snapshot() responseCacheStats {
 	var hitRate float64
 	if total := c.hits + c.misses; total > 0 {
 		hitRate = float64(c.hits) / float64(total)
+	}
+	started := ""
+	if !c.startedAt.IsZero() {
+		started = c.startedAt.UTC().Format(time.RFC3339)
 	}
 	return responseCacheStats{
 		Enabled:               true,
@@ -269,6 +313,13 @@ func (c *responseCache) snapshot() responseCacheStats {
 		SavedPromptTokens:     c.savedPromptTokens,
 		SavedCompletionTokens: c.savedCompletionTokens,
 		SavedTotalTokens:      c.savedPromptTokens + c.savedCompletionTokens,
+		AllowSampling:         c.allowSampling,
+		StartedAt:             started,
+		SkippedPath:           c.skippedPath,
+		SkippedSampling:       c.skippedSampling,
+		SkippedNoStore:        c.skippedNoStore,
+		SkippedInvalid:        c.skippedInvalid,
+		SkippedTotal:          c.skippedPath + c.skippedSampling + c.skippedNoStore + c.skippedInvalid,
 	}
 }
 
@@ -403,39 +454,63 @@ func responseCacheKey(openAIPath string, body []byte) string {
 //	<seconds>  opt in for that many seconds (even when the default is 0)
 //	no-store   bypass the cache entirely (never read, never write)
 func responseCacheTTL(header http.Header, openAIPath string, body []byte, defaultTTL time.Duration) time.Duration {
+	ttl, _ := responseCacheDecision(header, openAIPath, body, defaultTTL, false)
+	return ttl
+}
+
+// Skip reasons reported by responseCacheDecision and aggregated in stats.
+const (
+	responseCacheSkipPath     = "path"
+	responseCacheSkipSampling = "sampling"
+	responseCacheSkipNoStore  = "no_store"
+	responseCacheSkipInvalid  = "invalid"
+)
+
+// responseCacheDecision decides whether this request may use the cache and for
+// how long. It returns 0 plus a skip reason for "do not cache": path (relay
+// surface is not cacheable), sampling (temperature > 0 unless allowSampling),
+// invalid (unparseable body or bad X-Meta-Cache-Control value) or no_store
+// (explicit X-Meta-Cache-Control: no-store/no-cache). An empty reason with a
+// zero TTL means the deployment default itself is off and the request opted
+// out of nothing.
+func responseCacheDecision(header http.Header, openAIPath string, body []byte, defaultTTL time.Duration, allowSampling bool) (time.Duration, string) {
 	switch openAIPath {
 	case "chat/completions", "completions", "embeddings", "responses", "messages":
 	default:
-		return 0
+		return 0, responseCacheSkipPath
 	}
-	if requestHasSampling(body) {
-		return 0
+	sampling, parsed := requestSampling(body)
+	if !parsed {
+		return 0, responseCacheSkipInvalid
+	}
+	if sampling && !allowSampling {
+		return 0, responseCacheSkipSampling
 	}
 	control := strings.ToLower(strings.TrimSpace(header.Get("X-Meta-Cache-Control")))
 	switch control {
 	case "":
-		return defaultTTL
+		return defaultTTL, ""
 	case "no-store", "no-cache":
-		return 0
+		return 0, responseCacheSkipNoStore
 	}
 	seconds, err := strconv.Atoi(control)
 	if err != nil || seconds <= 0 {
-		return 0
+		return 0, responseCacheSkipInvalid
 	}
-	return time.Duration(seconds) * time.Second
+	return time.Duration(seconds) * time.Second, ""
 }
 
-// requestHasSampling reports whether the request asks for non-deterministic
-// sampling (temperature > 0). Absent or zero temperature is deterministic
-// enough for an exact-match replay; an unparseable body is never cacheable.
-func requestHasSampling(body []byte) bool {
+// requestSampling parses temperature (sampling when > 0) and reports whether the body was valid
+// JSON. An unparseable body reports (true, false) so callers treat it as
+// uncacheable without claiming it asked for sampling.
+func requestSampling(body []byte) (sampling bool, parsed bool) {
 	var probe struct {
 		Temperature *float64 `json:"temperature"`
 	}
 	if err := json.Unmarshal(body, &probe); err != nil {
-		return true
+		return true, false
 	}
-	return probe.Temperature != nil && *probe.Temperature > 0
+	return probe.Temperature != nil && *probe.Temperature > 0, true
 }
 
 // cacheCaptureWriter buffers the response body while it streams through to the

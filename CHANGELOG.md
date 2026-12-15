@@ -4,6 +4,22 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.14.0] - 2026-12-16
+
+### Added
+
+- **无规则时的目录参考价估算**：没有任何显式计费规则（`billing_rules` / `model_metadata`）的模型，默认回退到 `price_quotes` 里最近一条未过期的 USD 目录参考价（`purpose=reference`、`status=calculable`，按输入/输出/缓存读每百万 token 折算，缺少缓存读时按输入价估算，缓存写按输入价估算），`usage_records` 记下估算花费与 `billing_status=estimated`，evidence 带 `estimated: true` / `estimate_source: catalog_reference` / `quote_id`。`RELAY_CATALOG_PRICE_ESTIMATE`（默认 true）可关闭；控制台已有「估算」小标直接显示。
+- **SSE 终止信号嗅探修复完成判定**：流式响应在写出时扫 SSE 字节流（保留 64 字节尾巴处理跨 chunk 拆分），识别 OpenAI `[DONE]` / 非空 `finish_reason`、Anthropic 非空 `stop_reason` / `message_stop`、Responses API `response.completed` / `response.incomplete`。看到正常终止信号后，即便客户端随即关闭连接或写出报错，`completion_outcome` 也记 `ok`（同时允许落响应缓存）；未见到任何终止信号就断开的仍记 `canceled`/`failed`。
+- **响应缓存可观测性升级 + 采样开关**：`GET /admin/response-cache/stats` 新增 `skipped_path` / `skipped_sampling` / `skipped_no_store` / `skipped_invalid` / `skipped_total`、`allow_sampling` 与 `started_at`（本代内存计数起始时间，进程重启清零）。控制台「响应缓存」卡片新增「跳过请求」统计与采样策略提示。新增 `RELAY_RESPONSE_CACHE_ALLOW_SAMPLING`（默认 false）：开启后 `temperature>0` 的请求也允许命中精确响应缓存（注意：会回放采样结果）。
+- **多模态能力学习扩展**：上游以 `unsupported input or output modalities`（部分厂商返回 500）或具体文案（`image input is not supported`、`unsupported output modality: audio` 等）拒绝请求时，解析涉及 image/audio/video/file 输入或输出模态；通用文案则从请求实际携带的输入类型和 `modalities` / `response_modalities` / `audio` 输出字段推断，只收窄对应模态并写回 `model_capabilities`（`source=learned`，不覆盖 manual，立即失效缓存）；只有无法推断任何模态时才退化为 text-only。`isTextOnlyRejection` 同步补充 `unsupported input or output modalities`、`only supports text input`、`仅支持文本输入` 等文案。
+- **推理请求首字超时自动放宽**：带 `reasoning_effort`（非 none）、`reasoning`、`thinking`（非 disabled）、`enable_thinking=true` 的请求，若渠道未显式配置 `timeout_policy` 的 `first_byte_seconds`，默认首字超时自动乘以 `RELAY_REASONING_FIRST_BYTE_MULTIPLIER`（默认 3，即 30s → 90s；0/1 关闭）。渠道编辑弹窗新增「填入推理渠道模板（首字 90s / 空闲 300s）」一键按钮。
+- **完整请求耗时 `total_ms`**：`proxy_logs` 新增 `total_ms`（迁移 `153_proxy_log_total_ms.sql`），在响应送达结束时记录「上游响应头耗时 + 响应体写出/流式耗时」的完整时长；`latency_ms` 保持原有时延到响应头的口径不变，不破坏既有图表。日志详情新增「总耗时」。
+
+### Changed
+
+- 新增迁移 `153_proxy_log_total_ms.sql`，`schema_migrations` 最新为 `153_proxy_log_total_ms.sql`（`store_test` 期望迁移数 155）。
+- 文档同步重新生成：`docs/reference/env-vars.md`、`docs/reference/database-schema.md`。
+
 ## [v4.13.0] - 2026-12-16
 
 ### Added

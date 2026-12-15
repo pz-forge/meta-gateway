@@ -1133,6 +1133,16 @@ export function EditChannelDialog({
                     disabled={pending}
                     onChange={(e) => setTimeoutPolicy(e.target.value)}
                   />
+                  <button
+                    type="button"
+                    className="detail-section-expand connection-manage-button"
+                    disabled={pending}
+                    onClick={() =>
+                      setTimeoutPolicy('{"default":{"first_byte_seconds":90,"idle_seconds":300}}')
+                    }
+                  >
+                    {t("channels.timeoutPolicyTemplate")}
+                  </button>
                 </Field>
                 <Field
                   label={t("channels.autoPromptCache")}

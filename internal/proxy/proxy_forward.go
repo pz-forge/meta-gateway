@@ -370,6 +370,9 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// non_stream_timeout_seconds and the process defaults (per-model globs,
 		// most specific match wins).
 		timeouts := ResolveAttemptTimeouts(&candidate.Channel, effectiveModel, req.Model)
+		if multiplier := int(s.reasoningFirstByteMultiplier.Load()); multiplier > 1 && isReasoningRequest(req.Body) {
+			timeouts = RelaxFirstByteForReasoning(timeouts, multiplier)
+		}
 		// Context-window guard: a prompt that clearly does not fit the model's
 		// declared window would only come back as an upstream 400. Skip that
 		// member before an attempt is spent; the fallback walk then lands on a
@@ -1055,6 +1058,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			}
 		}
 		if retryable {
+			if !req.Probe && !req.Diagnostic && result.Err == nil && result.StatusCode >= 400 && result.StatusCode != http.StatusTooManyRequests {
+				// Some upstreams (e.g. DeepSeek) return the modality rejection
+				// as a 500 rather than 400. Learn it here too so the gate skips
+				// the model on the next multimodal request.
+				s.learnRejectedModalities(req.UpstreamModel, req.Model, modelNotFoundText(result), req.Body, requestTypes)
+			}
 			// 429/5xx take the fixed cooldown (extended by Retry-After).
 			// Transport failures (refused/TLS/timeout) get the jitter
 			// exemption: the first failure of a consecutive streak earns no
@@ -1139,10 +1148,11 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			errorText := modelNotFoundText(result)
 			notFound := isModelNotFoundError(result.StatusCode, errorText)
 			if !notFound {
-				// Upstream says the model is text-only (a 400 with
-				// "model X is text-only"). Remember it as a learned capability
-				// so future multimodal requests skip this model up front.
-				s.learnTextOnlyCapability(req.UpstreamModel, req.Model, errorText)
+				// Upstream rejected the request's modalities (text-only, or a
+				// specific image/audio/video/file input or output). Remember it
+				// as a learned capability so future multimodal requests skip
+				// this model up front.
+				s.learnRejectedModalities(req.UpstreamModel, req.Model, errorText, req.Body, requestTypes)
 			}
 			if notFound {
 				memberScopedFailure = true

@@ -63,3 +63,88 @@ func TestObservedDeliveryDistinguishesCompleteBrokenAndCanceled(t *testing.T) {
 		})
 	}
 }
+
+// After the model emits its terminal SSE event, clients routinely close the
+// socket while the proxy is still flushing the last chunk/usage frame. That
+// disconnect used to be recorded as "canceled" even though the answer was
+// complete; sniffing the terminal signal fixes the outcome.
+func TestObservedDeliveryCountsTerminalSSEAsOKDespiteCancel(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+	for _, tc := range []struct {
+		name, want, sse string
+	}{
+		{"sse-finish-reason", "ok", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"},
+		{"sse-done", "ok", "data: [DONE]\n\n"},
+		{"sse-anthropic-stop", "ok", "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"},
+		{"sse-responses", "ok", "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"},
+		{"sse-partial", "canceled", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: tc.name, ChannelID: 8, MemberID: 9, RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler.writeObservedUpstreamResult(httptest.NewRecorder(), ctx, proxy.Request{RequestID: tc.name, Model: "alias", OpenAIPath: "chat/completions"},
+				&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+				&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.sse))}, true, nil, nil, nil)
+			var outcome, logOutcome string
+			if err := db.QueryRow(`SELECT outcome FROM route_request_outcomes WHERE request_id=?`, tc.name).Scan(&outcome); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT completion_outcome, total_ms FROM proxy_logs WHERE request_id=?`, tc.name).Scan(&logOutcome, new(int64)); err != nil {
+				t.Fatal(err)
+			}
+			if outcome != tc.want || logOutcome != tc.want {
+				t.Fatalf("outcome=%s log=%s want %s", outcome, logOutcome, tc.want)
+			}
+		})
+	}
+}
+
+func TestSSETerminalSignal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		buf  string
+		want bool
+	}{
+		{"done", "data: [DONE]\n\n", true},
+		{"finish", `{"choices":[{"finish_reason":"stop"}]}`, true},
+		{"null finish", `{"choices":[{"finish_reason":null}]}`, false},
+		{"escaped text", `{"delta":{"content":"\"finish_reason\":\"stop\""}}`, false},
+		{"anthropic", `"stop_reason":"end_turn"`, true},
+		{"message_stop", "event: message_stop", true},
+		{"response completed", "event: response.completed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sseTerminalSignal([]byte(tc.buf)); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A terminal marker split across two Write calls must still be recognised.
+func TestObservedWriterSniffsSplitMarker(t *testing.T) {
+	rec := httptest.NewRecorder()
+	w := &observedWriter{ResponseWriter: rec, sniffSSE: true}
+	chunks := []string{`data: {"choices":[{"delta":{},"finish_`, `reason":"stop"}]}`, "\n\n"}
+	for _, chunk := range chunks {
+		if _, err := w.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !w.sawTerminal.Load() {
+		t.Fatal("expected split finish_reason to be detected")
+	}
+}

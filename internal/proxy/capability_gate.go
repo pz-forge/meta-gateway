@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -153,16 +154,196 @@ func capabilityMismatch(model string, reasons []string) error {
 	return fmt.Errorf("%w: %s does not accept %s input", ErrCapabilityMismatch, model, strings.Join(reasons, ", "))
 }
 
-// learnTextOnlyCapability records a "text-only" capability row after an upstream
-// explicitly rejected a multimodal request for this model. A manual row wins
-// (the operator may know better); otherwise we preserve the existing row's
-// protocol fields and only narrow the input modalities, tagging the row as
-// learned so the cache can be invalidated and the gate applies immediately.
-func (s *Service) learnTextOnlyCapability(effectiveModel, requestedModel, errorText string) {
+// modalityKeywords maps a capability modality to the words an upstream error
+// message may use for it.
+var modalityKeywords = []struct {
+	modality string
+	words    []string
+}{
+	{"image", []string{"image", "vision", "image_url", "图片", "图像", "视觉"}},
+	{"audio", []string{"audio", "speech", "input_audio", "音频", "语音"}},
+	{"video", []string{"video", "video_url", "视频"}},
+	{"file", []string{"file", "pdf", "文件", "文档"}},
+}
+
+var modalityRejectionWords = []string{
+	"not supported", "unsupported", "does not support", "doesn't support",
+	"not allowed", "cannot process", "不支持", "暂不支持", "无法支持", "无法处理",
+}
+
+var modalityInputWords = []string{"input", "输入"}
+var modalityOutputWords = []string{"output", "输出"}
+
+type modalityRejectionInfo struct {
+	generic   bool
+	input     []string
+	output    []string
+	ambiguous []string
+}
+
+// parseModalityRejection extracts the input/output modalities an upstream
+// error says are unsupported. A message like "unsupported input or output
+// modalities" carries no specific modality and is reported as generic so the
+// caller can infer the rejected side from the request itself.
+func parseModalityRejection(text string) modalityRejectionInfo {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" || !containsAnyString(lower, modalityRejectionWords) {
+		return modalityRejectionInfo{}
+	}
+	info := modalityRejectionInfo{}
+	info.generic = strings.Contains(lower, "modalit") || strings.Contains(lower, "模态")
+	inputMention := containsAnyString(lower, modalityInputWords)
+	outputMention := containsAnyString(lower, modalityOutputWords)
+	for _, keyword := range modalityKeywords {
+		if !containsAnyString(lower, keyword.words) {
+			continue
+		}
+		switch {
+		case inputMention && !outputMention:
+			info.input = appendUniqueModality(info.input, keyword.modality)
+		case outputMention && !inputMention:
+			info.output = appendUniqueModality(info.output, keyword.modality)
+		default:
+			info.ambiguous = appendUniqueModality(info.ambiguous, keyword.modality)
+		}
+	}
+	return info
+}
+
+func containsAnyString(haystack string, needles []string) bool {
+	for _, needle := range needles {
+		if strings.Contains(haystack, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendUniqueModality(list []string, modality string) []string {
+	for _, item := range list {
+		if item == modality {
+			return list
+		}
+	}
+	return append(list, modality)
+}
+
+func removeModalities(base, rejected []string) []string {
+	if len(rejected) == 0 {
+		return base
+	}
+	drop := make(map[string]struct{}, len(rejected))
+	for _, modality := range rejected {
+		drop[strings.ToLower(strings.TrimSpace(modality))] = struct{}{}
+	}
+	out := make([]string, 0, len(base))
+	seen := map[string]struct{}{}
+	for _, modality := range base {
+		norm := strings.ToLower(strings.TrimSpace(modality))
+		if norm == "" {
+			continue
+		}
+		if _, gone := drop[norm]; gone {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+// requestedOutputModalities inspects the request top-level fields that ask for
+// non-text output (modalities / response_modalities arrays, or an audio output
+// spec on chat completions).
+func requestedOutputModalities(body []byte) []string {
+	if len(body) == 0 {
+		return nil
+	}
+	var doc struct {
+		Modalities         []string        `json:"modalities"`
+		ResponseModalities []string        `json:"response_modalities"`
+		Audio              json.RawMessage `json:"audio"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil
+	}
+	var out []string
+	collect := func(values []string) {
+		for _, value := range values {
+			norm := strings.ToLower(strings.TrimSpace(value))
+			if norm == "" || norm == "text" {
+				continue
+			}
+			out = appendUniqueModality(out, norm)
+		}
+	}
+	collect(doc.Modalities)
+	collect(doc.ResponseModalities)
+	if trimmed := strings.TrimSpace(string(doc.Audio)); trimmed != "" && trimmed != "null" && trimmed != "{}" {
+		out = appendUniqueModality(out, "audio")
+	}
+	return out
+}
+
+// learnRejectedModalities records learned capability narrowing after an
+// upstream rejects the request's input/output modalities. A manual row wins
+// (the operator may know better). For a specific rejection ("image input is
+// not supported") only that modality is removed; for the generic "unsupported
+// input or output modalities" the modalities actually carried by the request
+// are inferred and narrowed. The row is tagged as learned so the cache is
+// invalidated and the gate applies immediately.
+func (s *Service) learnRejectedModalities(effectiveModel, requestedModel, errorText string, requestBody []byte, types map[string]struct{}) {
 	if s.db == nil || s.db.ModelCapability == nil {
 		return
 	}
-	if !isTextOnlyRejection(errorText) {
+	textOnly := isTextOnlyRejection(errorText)
+	info := parseModalityRejection(errorText)
+	if !textOnly && !info.generic && len(info.input) == 0 && len(info.output) == 0 && len(info.ambiguous) == 0 {
+		return
+	}
+	carriedInput := make([]string, 0, len(types))
+	for label := range types {
+		if modality, ok := requestModalities[label]; ok {
+			carriedInput = appendUniqueModality(carriedInput, modality)
+		}
+	}
+	carriedOutput := requestedOutputModalities(requestBody)
+	if info.generic {
+		for _, modality := range carriedInput {
+			info.input = appendUniqueModality(info.input, modality)
+		}
+		for _, modality := range carriedOutput {
+			info.output = appendUniqueModality(info.output, modality)
+		}
+		// A generic modality rejection with a concrete carried modality is
+		// narrowed on that modality; only when nothing identifies the side do
+		// we fall back to the text-only interpretation.
+		if textOnly && (len(carriedInput) > 0 || len(carriedOutput) > 0) {
+			textOnly = false
+		}
+	}
+	// Side-less specific rejections ("unsupported modality: image") are routed
+	// by what the request actually carried.
+	for _, modality := range info.ambiguous {
+		inCarried := containsModality(carriedInput, modality)
+		outCarried := containsModality(carriedOutput, modality)
+		switch {
+		case inCarried && !outCarried:
+			info.input = appendUniqueModality(info.input, modality)
+		case outCarried && !inCarried:
+			info.output = appendUniqueModality(info.output, modality)
+		default:
+			info.input = appendUniqueModality(info.input, modality)
+		}
+	}
+	if textOnly {
+		info.input = []string{"text"}
+		info.output = nil
+	}
+	if len(info.input) == 0 && len(info.output) == 0 {
 		return
 	}
 	name := strings.TrimSpace(effectiveModel)
@@ -177,15 +358,8 @@ func (s *Service) learnTextOnlyCapability(effectiveModel, requestedModel, errorT
 		log.Printf("proxy: capability lookup before learning %q: %v", name, err)
 		return
 	}
-	if existing != nil {
-		if domain.NormalizeCapabilitySource(existing.Source) == domain.CapabilitySourceManual {
-			return
-		}
-		if !domain.ClassifierOwned(existing.Source) &&
-			len(existing.InputModalities) == 1 &&
-			strings.EqualFold(strings.TrimSpace(existing.InputModalities[0]), "text") {
-			return
-		}
+	if existing != nil && domain.NormalizeCapabilitySource(existing.Source) == domain.CapabilitySourceManual {
+		return
 	}
 	var capability domain.Capability
 	if existing != nil {
@@ -194,17 +368,43 @@ func (s *Service) learnTextOnlyCapability(effectiveModel, requestedModel, errorT
 		capability = domain.ClassifyModel(name)
 	}
 	capability.Model = name
-	capability.InputModalities = []string{"text"}
+	if textOnly {
+		capability.InputModalities = []string{"text"}
+	} else {
+		base := capability.InputModalities
+		if len(base) == 0 {
+			base = []string{"text"}
+		}
+		next := removeModalities(base, info.input)
+		if len(next) == 0 {
+			next = []string{"text"}
+		}
+		if len(info.input) > 0 {
+			capability.InputModalities = next
+		}
+		if len(info.output) > 0 {
+			capability.OutputModalities = removeModalities(capability.OutputModalities, info.output)
+		}
+	}
 	capability.Source = domain.CapabilitySourceLearned
 	if strings.TrimSpace(capability.Notes) == "" {
-		capability.Notes = "auto-learned: upstream rejected multimodal input"
+		capability.Notes = "auto-learned: upstream rejected requested modalities"
 	}
 	if err := s.db.ModelCapability.Upsert(&capability); err != nil {
-		log.Printf("proxy: learn text-only capability %q: %v", name, err)
+		log.Printf("proxy: learn capability %q: %v", name, err)
 		return
 	}
 	s.capabilityMu.Lock()
 	delete(s.capabilityCache, name)
 	s.capabilityMu.Unlock()
-	log.Printf("proxy: learned capability for %q: text-only (upstream rejected multimodal input)", name)
+	log.Printf("proxy: learned capability for %q: rejected input=%v output=%v text_only=%v", name, info.input, info.output, textOnly)
+}
+
+func containsModality(list []string, modality string) bool {
+	for _, item := range list {
+		if strings.EqualFold(item, modality) {
+			return true
+		}
+	}
+	return false
 }

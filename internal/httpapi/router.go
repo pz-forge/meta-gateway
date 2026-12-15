@@ -346,6 +346,8 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	}
 	proxyService.SetStableFirstPromote(cfg.StableFirstPromoteRequests)
 	proxyService.SetSticky(stickyStore)
+	proxyService.SetCatalogPriceEstimate(cfg.RelayCatalogPriceEstimate)
+	proxyService.SetReasoningFirstByteMultiplier(cfg.ReasoningFirstByteMultiplier)
 	// Operational webhook notifier: auto-disable/recovery events, throttled.
 	webhookNotifier := webhook.New(cfg.WebhookURL, time.Duration(cfg.WebhookThrottleSeconds)*time.Second)
 	proxyService.SetWebhookNotifier(webhookNotifier)
@@ -823,6 +825,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 			cfg.RelayResponseCacheMaxEntries,
 			int64(cfg.RelayResponseCacheMaxBodyKB)<<10,
 			cfg.RelayRequestCoalesce,
+			cfg.RelayResponseCacheAllowSampling,
 		)
 	}
 	relayHandler.SetMetrics(metrics)

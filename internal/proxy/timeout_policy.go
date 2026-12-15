@@ -146,3 +146,16 @@ func ResolveAttemptTimeouts(ch *domain.Channel, effectiveModel, requestModel str
 	}
 	return out
 }
+
+// RelaxFirstByteForReasoning multiplies the resolved first-byte timeout for
+// reasoning requests (reasoning_effort / thinking) so long thinking pauses do
+// not trip the 30s default. An explicit timeout_policy first_byte_seconds
+// already changed out.FirstByte away from the process default and is left
+// untouched — operator intent wins. multiplier <= 1 disables relaxation.
+func RelaxFirstByteForReasoning(t AttemptTimeouts, multiplier int) AttemptTimeouts {
+	if multiplier <= 1 || t.FirstByte != streamFirstByteTimeout {
+		return t
+	}
+	t.FirstByte = time.Duration(multiplier) * t.FirstByte
+	return t
+}

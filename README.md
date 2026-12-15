@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 33 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 38 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -56,6 +56,11 @@
 | v4.13.0 | **模型级冷却（member × model）**：仅针对某模型无可用渠道的失败只冷却该成员的该模型，不再连带整条渠道；成功即清除 |
 | v4.13.0 | **会话用量视角**：`GET /admin/sessions` 按 `session_key` 聚合请求/token/花费/缓存/渠道/模型；日志页新增「会话」页签与明细 |
 | v4.13.0 | **上游限流响应头留痕**：解析 `x-ratelimit-*`/`anthropic-ratelimit-*`/`retry-after` 并按渠道×模型展示（纯观测，不主动限流） |
+| v4.14.0 | **目录参考价估算**：没有显式计费规则时回退到 `price_quotes` 最近有效参考价估算花费，`billing_status=estimated` 且 evidence 标明来源；`RELAY_CATALOG_PRICE_ESTIMATE` 可关 |
+| v4.14.0 | **SSE 终止信号判定**：嗅探 `[DONE]`/`finish_reason`/`stop_reason`/`message_stop`/`response.completed`，完整回答后客户端断开不再误记 `canceled` |
+| v4.14.0 | **响应缓存可观测升级**：跳过原因计数（temperature/no-store/路径/无效）+ `started_at`；`RELAY_RESPONSE_CACHE_ALLOW_SAMPLING` 可选允许采样请求命中 |
+| v4.14.0 | **多模态能力学习**：解析模态拒绝文案/请求携带模态，收窄 `input_modalities`/`output_modalities`（`source=learned`，不覆盖 manual） |
+| v4.14.0 | **推理首字超时放宽 + 总耗时**：带 reasoning 字段的请求默认首字超时 ×3（`RELAY_REASONING_FIRST_BYTE_MULTIPLIER`）；`proxy_logs.total_ms` 记录完整请求耗时；渠道弹窗加模板按钮 |
 
 ### 探测与自动化
 
@@ -113,7 +118,7 @@ curl -s http://127.0.0.1:4000/healthz
 # {"commit":"3380c18c912b…","status":"ok","version":"v4.8.6"}
 ```
 
-GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0` / `4.13.0`（以及滚动的 `4.13`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
+GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0` / `4.13.0` / `4.14.0`（以及滚动的 `4.14`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
 
 ```bash
 IMAGE_TAG=4.8.5 sudo -E docker compose up -d --no-deps meta-gateway
@@ -224,7 +229,7 @@ Actions 跑完（约 10 分钟：先等 CI 绿，再构建多架构镜像、建 
 
 上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
-每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）、`v4.13.0`（请求参数自适应 + 正文留存/重放 + 模型级冷却 + 会话用量视角 + 限流响应头留痕）。
+每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）、`v4.13.0`（请求参数自适应 + 正文留存/重放 + 模型级冷却 + 会话用量视角 + 限流响应头留痕）、`v4.14.0`（目录参考价估算 + SSE 终止判定 + 响应缓存可观测升级/采样开关 + 多模态能力学习 + 推理首字超时放宽/总耗时）。
 
 ---
 
