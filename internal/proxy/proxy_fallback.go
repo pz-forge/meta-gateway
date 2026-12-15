@@ -94,6 +94,12 @@ func (s *Service) tryModelFallbacks(ctx context.Context, req *Request, lastMeta 
 		if next.RequestedModel == "" {
 			next.RequestedModel = req.Model
 		}
+		// Keep the original model across a multi-hop chain so every attempt log
+		// row of the replay says which model it stood in for.
+		next.FallbackFrom = req.FallbackFrom
+		if next.FallbackFrom == "" {
+			next.FallbackFrom = req.Model
+		}
 		next.Body = body
 		next.InModelFallback = true
 		next.FallbackDepth = req.FallbackDepth + 1

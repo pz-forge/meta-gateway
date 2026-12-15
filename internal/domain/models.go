@@ -752,8 +752,13 @@ type ProxyLog struct {
 	// client-facing name) looks like. The console shows the difference so a
 	// unified route's log rows stay attributable. Empty on rows written before
 	// the column existed.
-	UpstreamModel string    `json:"upstream_model,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	UpstreamModel string `json:"upstream_model,omitempty"`
+	// FallbackFrom is the model the client originally asked for when this row
+	// exists only because the route's fallback_models chain redirected the
+	// request to another model. Empty on ordinary rows, so a fallback hit stays
+	// distinguishable from a client that asked for the other model outright.
+	FallbackFrom string    `json:"fallback_from,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 	// UpstreamURL is the URL this attempt actually called (scheme + host + path,
 	// query and fragment stripped). It differs from Path whenever a channel
 	// endpoint override/map relocated the request, and it is the only record of

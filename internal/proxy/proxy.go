@@ -276,6 +276,9 @@ type Request struct {
 	// FallbackTried lists model names already attempted before this replay, so
 	// a fallback chain never loops back to an earlier model.
 	FallbackTried []string
+	// FallbackFrom is the model this request originally asked for, carried on a
+	// fallback replay so the attempt log can record which model it stood in for.
+	FallbackFrom string
 	// RouteID is filled after selection so usage accounting can update a
 	// model-level stable-first route without changing the public relay API.
 	RouteID int64
