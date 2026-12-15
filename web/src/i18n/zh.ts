@@ -1120,6 +1120,9 @@ export const zh: Dict = {
   "channels.maxRequestBodyBytesHint":
     "请求体超过这个字节数时跳过这个渠道，0 或留空表示不限。适合把超大上下文/多模态请求留给别的渠道。",
   "channels.timeoutPolicy": "超时策略",
+  "channels.autoPromptCache": "自动 Prompt 缓存",
+  "channels.autoPromptCacheHint":
+    "仅对 Anthropic 协议生效：自动在 system 末块、最后一个 tool、最后一条 user 消息上打 cache_control 断点，省下长提示词的重复输入费用。留空或 {} 关闭；min_bytes 小于该字节数的请求不注入。",
   "channels.timeoutPolicyHint":
     'JSON 对象：{"default":{...},"models":{"claude-opus-*":{...}}}，每项可写 first_byte_seconds（流式首字，默认 30s）、idle_seconds（流式两段间隔，默认 120s）、total_seconds（非流式总预算，覆盖渠道的 non_stream_timeout_seconds）。模型按通配匹配、最长模式优先；未写的字段逐层继承。思考模型首字慢就把它调大。',
   "channels.endpointMap": "自定义端点与字段映射",
@@ -2509,8 +2512,9 @@ export const zh: Dict = {
   "routing.mode.weighted": "仅按优先级与权重",
   "routing.mode.adaptive": "自适应（延迟 + 错误率）",
   "routing.mode.single": "单渠道",
+  "routing.mode.cost": "按价格（最便宜优先）",
   "routing.modeHint":
-    "优先级仍决定最高可用层级。同一层内，自动跟随全局策略；自适应同时参考延迟和错误率；仅按优先级与权重会关闭自适应评分。",
+    "优先级仍决定最高可用层级。同一层内，自动跟随全局策略；自适应同时参考延迟和错误率；按价格会在同层内按渠道单价折算权重，越便宜流量越多；仅按优先级与权重会关闭自适应评分。",
   "routing.effectivePolicy": "当前生效策略",
   "routing.retryPolicy": "重试策略",
   "routing.failover": "跨渠道转移",

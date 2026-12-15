@@ -174,6 +174,7 @@ export function getEffectiveRoutingPolicy(
         source: "routing.policySource.mixed",
       };
     case "weighted":
+    case "cost":
       return {
         latency: false,
         error: false,

@@ -63,6 +63,12 @@ type SelectionConstraint struct {
 	RecoveryProbe   bool
 	PinnedMemberID  int64
 	PinnedChannelID int64
+	// PromptTokens / OutputTokens are the proxy's estimate of this request's
+	// size, used only by RoutingModeCost to turn per-1k prices into an actual
+	// cost. Zero means "unknown": cost mode then falls back to a nominal
+	// 1000-in / 500-out request.
+	PromptTokens int
+	OutputTokens int
 }
 
 type Evaluation struct {
@@ -178,6 +184,32 @@ type ErrorProvider func(channelID int64, model string) (float64, bool)
 // keeps a sudden spike from overwhelming the healthiest channel.
 type ConcurrencyProvider func(channelID int64) int
 
+// PriceProvider returns the per-1k-token prompt and completion prices a member
+// charges for an upstream model, with false when nothing is known. It backs
+// RoutingModeCost; the caller is expected to memoize because it runs per
+// candidate per request.
+type PriceProvider func(memberID int64, upstreamModel string) (prompt, completion float64, ok bool)
+
+// costEstimate is the request size cost mode prices against.
+type costEstimate struct {
+	promptTokens int
+	outputTokens int
+}
+
+func newCostEstimate(constraint *SelectionConstraint) costEstimate {
+	estimate := costEstimate{promptTokens: 1000, outputTokens: 500}
+	if constraint == nil {
+		return estimate
+	}
+	if constraint.PromptTokens > 0 {
+		estimate.promptTokens = constraint.PromptTokens
+	}
+	if constraint.OutputTokens > 0 {
+		estimate.outputTokens = constraint.OutputTokens
+	}
+	return estimate
+}
+
 type Selector struct {
 	repo   Repository
 	clock  Clock
@@ -203,6 +235,8 @@ type selectorSettings struct {
 	stickyDefault          bool
 	stableFirstEnabled     bool
 	stableFirstDenominator int
+	// price backs RoutingModeCost. nil = cost mode degrades to weighted picks.
+	price PriceProvider
 }
 
 func (s *Selector) loadSettings() *selectorSettings {
@@ -285,6 +319,15 @@ func (s *Selector) SetConcurrencyAware(enabled bool, limit int, provider Concurr
 		cfg.concurrencyAware = enabled && limit > 0 && provider != nil
 		cfg.concurrencyLimit = limit
 		cfg.inflight = provider
+	})
+}
+
+// SetPriceProvider installs the per-member price lookup used by
+// RoutingModeCost. provider may be nil, in which case cost mode falls back to
+// the normal weighted pick instead of starving every member.
+func (s *Selector) SetPriceProvider(provider PriceProvider) {
+	s.updateSettings(func(cfg *selectorSettings) {
+		cfg.price = provider
 	})
 }
 
@@ -376,6 +419,8 @@ func (s *Selector) SelectSticky(ctx context.Context, model string, excluded map[
 		return Decision{Explanation: explanation}, ErrNoEligible
 	}
 	explanation.SelectedPriority = &priority
+	// Request size drives cost mode; unused by every other mode.
+	estimate := newCostEstimate(constraint)
 	var selected domain.RoutingCandidate
 	selectedSet := false
 	// Intra-channel variant walk: a retry that prefers channel C exhausts C's
@@ -441,11 +486,11 @@ func (s *Selector) SelectSticky(ctx context.Context, model string, excluded map[
 			grayDenominator = *explanation.StableFirstDenominatorOverride
 		}
 		if grayEnabled && grayDenominator > 1 {
-			selected = s.pickWithGray(eligible, explanation.RoutingMode, grayDenominator)
+			selected = s.pickWithGray(eligible, explanation.RoutingMode, grayDenominator, estimate)
 			explanation.StableFirstDenominator = grayDenominator
 			explanation.StableFirstHit = selected.Channel.StableFirst
 		} else {
-			selected = s.pick(eligible, explanation.RoutingMode)
+			selected = s.pick(eligible, explanation.RoutingMode, estimate)
 		}
 	}
 	if sessionKey != "" && explanation.StickyChannelID != nil && cfg.sticky != nil {
@@ -541,6 +586,20 @@ func (s *Selector) evaluate(ctx context.Context, model string, excluded map[int6
 			Reasons:   reasons,
 			Score:     score,
 		})
+	}
+	// Cost mode scores candidates on price, which needs the whole set to know
+	// who is cheapest, so it is filled in here rather than per candidate above.
+	if mode == domain.RoutingModeCost {
+		if weights, ok := s.costWeights(candidates, newCostEstimate(constraint)); ok {
+			for i := range evaluations {
+				for j := range candidates {
+					if candidates[j].Member.ID == evaluations[i].Candidate.Member.ID {
+						evaluations[i].Score = weights[j]
+						break
+					}
+				}
+			}
+		}
 	}
 	sort.SliceStable(evaluations, func(i, j int) bool {
 		left, right := evaluations[i].Candidate.Member, evaluations[j].Candidate.Member
@@ -655,7 +714,7 @@ func (s *Selector) evaluateWithSession(ctx context.Context, model string, exclud
 // If every eligible candidate is grayscale (e.g. a brand-new fleet being
 // validated), the draw is bypassed and a normal pick happens so traffic is
 // never dropped. The pick inside each pool still honors latency/error/weight.
-func (s *Selector) pickWithGray(candidates []domain.RoutingCandidate, mode string, denominator int) domain.RoutingCandidate {
+func (s *Selector) pickWithGray(candidates []domain.RoutingCandidate, mode string, denominator int, estimate costEstimate) domain.RoutingCandidate {
 	var gray, stable []domain.RoutingCandidate
 	for _, candidate := range candidates {
 		if candidate.Channel.StableFirst {
@@ -665,10 +724,10 @@ func (s *Selector) pickWithGray(candidates []domain.RoutingCandidate, mode strin
 		}
 	}
 	if len(gray) == 0 {
-		return s.pick(stable, mode)
+		return s.pick(stable, mode, estimate)
 	}
 	if len(stable) == 0 || s.random.Intn(denominator) == 0 {
-		return s.pick(gray, mode)
+		return s.pick(gray, mode, estimate)
 	}
-	return s.pick(stable, mode)
+	return s.pick(stable, mode, estimate)
 }

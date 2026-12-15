@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 
@@ -80,9 +79,8 @@ func (h *RelayHandler) customPath(w http.ResponseWriter, r *http.Request) {
 		path = pin
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBodyBytes()))
-	if err != nil {
-		h.rejectBodyRead(w, r, h.maxBodyBytes(), err)
+	body, ok := h.readBodyOrReject(w, r, h.maxBodyBytes())
+	if !ok {
 		return
 	}
 	defer r.Body.Close()

@@ -32,6 +32,11 @@ var (
 	// output tokens exceed the context window of every remaining candidate; the
 	// relay surfaces it as 400 instead of wasting an upstream round-trip.
 	ErrContextWindowExceeded = errors.New("proxy: request exceeds model context window")
+	// ErrCapabilityMismatch marks a request whose only remaining candidates were
+	// skipped by the capability gate because the operator marked their model as
+	// unable to take the modality the request carries; the relay surfaces it as
+	// 400 instead of paying for an upstream rejection.
+	ErrCapabilityMismatch = errors.New("proxy: no candidate model accepts this input modality")
 	// ErrGuardRejected marks a request refused by a sensitive-prompt guard
 	// rule; the relay surfaces it as 400 with the policy message.
 	ErrGuardRejected = errors.New("proxy: request rejected by prompt guard")
@@ -187,6 +192,11 @@ type Service struct {
 	hookModelsMu    sync.Mutex
 	hookModelsAt    time.Time
 	hookModelsCache []string
+	// capabilityMu guards capabilityCache, the short-lived memo of curated
+	// model capability rows used by the capability gate. Without it every
+	// attempt would put a capability read on the hot path.
+	capabilityMu    sync.Mutex
+	capabilityCache map[string]capabilityCacheEntry
 }
 
 // channelModel scopes adaptive latency/error EWMA to one channel on one model,

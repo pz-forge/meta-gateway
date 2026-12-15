@@ -52,11 +52,15 @@ func adaptiveScore(cfg *selectorSettings, candidate domain.RoutingCandidate, lat
 // pick resolves the effective picking strategy. Auto follows global policy;
 // latency forces latency scoring; weighted uses only member priority/weight;
 // adaptive enables both latency and error scoring for this model.
-func (s *Selector) pick(candidates []domain.RoutingCandidate, mode string) domain.RoutingCandidate {
+func (s *Selector) pick(candidates []domain.RoutingCandidate, mode string, estimate costEstimate) domain.RoutingCandidate {
 	cfg := s.loadSettings()
 	latencyAware := cfg.latencyAware
 	errorAware := cfg.errorAware
 	switch domain.NormalizeRoutingMode(mode) {
+	case domain.RoutingModeCost:
+		// Price first, then latency: a request that costs a third of another
+		// still should not go to the slower member.
+		return s.pickCost(candidates, estimate)
 	case domain.RoutingModeLatency:
 		latencyAware = true
 	case domain.RoutingModeWeighted:
@@ -151,6 +155,98 @@ func (s *Selector) pickAdaptive(candidates []domain.RoutingCandidate, latencyAwa
 // sharing one sample that made them always score identically.
 func upstreamModelName(candidate domain.RoutingCandidate) string {
 	return domain.UpstreamModelName(candidate)
+}
+
+// costScore prices one candidate for this request size. ok=false means we have
+// no price for it, which the caller treats as "the most expensive member here":
+// cheap channels win, but a channel whose price simply is not known still gets
+// some traffic instead of being starved out of the route.
+func costScore(cfg *selectorSettings, candidate domain.RoutingCandidate, estimate costEstimate) (float64, bool) {
+	if cfg.price == nil {
+		return 0, false
+	}
+	prompt, completion, ok := cfg.price(candidate.Member.ID, upstreamModelName(candidate))
+	if !ok || prompt < 0 || completion < 0 {
+		return 0, false
+	}
+	cost := prompt*float64(estimate.promptTokens)/1000 + completion*float64(estimate.outputTokens)/1000
+	if cost <= 0 {
+		return 0, false
+	}
+	return cost, true
+}
+
+// costWeights turns per-member prices into pick weights: weight × (cheapest /
+// member). Both inputs matter, so the cheapest member of a route keeps its full
+// weight while a member twice as expensive gets half the traffic — price-aware
+// without turning into "everyone gets routed to the trickle channel".
+func (s *Selector) costWeights(candidates []domain.RoutingCandidate, estimate costEstimate) ([]float64, bool) {
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	cfg := s.loadSettings()
+	costs := make([]float64, len(candidates))
+	known := make([]bool, len(candidates))
+	cheapest := 0.0
+	anyKnown := false
+	for i, candidate := range candidates {
+		cost, ok := costScore(cfg, candidate, estimate)
+		if !ok {
+			continue
+		}
+		costs[i], known[i] = cost, true
+		if !anyKnown || cost < cheapest {
+			cheapest = cost
+			anyKnown = true
+		}
+	}
+	if !anyKnown {
+		return nil, false
+	}
+	weights := make([]float64, len(candidates))
+	for i, candidate := range candidates {
+		weight := float64(candidate.Member.Weight)
+		if weight <= 0 {
+			weight = 1
+		}
+		if !known[i] {
+			// No price on record: halve its share rather than guess. It keeps
+			// serving traffic, but the members we can actually price win ties.
+			weights[i] = weight * unknownPricePenalty
+			continue
+		}
+		weights[i] = weight * (cheapest / costs[i])
+	}
+	return weights, true
+}
+
+// pickCost picks with probability proportional to weight × price advantage.
+// unknownPricePenalty is how much of its weight a member keeps when no price is
+// known for it. Guessing a price would be worse: this keeps it in rotation
+// without letting it outrank members whose price we do know.
+const unknownPricePenalty = 0.5
+
+func (s *Selector) pickCost(candidates []domain.RoutingCandidate, estimate costEstimate) domain.RoutingCandidate {
+	weights, ok := s.costWeights(candidates, estimate)
+	if !ok {
+		return s.pickWeighted(candidates)
+	}
+	total := 0.0
+	for i := range weights {
+		weights[i] *= s.concurrencyFactor(candidates[i].Channel.ID)
+		total += weights[i]
+	}
+	if total <= 0 {
+		return s.pickWeighted(candidates)
+	}
+	threshold := s.random.Float64() * total
+	for i, weight := range weights {
+		if threshold < weight {
+			return candidates[i]
+		}
+		threshold -= weight
+	}
+	return candidates[len(candidates)-1]
 }
 
 func (s *Selector) pickWeighted(candidates []domain.RoutingCandidate) domain.RoutingCandidate {

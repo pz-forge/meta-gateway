@@ -1,0 +1,18 @@
+-- Per-channel prompt-cache injection (LiteLLM's cache_control_injection_points,
+-- Portkey's automatic caching). Anthropic only: its prompt cache needs explicit
+-- breakpoints, so a channel can ask the relay to place them instead of every
+-- client sending cache_control by hand. A JSON object, empty = off:
+--   {
+--     "enabled": true,
+--     "min_bytes": 2048,
+--     "targets": ["system", "tools", "message"]
+--   }
+--   min_bytes  skip injection for requests smaller than this (default 1024);
+--              caching a 200-byte prompt costs more than it saves
+--   targets    which breakpoints to write, default all three:
+--              system  last system block (string systems get wrapped in a block)
+--              tools   last tool definition
+--              message last content block of the newest user message
+--   Anthropic allows at most four breakpoints per request; the three above plus
+--   a client-supplied one still fit.
+ALTER TABLE channels ADD COLUMN auto_prompt_cache TEXT NOT NULL DEFAULT '';

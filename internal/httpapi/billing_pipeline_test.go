@@ -159,7 +159,10 @@ func TestBillingHTTPFixedFeeWithoutUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cost != .05 || tokens != 0 {
+	// The fixed fee is what the metadata says, but the token count is no longer
+	// zero: an upstream answering 2xx without a usage block now gets billed from
+	// the prompt estimate plus the bytes written, so the call cannot ride free.
+	if cost != .05 || tokens <= 0 {
 		t.Fatalf("cost=%v tokens=%d", cost, tokens)
 	}
 }

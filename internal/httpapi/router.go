@@ -360,6 +360,10 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	dailySummary.Start()
 	RegisterStopper(dailySummary.Stop)
 	selector.SetStableFirst(cfg.StableFirstEnabled, cfg.StableFirstDenominator)
+	// routing_mode=cost prices every candidate from its member/model billing
+	// layer (memoized for a minute), so the cheapest healthy member wins without
+	// hammering the billing tables on the hot path.
+	selector.SetPriceProvider(newRoutingPriceProvider(db).price)
 	if cfg.RoutingLatencyAware {
 		proxyService.SetLatencyAware(true)
 		selector.SetLatencyAware(true, proxyService.ChannelLatency)

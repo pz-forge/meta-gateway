@@ -51,6 +51,11 @@ type Result struct {
 	// MeteredUsage reads the original upstream usage before protocol/field
 	// conversion. It is transient and never changes the response sent onward.
 	MeteredUsage func() usage.Tokens
+	// PromptEstimate is the proxy's own prompt-token estimate for this request.
+	// It is only consulted when a 2xx arrives with no usage block at all: an
+	// upstream that strips usage would otherwise meter zero tokens, and the call
+	// would ride free.
+	PromptEstimate int
 }
 
 // ChatCompletions forwards a /v1/chat/completions request to the given upstream.

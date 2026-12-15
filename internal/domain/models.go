@@ -228,6 +228,12 @@ type Channel struct {
 	// per model glob: {"default": {...}, "models": {"claude-opus-*": {...}}} with
 	// first_byte_seconds / idle_seconds / total_seconds. Empty = inherit.
 	TimeoutPolicy string `json:"timeout_policy,omitempty"`
+	// AutoPromptCache makes the relay write Anthropic cache_control breakpoints
+	// for this channel: {"enabled": true, "min_bytes": 2048, "targets":
+	// ["system","tools","message"]}. Clients then get prompt caching without
+	// sending the markers themselves. Empty = off; ignored on non-Anthropic
+	// upstreams (OpenAI and Gemini cache prompts on their own).
+	AutoPromptCache string `json:"auto_prompt_cache,omitempty"`
 	// MaxConcurrent is the hard per-channel concurrency ceiling (FIFO wait
 	// queue at the proxy; 0 = unlimited).
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
@@ -525,7 +531,22 @@ const (
 	// RoutingModeSingle pins the route to one member (SingleMemberID): every
 	// other member is skipped and cross-channel retry rounds count as 0.
 	RoutingModeSingle = "single"
+	// RoutingModeCost prefers the cheapest healthy member for this request,
+	// priced from channel/member billing rules with the model metadata as the
+	// fallback layer. Weights still apply, so a cheaper-but-tiny channel does
+	// not swallow the whole traffic.
+	RoutingModeCost = "cost"
 )
+
+// RoutingModes lists every mode the admin API accepts.
+var RoutingModes = []string{
+	RoutingModeAuto,
+	RoutingModeLatency,
+	RoutingModeWeighted,
+	RoutingModeAdaptive,
+	RoutingModeSingle,
+	RoutingModeCost,
+}
 
 // NormalizeRoutingMode maps an empty or unknown-format mode to RoutingModeAuto.
 func NormalizeRoutingMode(mode string) string {

@@ -293,6 +293,15 @@ func (s *Service) prepareAttempt(
 			hookHeaders = outcome.headers
 		}
 	}
+	// Anthropic prompt-cache breakpoints, when the channel opted in. Runs after
+	// the plugin hook so the plugin still sees the client's own body, and only
+	// for native Anthropic upstreams: OpenAI and Gemini cache long prefixes on
+	// their own, so injecting cache_control there would just break the schema.
+	if policy, err := parsePromptCachePolicy(candidate.Channel.AutoPromptCache); err == nil && policy.Enabled && adapter.Name() == "anthropic" {
+		if cached, changed := ApplyPromptCache(requestBody, policy); changed {
+			requestBody = cached
+		}
+	}
 	return &attemptPlan{
 		adapter:                 adapter,
 		channelMap:              channelMap,

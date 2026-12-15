@@ -252,6 +252,7 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		ExcludeRequestRules     *string `json:"exclude_request_rules"`
 		MaxRequestBodyBytes     *int64  `json:"max_request_body_bytes"`
 		TimeoutPolicy           *string `json:"timeout_policy"`
+		AutoPromptCache         *string `json:"auto_prompt_cache"`
 		MaxConcurrent           *int    `json:"max_concurrent"`
 		NonStreamTimeoutSeconds *int    `json:"non_stream_timeout_seconds"`
 		StreamPolicy            *string `json:"stream_policy"`
@@ -388,6 +389,19 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		} else {
 			ch.TimeoutPolicy = trimmed
+		}
+	}
+	// auto_prompt_cache: JSON object turning on Anthropic cache_control
+	// injection for this channel; empty or {} clears it.
+	if patch.AutoPromptCache != nil {
+		trimmed := strings.TrimSpace(*patch.AutoPromptCache)
+		if trimmed == "" || trimmed == "{}" {
+			ch.AutoPromptCache = ""
+		} else if err := proxy.ValidatePromptCachePolicy(trimmed); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		} else {
+			ch.AutoPromptCache = trimmed
 		}
 	}
 	// Hard concurrency ceiling: non-negative; 0 = unlimited. A missing field
@@ -669,6 +683,13 @@ func (h *AdminHandler) validateChannel(ch *domain.Channel) error {
 		ch.TimeoutPolicy = ""
 	} else if ch.TimeoutPolicy != "" {
 		if err := proxy.ValidateTimeoutPolicy(ch.TimeoutPolicy); err != nil {
+			return err
+		}
+	}
+	if ch.AutoPromptCache == "{}" {
+		ch.AutoPromptCache = ""
+	} else if ch.AutoPromptCache != "" {
+		if err := proxy.ValidatePromptCachePolicy(ch.AutoPromptCache); err != nil {
 			return err
 		}
 	}

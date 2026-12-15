@@ -247,7 +247,7 @@ func TestPickLatencyAwarePrefersFastChannel(t *testing.T) {
 
 	fastCount, slowCount := 0, 0
 	for i := 0; i < 10; i++ {
-		picked := selector.pick([]domain.RoutingCandidate{fast, slow}, domain.RoutingModeAuto)
+		picked := selector.pick([]domain.RoutingCandidate{fast, slow}, domain.RoutingModeAuto, costEstimate{promptTokens: 1000, outputTokens: 500})
 		if picked.Channel.ID == 1 {
 			fastCount++
 		} else {
@@ -267,7 +267,7 @@ func TestPickLatencyAwareColdStartKeepsWeight(t *testing.T) {
 	b := candidate(2, 0, 100)
 	selector := NewWithDependencies(fakeRepo{}, systemClock{}, &fakeRandom{values: []int{0}})
 	selector.SetLatencyAware(true, func(int64, string) (float64, bool) { return 0, false })
-	picked := selector.pick([]domain.RoutingCandidate{a, b}, domain.RoutingModeAuto)
+	picked := selector.pick([]domain.RoutingCandidate{a, b}, domain.RoutingModeAuto, costEstimate{promptTokens: 1000, outputTokens: 500})
 	if picked.Channel.ID != 1 {
 		t.Fatalf("cold start picked %d, want 1 (random=0)", picked.Channel.ID)
 	}
@@ -313,7 +313,7 @@ func TestPickRouteModeResolution(t *testing.T) {
 
 			fastCount := 0
 			for i := 0; i < 10; i++ {
-				picked := selector.pick([]domain.RoutingCandidate{fast, slow}, tt.mode)
+				picked := selector.pick([]domain.RoutingCandidate{fast, slow}, tt.mode, costEstimate{promptTokens: 1000, outputTokens: 500})
 				if picked.Channel.ID == 1 {
 					fastCount++
 				}
@@ -349,7 +349,7 @@ func TestAdaptiveModeCombinesLatencyAndErrorAwareScoring(t *testing.T) {
 
 	healthyCount := 0
 	for i := 0; i < 10; i++ {
-		picked := selector.pick([]domain.RoutingCandidate{healthy, fast}, domain.RoutingModeAdaptive)
+		picked := selector.pick([]domain.RoutingCandidate{healthy, fast}, domain.RoutingModeAdaptive, costEstimate{promptTokens: 1000, outputTokens: 500})
 		if picked.Channel.ID == 2 {
 			healthyCount++
 		}
@@ -378,7 +378,7 @@ func TestWeightedModeDisablesAdaptiveScoring(t *testing.T) {
 	selector.SetLatencyAware(true, latency)
 	selector.SetErrorAware(true, errorRate)
 	for i := 0; i < 3; i++ {
-		picked := selector.pick([]domain.RoutingCandidate{fast, slow}, domain.RoutingModeWeighted)
+		picked := selector.pick([]domain.RoutingCandidate{fast, slow}, domain.RoutingModeWeighted, costEstimate{promptTokens: 1000, outputTokens: 500})
 		if picked.Channel.ID != 2 {
 			t.Fatalf("weighted mode did not preserve weighted selection: picked=%d", picked.Channel.ID)
 		}
@@ -420,7 +420,7 @@ func TestPickErrorAwarePenalizesFailingChannel(t *testing.T) {
 
 	flakyCount, healthyCount := 0, 0
 	for i := 0; i < 10; i++ {
-		picked := selector.pick([]domain.RoutingCandidate{healthy, flaky}, domain.RoutingModeAuto)
+		picked := selector.pick([]domain.RoutingCandidate{healthy, flaky}, domain.RoutingModeAuto, costEstimate{promptTokens: 1000, outputTokens: 500})
 		if picked.Channel.ID == 1 {
 			flakyCount++
 		} else {
@@ -459,7 +459,7 @@ func TestPickLatencyAndErrorAwareCombine(t *testing.T) {
 
 	fastCount, healthyCount := 0, 0
 	for i := 0; i < 10; i++ {
-		picked := selector.pick([]domain.RoutingCandidate{healthy, fast}, domain.RoutingModeAuto)
+		picked := selector.pick([]domain.RoutingCandidate{healthy, fast}, domain.RoutingModeAuto, costEstimate{promptTokens: 1000, outputTokens: 500})
 		if picked.Channel.ID == 1 {
 			fastCount++
 		} else {

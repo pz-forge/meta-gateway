@@ -237,6 +237,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	// Prompt-size estimate for the context-window guard below; 0 for non-JSON
 	// bodies, which disables the guard.
 	estimatedPromptTokens := EstimatePromptTokens(req.Body)
+	// Modalities this request carries (image/audio/video/file), reused by the
+	// capability gate for every candidate below.
+	requestTypes := RequestTypes(req.Body)
+	// Cost routing (routing_mode=cost) needs the request shape to turn per-1k
+	// prices into a comparable cost; every other mode ignores these.
+	constraint.PromptTokens = estimatedPromptTokens
+	constraint.OutputTokens = requestMaxOutputTokens(req.Body)
 	// Local skips (context-window, payload filters) do not consume an attempt,
 	// so the route hook is guarded by a flag rather than by attempt == 0.
 	routeHookRan := false
@@ -362,6 +369,33 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				log.Printf("proxy: channel=%d model=%s skipped: estimated %d tokens exceeds context window %d", candidate.Channel.ID, effectiveModel, estimatedPromptTokens, window)
 				attempt--
 				continue
+			}
+		}
+		// Capability gate: if the operator annotated this model as unable to take
+		// image/audio/video/file input, skip the member before spending an
+		// attempt. Unknown models are never gated, so an unannotated fork keeps
+		// behaving exactly as before.
+		if !req.Probe && len(requestTypes) > 0 {
+			if capability := s.curatedCapability(effectiveModel, req.Model); capability != nil {
+				if reasons := capabilityGateReasons(capability, requestTypes); len(reasons) > 0 {
+					excludedMembers[candidate.Member.ID] = struct{}{}
+					constraint.PreferChannel = candidate.Channel.ID
+					if last != nil && last.Body != nil {
+						_ = last.Body.Close()
+					}
+					last = preserve(&relay.Result{StatusCode: http.StatusBadRequest, Err: capabilityMismatch(effectiveModel, reasons)})
+					lastMeta = &AttemptMeta{
+						ChannelID:     candidate.Channel.ID,
+						ChannelName:   candidate.Channel.Name,
+						MemberID:      candidate.Member.ID,
+						Priority:      candidate.Member.Priority,
+						Weight:        candidate.Member.Weight,
+						UpstreamModel: effectiveModel,
+					}
+					log.Printf("proxy: channel=%d model=%s skipped: capability row (%s) does not accept %s input", candidate.Channel.ID, effectiveModel, capability.Source, strings.Join(reasons, ","))
+					attempt--
+					continue
+				}
 			}
 		}
 		// Channel-scoped rules are evaluated only once the candidate is known;
@@ -914,6 +948,9 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				}
 				result.Header.Set(UpstreamURLEchoHeader, req.UpstreamURLActual)
 			}
+			// Carry the prompt estimate along: if this 2xx comes back without a
+			// usage block, the relay handler bills the estimate instead of zero.
+			result.PromptEstimate = estimatedPromptTokens
 			return result, meta
 		}
 		// A dead request context (client gone, request deadline) or our own

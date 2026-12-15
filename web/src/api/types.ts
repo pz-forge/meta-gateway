@@ -75,6 +75,8 @@ export interface Channel {
   max_request_body_bytes?: number;
   /** JSON object of per-model / default attempt timeouts (first_byte/idle/total seconds). */
   timeout_policy?: string;
+  /** JSON object enabling Anthropic prompt-cache injection on this channel. */
+  auto_prompt_cache?: string;
   max_concurrent?: number;
   non_stream_timeout_seconds?: number;
   stream_policy?: "" | "force_stream" | "force_non_stream";

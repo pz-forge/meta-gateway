@@ -572,9 +572,8 @@ func (h *RelayHandler) forwardPassthrough(w http.ResponseWriter, r *http.Request
 	contentType := r.Header.Get("Content-Type")
 	isMultipart := allowMultipart && strings.Contains(strings.ToLower(contentType), "multipart/form-data")
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
-	if err != nil {
-		h.rejectBodyRead(w, r, maxBytes, err)
+	body, ok := h.readBodyOrReject(w, r, maxBytes)
+	if !ok {
 		return
 	}
 	defer r.Body.Close()
@@ -582,6 +581,7 @@ func (h *RelayHandler) forwardPassthrough(w http.ResponseWriter, r *http.Request
 	modelName := ""
 	stream := false
 	reasoningEffort := ""
+	var err error
 	if isMultipart {
 		modelName, stream, err = extractMultipartRequest(body, contentType)
 		if err != nil {
@@ -841,9 +841,8 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 	if !h.ensureGroupRate(w, r) {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBodyBytes()))
-	if err != nil {
-		h.rejectBodyRead(w, r, h.maxBodyBytes(), err)
+	body, ok := h.readBodyOrReject(w, r, h.maxBodyBytes())
+	if !ok {
 		return
 	}
 	defer r.Body.Close()
@@ -1145,17 +1144,27 @@ func writeUpstreamResult(w http.ResponseWriter, requestCtx context.Context, requ
 				tokens = original
 			}
 		}
-		// An interrupted stream that never delivered its final usage chunk
-		// would otherwise meter nothing for bytes the client already received.
-		// Fall back to a conservative estimate from the written byte count so
-		// partial completions are never entirely free.
+		// An interrupted stream that never delivered its final usage chunk would
+		// otherwise meter nothing for bytes the client already received. The same
+		// hole opens when an upstream answers a plain 2xx with no usage block at
+		// all (a stripping proxy, or a stream whose last chunk got dropped): the
+		// call is then free. Bill both cases from what we do know — the request's
+		// prompt estimate plus the bytes actually written — and mark the result
+		// estimated so it stays visible in the usage log.
 		allowEstimate := len(estimateOnInterrupt) == 0 || estimateOnInterrupt[0]
-		if allowEstimate && stream && copyErr != nil && !tokens.Valid() && bytesWritten > 0 {
-			tokens = usage.Tokens{
-				PromptTokens:     0,
-				Estimated:        true,
-				CompletionTokens: int(bytesWritten / streamEstimateBytesPerToken),
-				TotalTokens:      int(bytesWritten / streamEstimateBytesPerToken),
+		if allowEstimate && !tokens.Valid() && bytesWritten > 0 && status >= 200 && status < 300 {
+			completionTokens := int(bytesWritten / streamEstimateBytesPerToken)
+			promptTokens := result.PromptEstimate
+			if promptTokens < 0 {
+				promptTokens = 0
+			}
+			if promptTokens+completionTokens > 0 {
+				tokens = usage.Tokens{
+					PromptTokens:     promptTokens,
+					CompletionTokens: completionTokens,
+					TotalTokens:      promptTokens + completionTokens,
+					Estimated:        true,
+				}
 			}
 		}
 		onUsage(tokens, status, result.FirstByteMs, bytesWritten)

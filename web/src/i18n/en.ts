@@ -1204,6 +1204,9 @@ export const en: Dict = {
   "channels.maxRequestBodyBytesHint":
     "Skip this channel when the request body is larger than this; 0 or empty = no limit. Useful for leaving large-context / multimodal requests to other channels.",
   "channels.timeoutPolicy": "Timeout policy",
+  "channels.autoPromptCache": "Auto prompt caching",
+  "channels.autoPromptCacheHint":
+    "Anthropic only: writes cache_control breakpoints on the last system block, the last tool and the newest user message, so long prompts are not billed at full price on every turn. Empty or {} turns it off; requests smaller than min_bytes are left alone.",
   "channels.timeoutPolicyHint":
     'JSON object: {"default":{...},"models":{"claude-opus-*":{...}}}. Each entry may set first_byte_seconds (stream first byte, default 30s), idle_seconds (max silence between stream chunks, default 120s) and total_seconds (non-stream budget, overrides non_stream_timeout_seconds). Model patterns are globs, longest match wins; omitted fields inherit. Raise it for slow first-token reasoning models.',
   "channels.endpointMap": "Custom endpoint and field mapping",
@@ -2715,8 +2718,9 @@ export const en: Dict = {
   "routing.mode.weighted": "Priority + weight only",
   "routing.mode.adaptive": "Adaptive (latency + error rate)",
   "routing.mode.single": "Single channel",
+  "routing.mode.cost": "Cheapest first (price-aware)",
   "routing.modeHint":
-    "Priority still selects the highest eligible tier. Within that tier, Auto follows global policy; Adaptive combines latency and error-rate scoring; Priority + weight only disables adaptive scoring.",
+    "Priority still selects the highest eligible tier. Within that tier, Auto follows global policy; Adaptive combines latency and error-rate scoring; Cheapest first weights members by their per-1k price so cheaper ones take more traffic; Priority + weight only disables adaptive scoring.",
   "routing.effectivePolicy": "Effective policy",
   "routing.retryPolicy": "Retry policy",
   "routing.failover": "Failover",

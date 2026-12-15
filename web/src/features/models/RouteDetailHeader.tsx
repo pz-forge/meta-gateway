@@ -120,6 +120,7 @@ export function RouteDetailHeader({
           >
             <option value="auto">{t("routing.mode.auto")}</option>
             <option value="adaptive">{t("routing.mode.adaptive")}</option>
+            <option value="cost">{t("routing.mode.cost")}</option>
             <option value="latency">{t("routing.mode.latency")}</option>
             <option value="weighted">{t("routing.mode.weighted")}</option>
             <option value="single">{t("routing.mode.single")}</option>

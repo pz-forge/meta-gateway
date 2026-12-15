@@ -310,6 +310,7 @@ export function Channels() {
       exclude_request_rules?: string;
       max_request_body_bytes?: number;
       timeout_policy?: string;
+      auto_prompt_cache?: string;
       proxy_url?: string;
       max_concurrent?: number;
       priority: number;
@@ -460,6 +461,7 @@ export function Channels() {
         exclude_request_rules: input.exclude_request_rules ?? "",
         max_request_body_bytes: input.max_request_body_bytes ?? 0,
         timeout_policy: input.timeout_policy ?? "",
+        auto_prompt_cache: input.auto_prompt_cache ?? "",
         proxy_url: input.proxy_url ?? "",
         max_concurrent: input.max_concurrent ?? 0,
         header_override: input.header_override ?? "",

@@ -16,7 +16,7 @@ func TestErrorOnlyScoringUsesEachUpstreamModel(t *testing.T) {
 	var seen []string
 	s := NewWithDependencies(fakeRepo{}, systemClock{}, &fakeRandom{values: []int{0}})
 	s.SetErrorAware(true, func(_ int64, model string) (float64, bool) { seen = append(seen, model); return 0.8, true })
-	s.pick([]domain.RoutingCandidate{first, second}, domain.RoutingModeAuto)
+	s.pick([]domain.RoutingCandidate{first, second}, domain.RoutingModeAuto, costEstimate{promptTokens: 1000, outputTokens: 500})
 	if len(seen) != 2 || seen[0] != "upstream-a" || seen[1] != "upstream-b" {
 		t.Fatalf("health keys: %v", seen)
 	}

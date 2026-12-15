@@ -38,7 +38,8 @@ func validRoutingMode(mode string) bool {
 		mode == domain.RoutingModeLatency ||
 		mode == domain.RoutingModeWeighted ||
 		mode == domain.RoutingModeAdaptive ||
-		mode == domain.RoutingModeSingle
+		mode == domain.RoutingModeSingle ||
+		mode == domain.RoutingModeCost
 }
 
 // validateSinglePin keeps routing_mode=single consistent: the pin must belong

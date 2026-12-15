@@ -126,6 +126,8 @@ export function EditChannelDialog({
     /** JSON object of per-model / default attempt timeouts
      *  (first_byte_seconds / idle_seconds / total_seconds). */
     timeout_policy?: string;
+    /** JSON object turning on Anthropic prompt-cache injection for this channel. */
+    auto_prompt_cache?: string;
     proxy_url?: string;
     max_concurrent?: number;
     non_stream_timeout_seconds?: number;
@@ -182,6 +184,7 @@ export function EditChannelDialog({
   const [excludeRequestRules, setExcludeRequestRules] = useState(value.exclude_request_rules ?? "");
   const [maxRequestBodyBytes, setMaxRequestBodyBytes] = useState(value.max_request_body_bytes ?? 0);
   const [timeoutPolicy, setTimeoutPolicy] = useState(value.timeout_policy ?? "");
+  const [autoPromptCache, setAutoPromptCache] = useState(value.auto_prompt_cache ?? "");
   const [proxyUrl, setProxyUrl] = useState(value.proxy_url ?? "");
   const [maxConcurrent, setMaxConcurrent] = useState(value.max_concurrent ?? 0);
   const [nonStreamTimeout, setNonStreamTimeout] = useState(value.non_stream_timeout_seconds ?? 0);
@@ -318,6 +321,7 @@ export function EditChannelDialog({
       : "",
     maxRequestBodyBytes > 0 ? t("channels.maxRequestBodyBytes") : "",
     timeoutPolicy.trim() && timeoutPolicy.trim() !== "{}" ? t("channels.timeoutPolicy") : "",
+    autoPromptCache.trim() && autoPromptCache.trim() !== "{}" ? t("channels.autoPromptCache") : "",
     endpointMapParts.length > 0 ? t("channels.endpointMap") : "",
     userCredential?.has_secret || userCredential?.has_cookie || userCredential?.id
       ? t("channels.advUserCredential")
@@ -452,6 +456,7 @@ export function EditChannelDialog({
                   exclude_request_rules: excludeRequestRules,
                   max_request_body_bytes: maxRequestBodyBytes,
                   timeout_policy: timeoutPolicy,
+                  auto_prompt_cache: autoPromptCache,
                   proxy_url: proxyUrl,
                   max_concurrent: maxConcurrent,
                   non_stream_timeout_seconds: nonStreamTimeout,
@@ -1127,6 +1132,19 @@ export function EditChannelDialog({
                     placeholder='{"default":{"first_byte_seconds":90},"models":{"claude-opus-*":{"idle_seconds":600}}}'
                     disabled={pending}
                     onChange={(e) => setTimeoutPolicy(e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label={t("channels.autoPromptCache")}
+                  hint={t("channels.autoPromptCacheHint")}
+                >
+                  <textarea
+                    className="input mono"
+                    rows={2}
+                    value={autoPromptCache}
+                    placeholder='{"enabled":true,"min_bytes":2048,"targets":["system","tools","message"]}'
+                    disabled={pending}
+                    onChange={(e) => setAutoPromptCache(e.target.value)}
                   />
                 </Field>
                 {showEndpointMapSection ? (
