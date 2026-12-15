@@ -279,6 +279,13 @@ type Request struct {
 	// FallbackFrom is the model this request originally asked for, carried on a
 	// fallback replay so the attempt log can record which model it stood in for.
 	FallbackFrom string
+	// AllowedModels / DeniedModels mirror the downstream key's model allowlist
+	// and denylist. The HTTP layer already rejects a disallowed requested model,
+	// but a fallback replay picks its model inside the proxy, after that check,
+	// so the chain has to re-apply the same restriction here. Empty allowlist
+	// means "no allowlist"; a non-empty denylist always wins.
+	AllowedModels []string
+	DeniedModels  []string
 	// RouteID is filled after selection so usage accounting can update a
 	// model-level stable-first route without changing the public relay API.
 	RouteID int64

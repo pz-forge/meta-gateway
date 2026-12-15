@@ -42,6 +42,36 @@ func parseFallbackModels(raw string) []string {
 	return out
 }
 
+// allowsFallbackModel re-applies the downstream key's model allow/deny lists to
+// a fallback model. The HTTP layer validates only the model the client asked
+// for, so without this a route fallback could hand a restricted key a model it
+// is not allowed to use. An empty allowlist means "no allowlist"; a denylist
+// entry always wins.
+//
+// Matching is deliberately exact, mirroring auth.ModelFilter.Allows: any extra
+// leniency here would make a fallback replay less restricted than the direct
+// request it replaces.
+func (r *Request) allowsFallbackModel(model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	for _, deny := range r.DeniedModels {
+		if strings.TrimSpace(deny) == model {
+			return false
+		}
+	}
+	if len(r.AllowedModels) == 0 {
+		return true
+	}
+	for _, allow := range r.AllowedModels {
+		if strings.TrimSpace(allow) == model {
+			return true
+		}
+	}
+	return false
+}
+
 // tryModelFallbacks walks route.fallback_models after every attempt on the
 // requested model has failed or no channel was eligible: the same request is
 // replayed against the next fallback model, body "model" field included.
@@ -83,6 +113,12 @@ func (s *Service) tryModelFallbacks(ctx context.Context, req *Request, lastMeta 
 			continue
 		}
 		if req.TeamAccess != nil && !req.TeamAccess.AllowsModel(model) {
+			continue
+		}
+		if !req.allowsFallbackModel(model) {
+			// The HTTP layer only validates the model the client asked for; a
+			// fallback picks its model here, so the key's allow/deny lists have
+			// to be re-applied or a restricted key would be widened.
 			continue
 		}
 		body, ok := rewriteFallbackBody(req, model)

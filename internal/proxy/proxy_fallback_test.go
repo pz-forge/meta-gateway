@@ -162,6 +162,49 @@ func TestModelFallbackChainDoesNotLoop(t *testing.T) {
 	}
 }
 
+func TestAllowsFallbackModelReappliesKeyLists(t *testing.T) {
+	cases := []struct {
+		name    string
+		allowed []string
+		denied  []string
+		model   string
+		want    bool
+	}{
+		{name: "no restriction", model: "alma", want: true},
+		{name: "empty model never allowed", model: "  ", want: false},
+		{name: "allowlist hit", allowed: []string{"alma"}, model: "alma", want: true},
+		{name: "allowlist miss", allowed: []string{"alma"}, model: "other", want: false},
+		{name: "denylist wins over allowlist", allowed: []string{"alma"}, denied: []string{"alma"}, model: "alma", want: false},
+		{name: "denylist alone", denied: []string{"alma"}, model: "alma", want: false},
+		{name: "denylist other model", denied: []string{"alma"}, model: "other", want: true},
+		// Matching is exact on purpose: a wildcard here would be looser than the
+		// HTTP layer's check and would widen a restricted key.
+		{name: "wildcard is not a pattern", allowed: []string{"*"}, model: "alma", want: false},
+		{name: "prefix is not a pattern", allowed: []string{"al*"}, model: "alma", want: false},
+		{name: "entries are trimmed", allowed: []string{" alma "}, model: "alma", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{AllowedModels: tc.allowed, DeniedModels: tc.denied}
+			if got := req.allowsFallbackModel(tc.model); got != tc.want {
+				t.Fatalf("allowsFallbackModel(%q)=%v want %v", tc.model, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelFallbackRespectsKeyAllowlist(t *testing.T) {
+	upstream := &modelAwareRelay{fail: map[string]int{"model": http.StatusServiceUnavailable}}
+	service, _, _, _, _ := setupFallbackProxy(t, upstream, false)
+	_, _ = service.ForwardWithMeta(context.Background(), Request{Model: "model", Body: []byte(`{"model":"model","messages":[]}`),
+		AllowedModels: []string{"model"}})
+	for _, model := range upstream.seen() {
+		if model == "backup" {
+			t.Fatalf("key allowlist bypassed by fallback: %v", upstream.seen())
+		}
+	}
+}
+
 func TestParseFallbackModels(t *testing.T) {
 	cases := []struct {
 		raw  string

@@ -56,6 +56,26 @@ func downstreamTeam(r *http.Request) *domain.TeamAccess {
 	}
 	return nil
 }
+
+// downstreamAllowedModels / downstreamDeniedModels expose the key's model
+// allowlist and denylist so the proxy can re-apply them to a fallback replay.
+// The proxy picks a fallback model on its own, after the HTTP layer has already
+// validated the requested one, so the restriction has to travel with the
+// request or a restricted key could be widened by a route's fallback chain.
+func downstreamAllowedModels(r *http.Request) []string {
+	if filter := auth.DownstreamModelFilter(r); filter != nil {
+		return filter.Allowlist
+	}
+	return nil
+}
+
+func downstreamDeniedModels(r *http.Request) []string {
+	if filter := auth.DownstreamModelFilter(r); filter != nil {
+		return filter.Denylist
+	}
+	return nil
+}
+
 func downstreamUser(r *http.Request) int64 {
 	if key := auth.DownstreamKey(r); key != nil {
 		return key.UserID
@@ -656,6 +676,8 @@ func (h *RelayHandler) forwardPassthrough(w http.ResponseWriter, r *http.Request
 		ReasoningEffort: reasoningEffort,
 		Headers:         clientHeaders(r.Header),
 		RouteGroup:      downstreamRouteGroup(r),
+		AllowedModels:   downstreamAllowedModels(r),
+		DeniedModels:    downstreamDeniedModels(r),
 	}
 	result, meta := h.proxy.ForwardWithMeta(watchCtx, proxyReq)
 	setHookDecisionHeader(w.Header(), meta)
@@ -914,6 +936,8 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		ReasoningEffort:    reasoningEffort,
 		Headers:            clientHeaders(r.Header),
 		RouteGroup:         downstreamRouteGroup(r),
+		AllowedModels:      downstreamAllowedModels(r),
+		DeniedModels:       downstreamDeniedModels(r),
 	}
 	proxyReq, imageEditShim, shimErr := h.prepareImageEditShim(proxyReq)
 	if shimErr != nil {
