@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 8 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 9 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -18,6 +18,14 @@
 | `eebff7f` | **路由级 `fallback_models`**：某个模型在上游全部耗尽（限额/下线/持续失败）时，按配置的链自动降级到备用模型，而不是直接把错误抛给下游 |
 | `5378d0f` | **`fallback_from` 观测**：attempt 日志记录这次请求是从哪个模型降级过来的，命中率可在日志页直接看 |
 | `a3ada51` | **降级时重新应用下游 key 白名单**：修掉"主模型被 key 授权、降级模型没被授权也能通"的越权漏洞 |
+
+### 请求适配与预筛
+
+| 提交 | 内容 |
+| :--- | :--- |
+| `17cfb48` | **按请求内容预筛渠道**：渠道级 `exclude_request_types`（`image`/`audio`/`video`/`file`/`tools`/`tool_choice`/`stream`/`response_format`）、`exclude_request_rules`（与 `payload_rules` 同一套 match 条件）、`max_request_body_bytes`。每个请求在选渠道之前评估一次，不适合的渠道直接移出候选池，不消耗重试、不影响渠道健康度（参考 uni-api 的 `exclude_request_rules` / `exclude_request_types`） |
+| `17cfb48` | **请求体字段注入 `post_body_overrides`**：JSON 对象，路径 → 任意 JSON 值，每条走该渠道的请求都会注入，例如 `{"stream_options.include_usage": true}`，值可写整个对象/数组（参考 uni-api 的 `post_body_parameter_overrides`） |
+| `17cfb48` | `payload_rules` 的 `value` 支持 `{"json": ...}` 原始 JSON 形式，可整段写入对象/数组；顺带修掉数值比较类型不一致时的 panic |
 
 ### 探测与自动化
 
@@ -115,7 +123,7 @@ git merge upstream/vX.Y.Z          # 冲突大概率集中在 internal/store/*.s
 
 合并时最常撞的两处：
 
-- **迁移编号冲突** —— 本 fork 占了 `145`~`147`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `149`）。
+- **迁移编号冲突** —— 本 fork 占了 `145`~`148`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`、`148_channel_request_filters`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `150`）。
 - **`docker-compose.yml`** —— 端口 `4000:4100`、`image:` 指向 `ghcr.io/pz-forge/meta-gateway`、`UPDATE_CHECK_REPO` 指向本 fork，这三处是本 fork 改的，冲突时保留本 fork 的版本。
 
 改完照常验证，再重建：

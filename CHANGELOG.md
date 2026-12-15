@@ -4,6 +4,18 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.8.5] - 2026-12-15
+
+### Added
+
+- **按请求内容预筛渠道**（参考 uni-api 的 `exclude_request_rules` / `exclude_request_types`）：渠道新增 `exclude_request_types`（`image`、`audio`、`video`、`file`、`tools`、`tool_choice`、`stream`、`response_format`）、`exclude_request_rules`（与 `payload_rules` 同一套 match 条件）和 `max_request_body_bytes`。每个请求在**选渠道之前**评估一次，不适合的渠道直接从候选池移除，不消耗重试次数，也不污染渠道健康度。
+- **请求体字段注入 `post_body_overrides`**（参考 uni-api 的 `post_body_parameter_overrides`）：JSON 对象，路径 → 任意 JSON 值，每条走该渠道的请求都会注入，例如 `{"stream_options.include_usage": true}` 解决「上游不加就不返回 usage」的问题；值可以是对象或数组，空值/`{}` 关闭。
+- `payload_rules` 的 `value` 支持原始 JSON 形式（`{"json": {...}}`），可以整段写入或比较对象/数组，配合 `match.payload.stream` 等条件做「只在流式请求时注入」。
+
+### Fixed
+
+- `payload_rules` 的数值比较在两边类型不一致时不再 panic。
+
 ## [v4.8.4] - 2026-12-15
 
 首个自维护版本：在 v4.8.3 之上带上本 fork 的全部补丁，镜像发布到自己的 GHCR。
