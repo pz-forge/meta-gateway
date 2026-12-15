@@ -1953,6 +1953,22 @@ export interface ModelChangesResponse {
     confirmed: number;
   };
 }
+/** Exact-match response cache stats (GET /admin/response-cache/stats). */
+export interface ResponseCacheStats {
+  /** False when RELAY_RESPONSE_CACHE_SECONDS is 0 (cache off). */
+  enabled: boolean;
+  /** Live (non-expired) entries currently held in memory. */
+  entries: number;
+  max_entries: number;
+  hits: number;
+  misses: number;
+  /** hits / (hits + misses); 0 when no cache-eligible traffic yet. */
+  hit_rate: number;
+  saved_prompt_tokens: number;
+  saved_completion_tokens: number;
+  /** Estimated tokens a cache hit avoided calling upstream for. */
+  saved_total_tokens: number;
+}
 export interface ModelReplacementRequest {
   change_ids: number[];
   member_ids: number[];

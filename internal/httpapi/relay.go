@@ -999,6 +999,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 			}
 			w.Header().Set("X-Meta-Cache", "MISS")
 			h.recordCacheResult("miss")
+			h.responseCache.recordMiss()
 		}
 	}
 	var capture *cacheCaptureWriter

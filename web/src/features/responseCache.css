@@ -1,0 +1,49 @@
+.response-cache-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 16px;
+}
+
+.response-cache-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.response-cache-value {
+  font-size: 1.6rem;
+  font-weight: 650;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.response-cache-unit {
+  font-size: 0.9rem;
+  font-weight: 500;
+  opacity: 0.6;
+  margin-left: 2px;
+}
+
+.response-cache-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+  font-weight: 550;
+  opacity: 0.85;
+}
+
+.response-cache-hint {
+  font-size: 0.76rem;
+  opacity: 0.55;
+}
+
+.response-cache-notice {
+  margin: 0 0 10px;
+  font-size: 0.82rem;
+  color: var(--ok, #2e7d32);
+}
+
+.response-cache-notice.error {
+  color: var(--danger, #c62828);
+}

@@ -828,6 +828,8 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	relayHandler.SetMetrics(metrics)
 	// Flush the exact-match response cache after changing upstreams/prices.
 	adminGroup.Post("/response-cache/clear", relayHandler.handleClearResponseCache)
+	// Read-only cache hit/miss + saved-token stats for the console card.
+	adminGroup.Get("/response-cache/stats", relayHandler.handleResponseCacheStats)
 	if pluginService != nil {
 		// A router plugin's match_models make a model name reachable that has
 		// no route of its own ("auto"): list it so clients can discover it.

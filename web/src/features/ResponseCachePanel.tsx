@@ -1,0 +1,109 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Database, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { api } from "../api/client";
+import { Button, Panel } from "../components/ui";
+import { useI18n } from "../i18n";
+import { formatTokens } from "../lib/format";
+import { useSession } from "../session";
+import "./responseCache.css";
+
+/**
+ * Operator-only card for the exact-match response cache
+ * (RELAY_RESPONSE_CACHE_SECONDS). It reads the in-memory hit/miss counters and
+ * the estimated tokens saved by replaying from cache, and lets the operator
+ * flush entries after an upstream or price change without reaching for curl.
+ */
+export function ResponseCachePanel() {
+  const { client } = useSession();
+  const { t } = useI18n();
+  const service = api(client!);
+  const queryClient = useQueryClient();
+  const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  const stats = useQuery({
+    queryKey: ["response-cache-stats"],
+    queryFn: ({ signal }) => service.responseCacheStats(signal),
+    refetchInterval: 15_000,
+  });
+
+  const clear = useMutation({
+    mutationFn: () => service.clearResponseCache(),
+    onSuccess: (data) => {
+      setNotice({ tone: "ok", text: t("cache.cleared", { count: data.cleared }) });
+      void queryClient.invalidateQueries({ queryKey: ["response-cache-stats"] });
+    },
+    onError: (error) => {
+      setNotice({ tone: "err", text: (error as Error)?.message ?? String(error) });
+    },
+  });
+
+  const data = stats.data;
+  const enabled = data?.enabled ?? false;
+  const percent = data ? (data.hit_rate * 100).toFixed(1) : "0.0";
+
+  return (
+    <Panel
+      className="cockpit-panel response-cache-panel"
+      title={t("cache.title")}
+      lede={t("cache.lede")}
+      actions={
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setNotice(null);
+            clear.mutate();
+          }}
+          disabled={!enabled || clear.isPending}
+          title={!enabled ? t("cache.disabled") : undefined}
+        >
+          <Trash2 size={13} /> {clear.isPending ? t("cache.clearing") : t("cache.clear")}
+        </Button>
+      }
+    >
+      {notice ? (
+        <p
+          className={notice.tone === "ok" ? "response-cache-notice" : "response-cache-notice error"}
+        >
+          {notice.text}
+        </p>
+      ) : null}
+      {data && !enabled ? (
+        <p className="muted">{t("cache.disabled")}</p>
+      ) : (
+        <div className="response-cache-grid">
+          <div className="response-cache-stat">
+            <span className="response-cache-value">
+              {percent}
+              <span className="response-cache-unit">%</span>
+            </span>
+            <span className="response-cache-label">
+              <Database size={12} /> {t("cache.hitRate")}
+            </span>
+            <span className="response-cache-hint">
+              {t("cache.hitBreakdown", {
+                hits: data?.hits ?? 0,
+                misses: data?.misses ?? 0,
+              })}
+            </span>
+          </div>
+          <div className="response-cache-stat">
+            <span className="response-cache-value">
+              {formatTokens(data?.saved_total_tokens ?? 0)}
+            </span>
+            <span className="response-cache-label">{t("cache.savedTokens")}</span>
+            <span className="response-cache-hint">{t("cache.savedHint")}</span>
+          </div>
+          <div className="response-cache-stat">
+            <span className="response-cache-value">
+              {data?.entries ?? 0}
+              <span className="response-cache-unit"> / {data?.max_entries ?? 0}</span>
+            </span>
+            <span className="response-cache-label">{t("cache.entries")}</span>
+            <span className="response-cache-hint">{t("cache.entriesHint")}</span>
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}

@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.11.0] - 2026-12-15
+
+### Added
+
+- **响应缓存可观测 + 控制台卡片**：新增只读接口 `GET /admin/response-cache/stats`，返回命中率、命中/未命中计数、内存中有效条目与容量，以及**估算省下的 token**（命中时按被缓存响应原本的 `usage` 累计 prompt/completion/total，兼容 `prompt_tokens/completion_tokens` 与 `input_tokens/output_tokens` 两种形状）。控制台 Dashboard 新增「响应缓存」卡片，15 秒轮询刷新，带「清空缓存」按钮（复用 `POST /admin/response-cache/clear`，不用再手敲 curl）；缓存关闭时卡片给出开启提示。命中口径与 `/metrics` 的 `meta_gateway_response_cache_requests_total` 一致（含 singleflight 跟随者回放）。
+- **model_change 待处理项分诊**：控制台的模型变更面板新增「信号」筛选（反复上下线 / 稳定 / 无候选 / 有候选）和「全选当前筛选（N） / 清空选择」。配合已有的批量忽略 / 替换 / 丢弃，可以把大量 pending removals 按证据分桶后一键批处理 —— 尤其适合上游模型列表抖动产生的幻影 removals（`flap_count > 0`），过去只能一个个手点复选框。
+
+### Changed
+
+- 本轮无迁移，`schema_migrations` 最新仍是 `150_channel_prompt_cache.sql`。响应缓存统计是内存态、进程重启即清零，不做持久化。
+
 ## [v4.10.0] - 2026-12-15
 
 ### Added

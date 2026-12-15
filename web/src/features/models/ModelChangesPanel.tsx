@@ -26,8 +26,22 @@ const INVALIDATE = [
   ["missing-models"],
   ["channel-overviews"],
 ];
-type Filters = { open: boolean; channel: string; kind: string; status: string; query: string };
-const INITIAL: Filters = { open: false, channel: "", kind: "", status: "pending", query: "" };
+type Filters = {
+  open: boolean;
+  channel: string;
+  kind: string;
+  status: string;
+  signal: string;
+  query: string;
+};
+const INITIAL: Filters = {
+  open: false,
+  channel: "",
+  kind: "",
+  status: "pending",
+  signal: "",
+  query: "",
+};
 function readFilters(): Filters {
   try {
     return { ...INITIAL, ...JSON.parse(sessionStorage.getItem("models.changes") || "{}") };
@@ -41,6 +55,27 @@ function readFilters(): Filters {
 // safe to bulk-ignore.
 function harmless(item: ModelChange): boolean {
   return item.status === "pending" && (item.kind === "added" || item.members.length === 0);
+}
+
+// A "signal" narrows pending removals by the evidence attached to them, so an
+// operator can triage a large backlog in batches: flapping models (likely
+// phantom from an unstable discovery) vs stable ones, and removals that do or
+// do not carry candidate successors.
+function matchesSignal(item: ModelChange, signal: string): boolean {
+  const flap = (item.flap_count ?? 0) > 0;
+  const hasCandidates = item.kind === "removed" && item.candidates.length > 0;
+  switch (signal) {
+    case "flap":
+      return flap;
+    case "stable":
+      return !flap;
+    case "nocand":
+      return item.kind === "removed" && !hasCandidates;
+    case "cand":
+      return hasCandidates;
+    default:
+      return true;
+  }
 }
 
 // Bindings a removal may delete outright: a wildcard pattern with no constant
@@ -104,10 +139,14 @@ export function ModelChangesPanel({
       (!filters.channel || String(item.channel_id) === filters.channel) &&
       (!filters.kind || item.kind === filters.kind) &&
       (!filters.status || item.status === filters.status) &&
+      (!filters.signal || matchesSignal(item, filters.signal)) &&
       `${item.model_name} ${item.channel_name}`
         .toLowerCase()
         .includes(filters.query.trim().toLowerCase()),
   );
+  const pendingVisible = visible.filter((item) => item.status === "pending");
+  const allVisibleSelected =
+    pendingVisible.length > 0 && pendingVisible.every((item) => selected.includes(item.id));
   const chosen = visible.filter((item) => selected.includes(item.id) && item.status === "pending");
   const replaceable =
     chosen.length > 0 &&
@@ -136,6 +175,8 @@ export function ModelChangesPanel({
     setFilters((current) => ({ ...current, ...patch }));
     setSelected([]);
   };
+  const toggleSelectAll = () =>
+    setSelected(allVisibleSelected ? [] : pendingVisible.map((item) => item.id));
   if (
     hideWhenQuiet &&
     !filters.open &&
@@ -236,6 +277,24 @@ export function ModelChangesPanel({
                 </option>
               ))}
             </select>
+            <select
+              aria-label={t("modelChanges.signalFilter")}
+              value={filters.signal}
+              onChange={(e) => setFilter({ signal: e.target.value })}
+            >
+              <option value="">{t("modelChanges.allSignals")}</option>
+              <option value="flap">{t("modelChanges.signalFlap")}</option>
+              <option value="stable">{t("modelChanges.signalStable")}</option>
+              <option value="nocand">{t("modelChanges.signalNoCandidates")}</option>
+              <option value="cand">{t("modelChanges.signalCandidates")}</option>
+            </select>
+            {pendingVisible.length ? (
+              <Button variant="secondary" onClick={toggleSelectAll}>
+                {allVisibleSelected
+                  ? t("modelChanges.clearSelection")
+                  : t("modelChanges.selectAll", { count: pendingVisible.length })}
+              </Button>
+            ) : null}
           </div>
           {chosen.length ? (
             <div className="model-change-bulk">

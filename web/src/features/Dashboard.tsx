@@ -39,6 +39,7 @@ import { DashboardAura } from "../components/DashboardAura";
 import { GatewayPreview } from "../components/GatewayTransition";
 import { MemberHome } from "../member/MemberHome";
 import { SiteNewsPanel } from "./SiteNewsPanel";
+import { ResponseCachePanel } from "./ResponseCachePanel";
 
 /** Bucket labels are formatted here so they follow the viewer's timezone. */
 function seriesLabels(since: string, bucketSeconds: number, count: number): string[] {
@@ -546,6 +547,8 @@ export function DashboardView({
             ]}
           />
         </div>
+
+        {caps.consoleLinks ? <ResponseCachePanel /> : null}
 
         {/* 3. 全景流量波形与状态分布监视舱 (Traffic & Result Matrix)
                时间区间控件就落在本面板表头，紧贴它所解释的窗口读数。 */}

@@ -51,6 +51,7 @@ import type {
   ModelMetadata,
   ModelCapability,
   ModelChangesResponse,
+  ResponseCacheStats,
   ModelDiscardPreview,
   ModelDiscardRequest,
   ModelReplacementRequest,
@@ -640,6 +641,12 @@ export const api = (client: ApiClient) => ({
     client.post<ModelDiscardPreview>("/admin/models/changes/discard-preview", input),
   applyModelDiscard: (input: ModelDiscardRequest) =>
     client.post<{ removed: number; routes: number }>("/admin/models/changes/discard-apply", input),
+  // Exact-match response cache (RELAY_RESPONSE_CACHE_SECONDS). Read-only stats
+  // feed the console card; the clear call flushes after an upstream/price change.
+  responseCacheStats: (signal?: AbortSignal) =>
+    client.get<ResponseCacheStats>("/admin/response-cache/stats", signal),
+  clearResponseCache: () =>
+    client.post<{ enabled: boolean; cleared: number }>("/admin/response-cache/clear", {}),
   missingModels: (signal?: AbortSignal) =>
     client.get<{
       items: Array<{

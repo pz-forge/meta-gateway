@@ -45,6 +45,15 @@ type responseCache struct {
 	// cache-eligible misses: one leader calls upstream, the rest wait for it.
 	coalesce bool
 	now      func() time.Time
+	// Lifetime counters for the admin stats surface. hits counts replays
+	// (direct hits plus singleflight follower replays); misses counts
+	// cache-eligible requests that had to call upstream. saved* accumulates
+	// the token usage the cached response originally billed to upstream, i.e.
+	// an estimate of what a hit avoided. All reset on process restart.
+	hits                  uint64
+	misses                uint64
+	savedPromptTokens     uint64
+	savedCompletionTokens uint64
 }
 
 // inflightCall is one leader's in-progress upstream call that concurrent
@@ -62,6 +71,10 @@ type responseCacheEntry struct {
 	body        []byte
 	storedAt    time.Time
 	expiresAt   time.Time
+	// promptTokens / completionTokens are parsed from the cached response's
+	// usage block so a hit can credit the approximate tokens it saved.
+	promptTokens     int
+	completionTokens int
 }
 
 func newResponseCache(defaultTTL time.Duration, maxEntries int, maxBody int64) *responseCache {
@@ -173,6 +186,7 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 		storedAt:    now,
 		expiresAt:   now.Add(ttl),
 	}
+	entry.promptTokens, entry.completionTokens = extractUsageTokens(body)
 	c.entries[key] = c.order.PushFront(entry)
 }
 
@@ -202,6 +216,99 @@ func (h *RelayHandler) handleClearResponseCache(w http.ResponseWriter, r *http.R
 	}
 	cleared := h.responseCache.clear()
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "cleared": cleared})
+}
+
+// recordHit credits one cache replay (direct hit or singleflight follower
+// replay) along with the token usage the cached response originally consumed.
+func (c *responseCache) recordHit(promptTokens, completionTokens int) {
+	c.mu.Lock()
+	c.hits++
+	if promptTokens > 0 {
+		c.savedPromptTokens += uint64(promptTokens)
+	}
+	if completionTokens > 0 {
+		c.savedCompletionTokens += uint64(completionTokens)
+	}
+	c.mu.Unlock()
+}
+
+// recordMiss counts one cache-eligible request that had to call upstream.
+func (c *responseCache) recordMiss() {
+	c.mu.Lock()
+	c.misses++
+	c.mu.Unlock()
+}
+
+// responseCacheStats is the JSON payload for the admin stats endpoint.
+type responseCacheStats struct {
+	Enabled               bool    `json:"enabled"`
+	Entries               int     `json:"entries"`
+	MaxEntries            int     `json:"max_entries"`
+	Hits                  uint64  `json:"hits"`
+	Misses                uint64  `json:"misses"`
+	HitRate               float64 `json:"hit_rate"`
+	SavedPromptTokens     uint64  `json:"saved_prompt_tokens"`
+	SavedCompletionTokens uint64  `json:"saved_completion_tokens"`
+	SavedTotalTokens      uint64  `json:"saved_total_tokens"`
+}
+
+func (c *responseCache) snapshot() responseCacheStats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var hitRate float64
+	if total := c.hits + c.misses; total > 0 {
+		hitRate = float64(c.hits) / float64(total)
+	}
+	return responseCacheStats{
+		Enabled:               true,
+		Entries:               len(c.entries),
+		MaxEntries:            c.maxEntries,
+		Hits:                  c.hits,
+		Misses:                c.misses,
+		HitRate:               hitRate,
+		SavedPromptTokens:     c.savedPromptTokens,
+		SavedCompletionTokens: c.savedCompletionTokens,
+		SavedTotalTokens:      c.savedPromptTokens + c.savedCompletionTokens,
+	}
+}
+
+// handleResponseCacheStats is the read-only admin surface (GET
+// /admin/response-cache/stats) that feeds the console's cache card: hit rate,
+// live entry count, and an estimate of tokens saved by replaying from memory.
+func (h *RelayHandler) handleResponseCacheStats(w http.ResponseWriter, r *http.Request) {
+	if h.responseCache == nil {
+		writeJSON(w, http.StatusOK, responseCacheStats{Enabled: false})
+		return
+	}
+	writeJSON(w, http.StatusOK, h.responseCache.snapshot())
+}
+
+// extractUsageTokens pulls prompt/completion token counts out of a cached
+// response body. It understands both the OpenAI chat/embeddings shape
+// (prompt_tokens/completion_tokens) and the responses/messages shape
+// (input_tokens/output_tokens). Missing fields come back as 0, which the hit
+// counter treats as "no saving to credit".
+func extractUsageTokens(body []byte) (prompt, completion int) {
+	var probe struct {
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			InputTokens      int `json:"input_tokens"`
+			OutputTokens     int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return 0, 0
+	}
+	prompt = probe.Usage.PromptTokens
+	if prompt == 0 {
+		prompt = probe.Usage.InputTokens
+	}
+	completion = probe.Usage.CompletionTokens
+	if completion == 0 {
+		completion = probe.Usage.OutputTokens
+	}
+	return prompt, completion
 }
 
 // responseCacheKey is the exact-match cache key: the relay surface plus the
@@ -310,6 +417,9 @@ func (h *RelayHandler) replayCachedResponse(w http.ResponseWriter, req proxy.Req
 	w.WriteHeader(entry.status)
 	_, _ = w.Write(entry.body)
 	h.recordCacheResult("hit")
+	if h.responseCache != nil {
+		h.responseCache.recordHit(entry.promptTokens, entry.completionTokens)
+	}
 	h.recordCachedUsage(req, entry.status)
 }
 

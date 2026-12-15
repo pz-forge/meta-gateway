@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -247,6 +248,86 @@ func TestResponseCacheAdminClear(t *testing.T) {
 
 	if _, header := doChat(t, base, token, body, nil); header.Get("X-Meta-Cache") != "MISS" {
 		t.Fatalf("expected MISS after clear, got %q", header.Get("X-Meta-Cache"))
+	}
+}
+
+func TestResponseCacheStatsEndpoint(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"id":"x","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
+	base, token, _ := setupServerWithConfig(t, upstream, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"stats"}],"temperature":0}`
+	doChat(t, base, token, body, nil) // MISS
+	if _, header := doChat(t, base, token, body, nil); header.Get("X-Meta-Cache") != "HIT" {
+		t.Fatalf("expected HIT on second request, got %q", header.Get("X-Meta-Cache"))
+	}
+
+	req, err := http.NewRequest(http.MethodGet, base+"/admin/response-cache/stats", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stats status = %d, want 200", resp.StatusCode)
+	}
+	var stats struct {
+		Enabled          bool    `json:"enabled"`
+		Entries          int     `json:"entries"`
+		Hits             uint64  `json:"hits"`
+		Misses           uint64  `json:"misses"`
+		HitRate          float64 `json:"hit_rate"`
+		SavedTotalTokens uint64  `json:"saved_total_tokens"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if !stats.Enabled {
+		t.Fatal("stats.enabled=false, want true")
+	}
+	if stats.Hits != 1 || stats.Misses != 1 {
+		t.Fatalf("hits=%d misses=%d, want 1/1", stats.Hits, stats.Misses)
+	}
+	if stats.Entries != 1 {
+		t.Fatalf("entries=%d, want 1", stats.Entries)
+	}
+	if stats.SavedTotalTokens != 8 {
+		t.Fatalf("saved_total_tokens=%d, want 8", stats.SavedTotalTokens)
+	}
+	if stats.HitRate < 0.49 || stats.HitRate > 0.51 {
+		t.Fatalf("hit_rate=%v, want ~0.5", stats.HitRate)
+	}
+}
+
+func TestResponseCacheStatsDisabled(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	base, _, _ := setupServer(t, upstream)
+
+	req, err := http.NewRequest(http.MethodGet, base+"/admin/response-cache/stats", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var stats struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.Enabled {
+		t.Fatal("stats.enabled=true for disabled cache, want false")
 	}
 }
 
