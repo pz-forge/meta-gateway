@@ -160,8 +160,8 @@ sudo docker tag zichuanlan/meta-gateway:latest \
 ## 排障常用
 
 ```bash
-curl -s http://127.0.0.1:4000/healthz          # 版本 / commit
-curl -s http://127.0.0.1:4000/readyz           # 就绪（含 DB）
+curl -s http://127.0.0.1:4000/healthz          # {"commit":...,"status":"ok","version":...}
+curl -s http://127.0.0.1:4000/readyz           # {"status":"ok"}，库不通时 503
 sudo docker logs --tail 100 meta-gateway-meta-gateway-1
 
 # 库在哪（容器卷）
