@@ -1191,6 +1191,18 @@ export const en: Dict = {
   "channels.usageLimitHitTokens": "Token limit reached ({limit})",
   "channels.payloadRulesHint":
     "JSON array of rules: match (model glob, protocol, header substring, payload JSON-path conditions) + actions (set / delete / filter). Non-matching requests pass through untouched. Paths use dots and indexes: messages.0.content, messages.#.image_url (any element).",
+  "channels.postBodyOverrides": "Request body field injection",
+  "channels.postBodyOverridesHint":
+    'JSON object of path → any JSON value, injected into every request sent on this channel, e.g. {"stream_options.include_usage": true} for upstreams that only report usage when asked. Runs before payload rules; values may be whole objects or arrays. Empty or {} = off.',
+  "channels.excludeRequestTypes": "Skip channel by request type",
+  "channels.excludeRequestTypesHint":
+    'JSON array from: image, audio, video, file, tools, tool_choice, stream, response_format. A request carrying any listed type skips this channel before selection (no retry spent), e.g. ["image"].',
+  "channels.excludeRequestRules": "Skip channel by request content",
+  "channels.excludeRequestRulesHint":
+    'JSON array of [{"name":"no-tools","match":{...}}]. match uses the payload_rules condition language (model glob, protocol, header substring, payload JSON-path conditions); a hit skips this channel.',
+  "channels.maxRequestBodyBytes": "Max request body size (bytes)",
+  "channels.maxRequestBodyBytesHint":
+    "Skip this channel when the request body is larger than this; 0 or empty = no limit. Useful for leaving large-context / multimodal requests to other channels.",
   "channels.endpointMap": "Custom endpoint and field mapping",
   "channels.endpointMapSummaryNone": "Not configured (plain passthrough)",
   "channels.endpointMapSummaryActive": "Configured: {parts}",

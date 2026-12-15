@@ -133,6 +133,20 @@ func (s *Service) prepareAttempt(
 		req.MappedReasoningEffort = mappedReasoning
 	}
 
+	// Channel-level request body field injection: post_body_overrides is a JSON
+	// object of JSON-path → value applied to every request sent on this channel,
+	// e.g. {"stream_options.include_usage": true} for upstreams that only report
+	// usage when asked. It runs before payload_rules so a conditional rule can
+	// still override it, and it leaves non-JSON bodies untouched.
+	if overridesJSON := strings.TrimSpace(candidate.Channel.PostBodyOverrides); overridesJSON != "" {
+		out, err := ApplyPostBodyOverrides(requestSource, overridesJSON)
+		if err != nil {
+			log.Printf("proxy: post_body_overrides channel=%d model=%s: %v", candidate.Channel.ID, req.Model, err)
+		} else {
+			requestSource = out
+		}
+	}
+
 	// Channel-level payload rules (body rewrite chain): model/protocol/header/
 	// payload conditions → set/delete/filter actions. A filter short-circuits
 	// with a synthesized 403 so the channel is skipped like any other local

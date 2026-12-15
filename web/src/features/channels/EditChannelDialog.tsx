@@ -113,6 +113,16 @@ export function EditChannelDialog({
     group_name?: string;
     max_reasoning_effort?: string;
     payload_rules?: string;
+    /** JSON object of JSON-path → value injected into every request body sent
+     *  on this channel (e.g. {"stream_options.include_usage": true}). */
+    post_body_overrides?: string;
+    /** JSON array of request type labels (image, audio, tools, stream…) that
+     *  make a request skip this channel entirely. */
+    exclude_request_types?: string;
+    /** JSON array of {name, match} rules; a match skips this channel. */
+    exclude_request_rules?: string;
+    /** Skip this channel when the request body exceeds this many bytes (0 = off). */
+    max_request_body_bytes?: number;
     proxy_url?: string;
     max_concurrent?: number;
     non_stream_timeout_seconds?: number;
@@ -164,6 +174,10 @@ export function EditChannelDialog({
   const [groupName, setGroupName] = useState(value.group_name || "default");
   const [maxReasoningEffort, setMaxReasoningEffort] = useState(value.max_reasoning_effort ?? "");
   const [payloadRules, setPayloadRules] = useState(value.payload_rules ?? "");
+  const [postBodyOverrides, setPostBodyOverrides] = useState(value.post_body_overrides ?? "");
+  const [excludeRequestTypes, setExcludeRequestTypes] = useState(value.exclude_request_types ?? "");
+  const [excludeRequestRules, setExcludeRequestRules] = useState(value.exclude_request_rules ?? "");
+  const [maxRequestBodyBytes, setMaxRequestBodyBytes] = useState(value.max_request_body_bytes ?? 0);
   const [proxyUrl, setProxyUrl] = useState(value.proxy_url ?? "");
   const [maxConcurrent, setMaxConcurrent] = useState(value.max_concurrent ?? 0);
   const [nonStreamTimeout, setNonStreamTimeout] = useState(value.non_stream_timeout_seconds ?? 0);
@@ -289,6 +303,16 @@ export function EditChannelDialog({
     stableFirst ? t("channels.stableFirst") : "",
     probeDisabled ? t("channels.probeDisabled") : "",
     payloadRules.trim() && payloadRules.trim() !== "[]" ? t("channels.payloadRules") : "",
+    postBodyOverrides.trim() && postBodyOverrides.trim() !== "{}"
+      ? t("channels.postBodyOverrides")
+      : "",
+    excludeRequestTypes.trim() && excludeRequestTypes.trim() !== "[]"
+      ? t("channels.excludeRequestTypes")
+      : "",
+    excludeRequestRules.trim() && excludeRequestRules.trim() !== "[]"
+      ? t("channels.excludeRequestRules")
+      : "",
+    maxRequestBodyBytes > 0 ? t("channels.maxRequestBodyBytes") : "",
     endpointMapParts.length > 0 ? t("channels.endpointMap") : "",
     userCredential?.has_secret || userCredential?.has_cookie || userCredential?.id
       ? t("channels.advUserCredential")
@@ -418,6 +442,10 @@ export function EditChannelDialog({
                   group_name: groupName,
                   max_reasoning_effort: maxReasoningEffort,
                   payload_rules: payloadRules,
+                  post_body_overrides: postBodyOverrides,
+                  exclude_request_types: excludeRequestTypes,
+                  exclude_request_rules: excludeRequestRules,
+                  max_request_body_bytes: maxRequestBodyBytes,
                   proxy_url: proxyUrl,
                   max_concurrent: maxConcurrent,
                   non_stream_timeout_seconds: nonStreamTimeout,
@@ -1032,6 +1060,57 @@ export function EditChannelDialog({
                       null,
                       2,
                     )}
+                  />
+                </Field>
+                <Field
+                  label={t("channels.postBodyOverrides")}
+                  hint={t("channels.postBodyOverridesHint")}
+                >
+                  <textarea
+                    className="input mono"
+                    rows={2}
+                    value={postBodyOverrides}
+                    placeholder='{"stream_options.include_usage": true}'
+                    disabled={pending}
+                    onChange={(e) => setPostBodyOverrides(e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label={t("channels.excludeRequestTypes")}
+                  hint={t("channels.excludeRequestTypesHint")}
+                >
+                  <input
+                    className="input mono"
+                    value={excludeRequestTypes}
+                    placeholder='["image", "audio"]'
+                    disabled={pending}
+                    onChange={(e) => setExcludeRequestTypes(e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label={t("channels.excludeRequestRules")}
+                  hint={t("channels.excludeRequestRulesHint")}
+                >
+                  <textarea
+                    className="input mono"
+                    rows={2}
+                    value={excludeRequestRules}
+                    placeholder='[{"name":"no-tools","match":{"payload":{"tools":{"exists":true}}}}]'
+                    disabled={pending}
+                    onChange={(e) => setExcludeRequestRules(e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label={t("channels.maxRequestBodyBytes")}
+                  hint={t("channels.maxRequestBodyBytesHint")}
+                >
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    value={maxRequestBodyBytes}
+                    disabled={pending}
+                    onChange={(e) => setMaxRequestBodyBytes(Number(e.target.value) || 0)}
                   />
                 </Field>
                 {showEndpointMapSection ? (

@@ -180,3 +180,28 @@ func TestApplyPayloadRulesMalformed(t *testing.T) {
 		t.Fatalf("malformed body rewritten: %s", out)
 	}
 }
+
+func TestPayloadRulesSetJSONValue(t *testing.T) {
+	body := []byte(`{"model":"gpt-4o","stream":true}`)
+	// The {"json": ...} value form can write an object/array, which the scalar
+	// str/num/bool fields cannot express; the condition keeps it to streaming
+	// requests.
+	rules := `[{"name":"usage","match":{"payload":{"stream":{"eq":{"bool":true}}}},"actions":[{"op":"set","path":"stream_options","value":{"json":{"include_usage":true}}}]}]`
+	out, filter, err := ApplyPayloadRules(body, rules, "gpt-4o", "openai", nil)
+	if err != nil || filter != nil {
+		t.Fatalf("err=%v filter=%+v", err, filter)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	opts, ok := doc["stream_options"].(map[string]any)
+	if !ok || opts["include_usage"] != true {
+		t.Fatalf("stream_options = %#v, want include_usage=true", doc["stream_options"])
+	}
+	// Non-streaming body does not match the rule and stays untouched.
+	out, _, _ = ApplyPayloadRules([]byte(`{"model":"gpt-4o"}`), rules, "gpt-4o", "openai", nil)
+	if strings.Contains(string(out), "stream_options") {
+		t.Fatalf("non-stream body rewritten: %s", out)
+	}
+}

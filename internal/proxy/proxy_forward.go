@@ -227,6 +227,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	for _, id := range guardExclude {
 		excludedChannels[id] = struct{}{}
 	}
+	// Request-content channel filters (exclude_request_types /
+	// exclude_request_rules / max_request_body_bytes) are evaluated once per
+	// request, before any selection: a channel that cannot serve this request
+	// leaves the candidate pool entirely instead of costing an attempt.
+	for id := range s.requestContentExcludes(&req) {
+		excludedChannels[id] = struct{}{}
+	}
 	// Route-level retry overrides: the first selection decision carries the
 	// model's policy (nil = follow the global setting). The override can tune
 	// the retry count only after the global failover and request-safety gates

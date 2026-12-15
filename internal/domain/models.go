@@ -207,6 +207,23 @@ type Channel struct {
 	// PayloadRules is a JSON array of body-rewrite rules (match conditions +
 	// set/delete/filter actions) applied before forwarding. Empty = passthrough.
 	PayloadRules string `json:"payload_rules,omitempty"`
+	// PostBodyOverrides is a JSON object of JSON-path → value injected into every
+	// request body sent on this channel (uni-api's post_body_parameter_overrides),
+	// e.g. {"stream_options.include_usage": true}. Values may be any JSON value,
+	// so an object or array can be written whole. Applied before PayloadRules.
+	PostBodyOverrides string `json:"post_body_overrides,omitempty"`
+	// ExcludeRequestTypes is a JSON array of request type labels (image, audio,
+	// video, file, tools, tool_choice, stream, response_format). A request that
+	// carries any listed type skips this channel entirely — no attempt is spent
+	// on an upstream that cannot serve it.
+	ExcludeRequestTypes string `json:"exclude_request_types,omitempty"`
+	// ExcludeRequestRules is a JSON array of {name, match} rules evaluated
+	// against the request body/model/protocol/headers; a match skips this channel
+	// before selection (same match language as payload_rules).
+	ExcludeRequestRules string `json:"exclude_request_rules,omitempty"`
+	// MaxRequestBodyBytes skips this channel for requests whose body is larger
+	// than the limit. 0 = no limit.
+	MaxRequestBodyBytes int64 `json:"max_request_body_bytes,omitempty"`
 	// MaxConcurrent is the hard per-channel concurrency ceiling (FIFO wait
 	// queue at the proxy; 0 = unlimited).
 	MaxConcurrent int `json:"max_concurrent,omitempty"`

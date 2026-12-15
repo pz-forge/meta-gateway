@@ -52,12 +52,15 @@ type PayloadCond struct {
 	Neq    *Value `json:"neq,omitempty"`    // require path differs from this value
 }
 
-// Value is a JSON literal for comparisons (string, number, bool, null).
+// Value is a JSON literal for comparisons (string, number, bool, null) or, with
+// JSON set, any raw JSON value (object / array / scalar) for cases the scalar
+// fields cannot express — e.g. writing a whole stream_options object.
 type Value struct {
-	Str  *string  `json:"str,omitempty"`
-	Num  *float64 `json:"num,omitempty"`
-	Bool *bool    `json:"bool,omitempty"`
-	Null bool     `json:"null,omitempty"`
+	Str  *string         `json:"str,omitempty"`
+	Num  *float64        `json:"num,omitempty"`
+	Bool *bool           `json:"bool,omitempty"`
+	Null bool            `json:"null,omitempty"`
+	JSON json.RawMessage `json:"json,omitempty"`
 }
 
 type PayloadAction struct {
@@ -219,13 +222,22 @@ func matchPayloadCond(doc map[string]any, path string, cond PayloadCond) bool {
 func valuesEqual(a, b any) bool {
 	switch av := a.(type) {
 	case json.Number:
-		bf, err := b.(json.Number).Float64()
+		bn, ok := b.(json.Number)
+		if !ok {
+			return false
+		}
+		bf, err := bn.Float64()
 		if err != nil {
 			return false
 		}
 		af, _ := av.Float64()
 		return af == bf
 	case float64:
+		bn, ok := b.(json.Number)
+		if ok {
+			bf, err := bn.Float64()
+			return err == nil && av == bf
+		}
 		bf, ok := b.(float64)
 		return ok && av == bf
 	default:
@@ -247,6 +259,14 @@ func (v *Value) ToAny() (any, error) {
 		return *v.Bool, nil
 	case v.Null:
 		return nil, nil
+	case len(v.JSON) > 0:
+		dec := json.NewDecoder(bytes.NewReader(v.JSON))
+		dec.UseNumber()
+		var out any
+		if err := dec.Decode(&out); err != nil {
+			return nil, fmt.Errorf("json value: %w", err)
+		}
+		return out, nil
 	}
 	return nil, fmt.Errorf("empty value")
 }

@@ -1107,6 +1107,18 @@ export const zh: Dict = {
   "channels.usageLimitHitTokens": "已达最大设定 Token 数（{limit}）",
   "channels.payloadRulesHint":
     "JSON 规则数组：match（模型通配、协议、请求头子串、payload JSON path 条件）+ actions（set / delete / filter）。不匹配的请求原样透传。路径用点和索引：messages.0.content、messages.#.image_url（任意元素）。",
+  "channels.postBodyOverrides": "请求体字段注入",
+  "channels.postBodyOverridesHint":
+    'JSON 对象：路径 → 任意 JSON 值，每条走这个渠道的请求都会注入，例如 {"stream_options.include_usage": true}（上游不加就不返回 usage 时用）。先于 payload 规则执行；值可以整个写成对象或数组，留空或 {} 表示不注入。',
+  "channels.excludeRequestTypes": "按请求类型跳过渠道",
+  "channels.excludeRequestTypesHint":
+    'JSON 数组，可选：image、audio、video、file、tools、tool_choice、stream、response_format。请求带上其中任意一种类型就直接跳过这个渠道（不消耗重试次数），例如 ["image"]。',
+  "channels.excludeRequestRules": "按请求内容跳过渠道",
+  "channels.excludeRequestRulesHint":
+    'JSON 数组：[{"name":"no-tools","match":{...}}]。match 与 payload 规则同一套条件（模型通配、协议、请求头子串、payload JSON path 条件），命中就跳过这个渠道。',
+  "channels.maxRequestBodyBytes": "请求体大小上限（字节）",
+  "channels.maxRequestBodyBytesHint":
+    "请求体超过这个字节数时跳过这个渠道，0 或留空表示不限。适合把超大上下文/多模态请求留给别的渠道。",
   "channels.endpointMap": "自定义端点与字段映射",
   "channels.endpointMapSummaryNone": "未配置（完全透传）",
   "channels.endpointMapSummaryActive": "已配置：{parts}",

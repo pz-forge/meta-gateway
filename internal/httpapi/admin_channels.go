@@ -247,6 +247,10 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		TypeHint                *string `json:"type_hint"`
 		MaxReasoningEffort      *string `json:"max_reasoning_effort"`
 		PayloadRules            *string `json:"payload_rules"`
+		PostBodyOverrides       *string `json:"post_body_overrides"`
+		ExcludeRequestTypes     *string `json:"exclude_request_types"`
+		ExcludeRequestRules     *string `json:"exclude_request_rules"`
+		MaxRequestBodyBytes     *int64  `json:"max_request_body_bytes"`
 		MaxConcurrent           *int    `json:"max_concurrent"`
 		NonStreamTimeoutSeconds *int    `json:"non_stream_timeout_seconds"`
 		StreamPolicy            *string `json:"stream_policy"`
@@ -327,6 +331,50 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		} else {
 			ch.PayloadRules = ""
 		}
+	}
+	// post_body_overrides: JSON object of JSON-path → value injected into every
+	// request body sent on this channel; empty clears it.
+	if patch.PostBodyOverrides != nil {
+		trimmed := strings.TrimSpace(*patch.PostBodyOverrides)
+		if trimmed == "" || trimmed == "{}" {
+			ch.PostBodyOverrides = ""
+		} else if err := proxy.ValidatePostBodyOverrides(trimmed); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		} else {
+			ch.PostBodyOverrides = trimmed
+		}
+	}
+	// Request-content pre-filters: a channel that cannot serve a request is
+	// skipped before selection. Empty string / [] / 0 clears each one.
+	if patch.ExcludeRequestTypes != nil {
+		trimmed := strings.TrimSpace(*patch.ExcludeRequestTypes)
+		if trimmed == "" || trimmed == "[]" {
+			ch.ExcludeRequestTypes = ""
+		} else if err := proxy.ValidateExcludeRequestTypes(trimmed); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		} else {
+			ch.ExcludeRequestTypes = trimmed
+		}
+	}
+	if patch.ExcludeRequestRules != nil {
+		trimmed := strings.TrimSpace(*patch.ExcludeRequestRules)
+		if trimmed == "" || trimmed == "[]" {
+			ch.ExcludeRequestRules = ""
+		} else if err := proxy.ValidateExcludeRequestRules(trimmed); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		} else {
+			ch.ExcludeRequestRules = trimmed
+		}
+	}
+	if patch.MaxRequestBodyBytes != nil {
+		if *patch.MaxRequestBodyBytes < 0 {
+			writeError(w, http.StatusBadRequest, "max_request_body_bytes must be >= 0")
+			return
+		}
+		ch.MaxRequestBodyBytes = *patch.MaxRequestBodyBytes
 	}
 	// Hard concurrency ceiling: non-negative; 0 = unlimited. A missing field
 	// preserves the existing ceiling; an explicit zero clears it.
@@ -578,6 +626,30 @@ func (h *AdminHandler) validateChannel(ch *domain.Channel) error {
 		if err := json.Unmarshal([]byte(ch.PayloadRules), &rules); err != nil || rules == nil {
 			return errors.New("payload_rules must be a valid JSON array")
 		}
+	}
+	if ch.PostBodyOverrides != "" && ch.PostBodyOverrides != "{}" {
+		if err := proxy.ValidatePostBodyOverrides(ch.PostBodyOverrides); err != nil {
+			return err
+		}
+	} else {
+		ch.PostBodyOverrides = ""
+	}
+	if ch.ExcludeRequestTypes == "[]" {
+		ch.ExcludeRequestTypes = ""
+	} else if ch.ExcludeRequestTypes != "" {
+		if err := proxy.ValidateExcludeRequestTypes(ch.ExcludeRequestTypes); err != nil {
+			return err
+		}
+	}
+	if ch.ExcludeRequestRules == "[]" {
+		ch.ExcludeRequestRules = ""
+	} else if ch.ExcludeRequestRules != "" {
+		if err := proxy.ValidateExcludeRequestRules(ch.ExcludeRequestRules); err != nil {
+			return err
+		}
+	}
+	if ch.MaxRequestBodyBytes < 0 {
+		return errors.New("max_request_body_bytes must be >= 0")
 	}
 	if ch.ProxyURL != "" && h.validateProxyURL != nil {
 		if err := h.validateProxyURL(ch.ProxyURL); err != nil {

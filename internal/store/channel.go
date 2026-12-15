@@ -28,7 +28,7 @@ type ChannelStore struct {
 // columns scanChannel reads. Every query that returns a whole channel selects
 // this constant, so a column added to the table cannot be read by one query and
 // silently stay zero for another.
-const channelSelectColumns = `id, site_id, credential_id, name, base_url, models_csv, group_name, priority, weight, status, type_hint, max_reasoning_effort, payload_rules, max_concurrent, non_stream_timeout_seconds, stream_policy, proxy_url, header_override, system_prompt, retry_config, consecutive_failures, stable_first, stable_first_requests, model_sync_mode, COALESCE(upstream_path_override, ''), upstream_path_map, upstream_request_map, upstream_response_map, call_policy, keepalive_enabled, keepalive_idle_days, probe_disabled, last_real_call_at, usage_limit_cost, usage_limit_tokens, usage_used_cost, usage_used_tokens, usage_limit_hit, usage_limit_hit_at, created_at, updated_at`
+const channelSelectColumns = `id, site_id, credential_id, name, base_url, models_csv, group_name, priority, weight, status, type_hint, max_reasoning_effort, payload_rules, post_body_overrides, exclude_request_types, exclude_request_rules, max_request_body_bytes, max_concurrent, non_stream_timeout_seconds, stream_policy, proxy_url, header_override, system_prompt, retry_config, consecutive_failures, stable_first, stable_first_requests, model_sync_mode, COALESCE(upstream_path_override, ''), upstream_path_map, upstream_request_map, upstream_response_map, call_policy, keepalive_enabled, keepalive_idle_days, probe_disabled, last_real_call_at, usage_limit_cost, usage_limit_tokens, usage_used_cost, usage_used_tokens, usage_limit_hit, usage_limit_hit_at, created_at, updated_at`
 
 func scanChannel(scanner interface {
 	Scan(dest ...any) error
@@ -50,6 +50,10 @@ func scanChannel(scanner interface {
 		&r.TypeHint,
 		&r.MaxReasoningEffort,
 		&r.PayloadRules,
+		&r.PostBodyOverrides,
+		&r.ExcludeRequestTypes,
+		&r.ExcludeRequestRules,
+		&r.MaxRequestBodyBytes,
 		&r.MaxConcurrent,
 		&r.NonStreamTimeoutSeconds,
 		&r.StreamPolicy,
@@ -125,6 +129,44 @@ func (s *ChannelStore) List() ([]domain.Channel, error) {
 	return result, rows.Err()
 }
 
+// RequestFilter is the slice of a channel's config that decides whether a
+// request may be sent to it at all (exclude_request_types / exclude_request_rules
+// / max_request_body_bytes). The proxy loads only the channels that actually
+// configure one of these, once per request, so an unfiltered deployment pays a
+// single empty query.
+type RequestFilter struct {
+	ChannelID           int64
+	ExcludeRequestTypes string
+	ExcludeRequestRules string
+	MaxRequestBodyBytes int64
+}
+
+// ListRequestFilters returns the enabled channels that carry request-content
+// filters.
+func (s *ChannelStore) ListRequestFilters() ([]RequestFilter, error) {
+	rows, err := s.db.Query(`SELECT id, exclude_request_types, exclude_request_rules, max_request_body_bytes
+		FROM channels
+		WHERE status = ?
+		  AND (TRIM(COALESCE(exclude_request_types, '')) <> ''
+		    OR TRIM(COALESCE(exclude_request_rules, '')) <> ''
+		    OR COALESCE(max_request_body_bytes, 0) > 0)
+		ORDER BY id`, domain.StatusEnabled)
+	if err != nil {
+		return nil, fmt.Errorf("channel request filters: %w", err)
+	}
+	defer rows.Close()
+
+	var result []RequestFilter
+	for rows.Next() {
+		var f RequestFilter
+		if err := rows.Scan(&f.ChannelID, &f.ExcludeRequestTypes, &f.ExcludeRequestRules, &f.MaxRequestBodyBytes); err != nil {
+			return nil, fmt.Errorf("channel request filter scan: %w", err)
+		}
+		result = append(result, f)
+	}
+	return result, rows.Err()
+}
+
 // ListOverviews returns the operational state needed by the channel workspace.
 func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, error) {
 	rows, err := s.db.Query(`SELECT
@@ -133,7 +175,7 @@ func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, e
 		-- Per-channel overrides surfaced by the edit drawer. They must match
 		-- scanChannel(): a column missing here silently round-trips as its
 		-- zero value, so saving the edit form would wipe the stored config.
-		c.model_sync_mode, c.max_reasoning_effort, c.payload_rules, c.max_concurrent, c.non_stream_timeout_seconds, c.stream_policy, c.proxy_url,
+		c.model_sync_mode, c.max_reasoning_effort, c.payload_rules, c.post_body_overrides, c.exclude_request_types, c.exclude_request_rules, c.max_request_body_bytes, c.max_concurrent, c.non_stream_timeout_seconds, c.stream_policy, c.proxy_url,
 		COALESCE(c.upstream_path_override, ''), COALESCE(c.upstream_path_map, ''), COALESCE(c.upstream_request_map, ''), COALESCE(c.upstream_response_map, ''),
 		-- The call policy and keepalive window are edited in the connection drawer,
 		-- so they must round-trip here or saving the drawer would blank them.
@@ -250,6 +292,10 @@ func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, e
 			&overview.Channel.ModelSyncMode,
 			&overview.Channel.MaxReasoningEffort,
 			&overview.Channel.PayloadRules,
+			&overview.Channel.PostBodyOverrides,
+			&overview.Channel.ExcludeRequestTypes,
+			&overview.Channel.ExcludeRequestRules,
+			&overview.Channel.MaxRequestBodyBytes,
 			&overview.Channel.MaxConcurrent,
 			&overview.Channel.NonStreamTimeoutSeconds,
 			&overview.Channel.StreamPolicy,
@@ -408,8 +454,8 @@ func (s *ChannelStore) Create(c *domain.Channel) (int64, error) {
 	if strings.TrimSpace(c.ModelSyncMode) == "" {
 		syncMode = s.defaultModelSyncMode()
 	}
-	res, err := s.db.Exec(`INSERT INTO channels (site_id, credential_id, name, base_url, models_csv, group_name, priority, weight, status, type_hint, max_reasoning_effort, payload_rules, max_concurrent, non_stream_timeout_seconds, stream_policy, proxy_url, upstream_path_override, upstream_path_map, upstream_request_map, upstream_response_map, header_override, system_prompt, retry_config, stable_first, model_sync_mode, call_policy, keepalive_enabled, keepalive_idle_days, probe_disabled, usage_limit_cost, usage_limit_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.SiteID, c.CredentialID, c.Name, c.BaseURL, c.ModelsCSV, c.GroupName, c.Priority, c.Weight, c.Status, c.TypeHint, c.MaxReasoningEffort, c.PayloadRules, c.MaxConcurrent, c.NonStreamTimeoutSeconds, c.StreamPolicy, c.ProxyURL, c.UpstreamPathOverride, c.UpstreamPathMap, c.UpstreamRequestMap, c.UpstreamResponseMap, c.HeaderOverride, c.SystemPrompt, c.RetryConfig, boolInt(c.StableFirst), syncMode, c.CallPolicy, optionalBoolValue(c.KeepaliveEnabled), c.KeepaliveIdleDays, boolInt(c.ProbeDisabled), c.UsageLimitCost, c.UsageLimitTokens)
+	res, err := s.db.Exec(`INSERT INTO channels (site_id, credential_id, name, base_url, models_csv, group_name, priority, weight, status, type_hint, max_reasoning_effort, payload_rules, post_body_overrides, exclude_request_types, exclude_request_rules, max_request_body_bytes, max_concurrent, non_stream_timeout_seconds, stream_policy, proxy_url, upstream_path_override, upstream_path_map, upstream_request_map, upstream_response_map, header_override, system_prompt, retry_config, stable_first, model_sync_mode, call_policy, keepalive_enabled, keepalive_idle_days, probe_disabled, usage_limit_cost, usage_limit_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.SiteID, c.CredentialID, c.Name, c.BaseURL, c.ModelsCSV, c.GroupName, c.Priority, c.Weight, c.Status, c.TypeHint, c.MaxReasoningEffort, c.PayloadRules, c.PostBodyOverrides, c.ExcludeRequestTypes, c.ExcludeRequestRules, c.MaxRequestBodyBytes, c.MaxConcurrent, c.NonStreamTimeoutSeconds, c.StreamPolicy, c.ProxyURL, c.UpstreamPathOverride, c.UpstreamPathMap, c.UpstreamRequestMap, c.UpstreamResponseMap, c.HeaderOverride, c.SystemPrompt, c.RetryConfig, boolInt(c.StableFirst), syncMode, c.CallPolicy, optionalBoolValue(c.KeepaliveEnabled), c.KeepaliveIdleDays, boolInt(c.ProbeDisabled), c.UsageLimitCost, c.UsageLimitTokens)
 	if err != nil {
 		return 0, fmt.Errorf("channel create: %w", err)
 	}
@@ -461,8 +507,8 @@ func (s *ChannelStore) Update(c *domain.Channel) error {
 			status = domain.StatusEnabled
 		}
 	}
-	if _, err = tx.Exec(`UPDATE channels SET site_id=?, credential_id=?, name=?, base_url=?, models_csv=?, group_name=?, priority=?, weight=?, status=?, type_hint=?, max_reasoning_effort=?, payload_rules=?, max_concurrent=?, non_stream_timeout_seconds=?, stream_policy=?, proxy_url=?, upstream_path_override=?, upstream_path_map=?, upstream_request_map=?, upstream_response_map=?, header_override=?, system_prompt=?, retry_config=?, stable_first=?, model_sync_mode=?, call_policy=?, keepalive_enabled=?, keepalive_idle_days=?, probe_disabled=?, usage_limit_cost=?, usage_limit_tokens=?, usage_used_cost=?, usage_used_tokens=?, usage_limit_hit=?, usage_limit_hit_at=?, updated_at=datetime('now') WHERE id=?`,
-		c.SiteID, c.CredentialID, c.Name, c.BaseURL, c.ModelsCSV, c.GroupName, c.Priority, c.Weight, status, c.TypeHint, c.MaxReasoningEffort, c.PayloadRules, c.MaxConcurrent, c.NonStreamTimeoutSeconds, c.StreamPolicy, c.ProxyURL, c.UpstreamPathOverride, c.UpstreamPathMap, c.UpstreamRequestMap, c.UpstreamResponseMap, c.HeaderOverride, c.SystemPrompt, c.RetryConfig, boolInt(c.StableFirst), domain.NormalizeModelSyncMode(c.ModelSyncMode), c.CallPolicy, optionalBoolValue(c.KeepaliveEnabled), c.KeepaliveIdleDays, boolInt(c.ProbeDisabled), c.UsageLimitCost, c.UsageLimitTokens, usedCost, usedTokens, hit, hitAt, c.ID); err != nil {
+	if _, err = tx.Exec(`UPDATE channels SET site_id=?, credential_id=?, name=?, base_url=?, models_csv=?, group_name=?, priority=?, weight=?, status=?, type_hint=?, max_reasoning_effort=?, payload_rules=?, post_body_overrides=?, exclude_request_types=?, exclude_request_rules=?, max_request_body_bytes=?, max_concurrent=?, non_stream_timeout_seconds=?, stream_policy=?, proxy_url=?, upstream_path_override=?, upstream_path_map=?, upstream_request_map=?, upstream_response_map=?, header_override=?, system_prompt=?, retry_config=?, stable_first=?, model_sync_mode=?, call_policy=?, keepalive_enabled=?, keepalive_idle_days=?, probe_disabled=?, usage_limit_cost=?, usage_limit_tokens=?, usage_used_cost=?, usage_used_tokens=?, usage_limit_hit=?, usage_limit_hit_at=?, updated_at=datetime('now') WHERE id=?`,
+		c.SiteID, c.CredentialID, c.Name, c.BaseURL, c.ModelsCSV, c.GroupName, c.Priority, c.Weight, status, c.TypeHint, c.MaxReasoningEffort, c.PayloadRules, c.PostBodyOverrides, c.ExcludeRequestTypes, c.ExcludeRequestRules, c.MaxRequestBodyBytes, c.MaxConcurrent, c.NonStreamTimeoutSeconds, c.StreamPolicy, c.ProxyURL, c.UpstreamPathOverride, c.UpstreamPathMap, c.UpstreamRequestMap, c.UpstreamResponseMap, c.HeaderOverride, c.SystemPrompt, c.RetryConfig, boolInt(c.StableFirst), domain.NormalizeModelSyncMode(c.ModelSyncMode), c.CallPolicy, optionalBoolValue(c.KeepaliveEnabled), c.KeepaliveIdleDays, boolInt(c.ProbeDisabled), c.UsageLimitCost, c.UsageLimitTokens, usedCost, usedTokens, hit, hitAt, c.ID); err != nil {
 		return fmt.Errorf("channel update: %w", err)
 	}
 	if _, err = tx.Exec(`UPDATE route_members SET priority=?, weight=?, updated_at=datetime('now')

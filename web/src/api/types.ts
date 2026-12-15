@@ -65,6 +65,14 @@ export interface Channel {
   type_hint?: string;
   max_reasoning_effort?: string;
   payload_rules?: string;
+  /** JSON object of JSON-path → value injected into every request body on this channel. */
+  post_body_overrides?: string;
+  /** JSON array of request type labels (image, audio, tools, stream…) that skip this channel. */
+  exclude_request_types?: string;
+  /** JSON array of {name, match} rules; a match skips this channel. */
+  exclude_request_rules?: string;
+  /** Skip this channel when the request body exceeds this many bytes (0 = off). */
+  max_request_body_bytes?: number;
   max_concurrent?: number;
   non_stream_timeout_seconds?: number;
   stream_policy?: "" | "force_stream" | "force_non_stream";

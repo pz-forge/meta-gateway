@@ -28,6 +28,10 @@ func channelProjectionFixture(t *testing.T, db *store.DB) (routeID, channelID in
 		Status: domain.StatusEnabled, TypeHint: "openai-compatible",
 		MaxReasoningEffort:   "high",
 		PayloadRules:         `[{"name":"cap","match":{},"actions":[]}]`,
+		PostBodyOverrides:    `{"stream_options.include_usage":true}`,
+		ExcludeRequestTypes:  `["image"]`,
+		ExcludeRequestRules:  `[{"name":"no-tools","match":{"payload":{"tools":{"exists":true}}}}]`,
+		MaxRequestBodyBytes:  65536,
 		MaxConcurrent:        7,
 		StreamPolicy:         "buffer",
 		ProxyURL:             "http://127.0.0.1:7897",
@@ -78,6 +82,9 @@ func assertProjectedChannel(t *testing.T, label string, ch domain.Channel) {
 		{"type_hint", ch.TypeHint, "openai-compatible"},
 		{"max_reasoning_effort", ch.MaxReasoningEffort, "high"},
 		{"payload_rules", ch.PayloadRules, `[{"name":"cap","match":{},"actions":[]}]`},
+		{"post_body_overrides", ch.PostBodyOverrides, `{"stream_options.include_usage":true}`},
+		{"exclude_request_types", ch.ExcludeRequestTypes, `["image"]`},
+		{"exclude_request_rules", ch.ExcludeRequestRules, `[{"name":"no-tools","match":{"payload":{"tools":{"exists":true}}}}]`},
 		{"stream_policy", ch.StreamPolicy, "buffer"},
 		{"proxy_url", ch.ProxyURL, "http://127.0.0.1:7897"},
 		{"header_override", ch.HeaderOverride, `{"x-tenant":"acme"}`},
@@ -100,6 +107,9 @@ func assertProjectedChannel(t *testing.T, label string, ch domain.Channel) {
 	}
 	if ch.MaxConcurrent != 7 {
 		t.Errorf("%s: max_concurrent = %d, want 7", label, ch.MaxConcurrent)
+	}
+	if ch.MaxRequestBodyBytes != 65536 {
+		t.Errorf("%s: max_request_body_bytes = %d, want 65536", label, ch.MaxRequestBodyBytes)
 	}
 	// stable_first_requests is a runtime counter owned by RecordGraySuccess; it is
 	// not a form field, so Channel.Create/Update intentionally do not persist it
