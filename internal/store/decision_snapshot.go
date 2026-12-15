@@ -1,10 +1,63 @@
 package store
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 )
+
+const (
+	// Snapshots for a model with many candidate route members are ~80-150KB
+	// of highly repetitive JSON (the same channel metadata appears once per
+	// candidate). Gzipping keeps the audit data intact while shrinking each
+	// row by roughly an order of magnitude.
+	decisionSnapshotCompressMinBytes = 1024
+	gzipMagic0                       = 0x1f
+	gzipMagic1                       = 0x8b
+)
+
+// encodeSnapshotPayload compresses snapshots above the threshold. Incompressible
+// payloads are stored verbatim so the reader's magic-byte check always works.
+func encodeSnapshotPayload(payload []byte) []byte {
+	if len(payload) < decisionSnapshotCompressMinBytes {
+		return payload
+	}
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return payload
+	}
+	if _, err := zw.Write(payload); err != nil {
+		_ = zw.Close()
+		return payload
+	}
+	if err := zw.Close(); err != nil || buf.Len() >= len(payload) {
+		return payload
+	}
+	return buf.Bytes()
+}
+
+// decodeSnapshotPayload transparently decompresses gzipped rows; legacy rows
+// (plain JSON) are returned as-is. A corrupt compressed row falls back to the
+// raw bytes so the audit endpoint never fails to open old snapshots.
+func decodeSnapshotPayload(raw []byte) []byte {
+	if len(raw) < 2 || raw[0] != gzipMagic0 || raw[1] != gzipMagic1 {
+		return raw
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return raw
+	}
+	defer zr.Close()
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		return raw
+	}
+	return decoded
+}
 
 // DecisionSnapshot is one routing decision persisted for audit: the full
 // explanation (candidates, scores, reasons, sticky/stable-first state) plus
@@ -22,14 +75,15 @@ type DecisionSnapshot struct {
 }
 
 // InsertDecisionSnapshot stores one routing decision. payload must be the
-// serialized routing explanation; it is stored verbatim.
+// serialized routing explanation; large payloads are stored gzip-compressed
+// and decompressed transparently by the readers.
 func (s *DB) InsertDecisionSnapshot(requestID, model string, routeID, selectedChannelID int64, attempt int, payload []byte, at time.Time) error {
 	if requestID == "" {
 		return nil
 	}
 	_, err := s.Exec(
 		`INSERT INTO decision_snapshots (request_id, model, route_id, selected_channel_id, attempt, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		requestID, model, routeID, selectedChannelID, attempt, string(payload), at.UTC().Format(time.RFC3339Nano),
+		requestID, model, routeID, selectedChannelID, attempt, encodeSnapshotPayload(payload), at.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return fmt.Errorf("decision snapshot insert: %w", err)
@@ -41,11 +95,12 @@ const snapshotColumns = `id, request_id, model, route_id, selected_channel_id, a
 
 func scanSnapshot(row interface{ Scan(...any) error }) (*DecisionSnapshot, error) {
 	var snap DecisionSnapshot
-	var payload, created string
+	var payload []byte
+	var created string
 	if err := row.Scan(&snap.ID, &snap.RequestID, &snap.Model, &snap.RouteID, &snap.SelectedChannelID, &snap.Attempt, &payload, &created); err != nil {
 		return nil, err
 	}
-	snap.Payload = json.RawMessage(payload)
+	snap.Payload = json.RawMessage(decodeSnapshotPayload(payload))
 	if t, err := time.Parse(time.RFC3339Nano, created); err == nil {
 		snap.CreatedAt = t
 	}

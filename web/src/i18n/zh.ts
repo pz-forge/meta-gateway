@@ -3119,6 +3119,11 @@ export const zh: Dict = {
   "ops.alertRules.hint":
     "指标规则每 60 秒评估一次；告警通过已配置的 webhook / bark / serverchan / telegram / smtp 通道发送。",
   "ops.alertRules.empty": "还没有规则。添加一条，指标越阈值时就会收到通知。",
+  "ops.alertRules.recentTitle": "最近告警",
+  "ops.alertRules.recentHint": "最近 90 天触发过的告警事件，重启后依然保留。",
+  "ops.alertRules.recentEmpty": "还没有触发过告警。",
+  "ops.alertRules.delivered": "已发送",
+  "ops.alertRules.notDelivered": "未发送",
   "ops.alertRules.deleteTitle": "删除告警规则",
   "ops.alertRules.deleteConfirm": "删除后该指标越过阈值时不再通知。此操作不可恢复。",
   "ops.alertRules.add": "添加规则",

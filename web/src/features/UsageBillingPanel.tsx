@@ -40,7 +40,14 @@ export function UsageBillingPanel() {
           cost: formatCost(data.estimated_cost),
         }),
       });
-      void queryClient.invalidateQueries({ queryKey: ["usage-billing-summary"] });
+      for (const queryKey of [
+        ["usage-billing-summary"],
+        ["usage-summary"],
+        ["usage-top-models"],
+        ["proxy-logs"],
+      ]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     },
     onError: (error) => {
       setNotice({ tone: "err", text: (error as Error)?.message ?? String(error) });

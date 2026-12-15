@@ -105,6 +105,16 @@ func main() {
 	} else if swept > 0 {
 		logger.Info("marked stale pending proxy logs as canceled", "category", "database", "count", swept)
 	}
+	// Price historical unpriced usage from the catalog reference quotes once at
+	// startup (idempotent, local only). Fresh traffic is priced at relay time and
+	// each discovery/price refresh triggers a throttled top-up backfill.
+	if backfillRes, backfillErr := db.BackfillCatalogEstimates(90); backfillErr != nil {
+		logger.Error("usage estimate backfill failed", "category", "database", "error", backfillErr)
+	} else if backfillRes.Matched > 0 {
+		logger.Info("backfilled historical usage estimates",
+			"category", "database", "matched", backfillRes.Matched,
+			"unmatched", backfillRes.Unmatched, "estimated_cost", backfillRes.EstimatedCost)
+	}
 
 	outboundPolicy, err := outbound.NewPolicy(outbound.Options{
 		AllowHosts:  cfg.OutboundAllowHosts,

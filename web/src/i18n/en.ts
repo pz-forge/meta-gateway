@@ -3364,6 +3364,11 @@ export const en: Dict = {
     "Metric rules are evaluated every 60s; alerts go through the configured webhook / bark / serverchan / telegram / smtp channels.",
   "ops.alertRules.empty":
     "No rules yet. Add one to get notified when a metric crosses its threshold.",
+  "ops.alertRules.recentTitle": "Recent alerts",
+  "ops.alertRules.recentHint": "Alert events fired in the last 90 days; kept across restarts.",
+  "ops.alertRules.recentEmpty": "No alerts fired yet.",
+  "ops.alertRules.delivered": "Delivered",
+  "ops.alertRules.notDelivered": "Not delivered",
   "ops.alertRules.deleteTitle": "Delete alert rule",
   "ops.alertRules.deleteConfirm":
     "This alert rule will be removed and you will stop being notified when its metric crosses the threshold. This cannot be undone.",

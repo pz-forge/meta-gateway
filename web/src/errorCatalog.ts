@@ -212,6 +212,9 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // the caller is gone (or the attempt budget was consumed) — surfacing
   // these as "network error" made the no-retry behavior look like a bug.
   cancelled: "cancelled",
+  // Client closed the connection before response headers arrived; logged as
+  // 499 + client_canceled instead of masquerading as an upstream 502.
+  client_canceled: "cancelled",
 
   // — Stream broke mid-flight (network-shaped, retried when possible) —
   stream_interrupted: "network",

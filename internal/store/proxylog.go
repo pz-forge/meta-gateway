@@ -415,8 +415,11 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 		args = append(args, *f.DownstreamKeyID)
 	}
 	if model := strings.TrimSpace(f.Model); model != "" {
-		where = append(where, "pl.model = ?")
-		args = append(args, model)
+		// Match either the client-facing model/alias or the upstream model the
+		// request actually hit, so a search for "deepseek-v4.1-flash-1017" finds
+		// rows logged under the alias "大肥鱼" too.
+		where = append(where, "(pl.model = ? OR pl.upstream_model = ?)")
+		args = append(args, model, model)
 	}
 	if session := strings.TrimSpace(f.SessionKey); session != "" {
 		where = append(where, "pl.session_key = ?")

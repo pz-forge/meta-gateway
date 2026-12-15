@@ -17,6 +17,12 @@ function AlertRulesPanel() {
     queryKey: ["alert-rules"],
     queryFn: ({ signal }) => service.alertRules(signal),
   });
+  const eventsQuery = useQuery({
+    queryKey: ["alert-events"],
+    queryFn: ({ signal }) => service.alertEvents(50, signal),
+    refetchInterval: 60_000,
+  });
+  const events = eventsQuery.data?.items ?? [];
   const [draft, setDraft] = useState<Partial<AlertRule> | null>(null);
   // Irreversible, and it was firing straight from the click while every other
   // delete in the console asks first.
@@ -93,6 +99,33 @@ function AlertRulesPanel() {
               >
                 {t("common.delete")}
               </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="panel-header">
+        <strong>{t("ops.alertRules.recentTitle")}</strong>
+        <InfoTip label={t("ops.alertRules.recentHint")} />
+      </div>
+      {events.length === 0 ? (
+        <p className="is-quiet panel-note">{t("ops.alertRules.recentEmpty")}</p>
+      ) : (
+        <div className="error-rules-list">
+          {events.map((ev) => (
+            <div key={ev.id} className="error-rule-row">
+              <span className={"error-rule-badge " + (ev.delivered ? "is-passthrough" : "is-off")}>
+                {ev.metric}
+              </span>
+              <span className="error-rule-name">{ev.rule_name || `#${ev.rule_id}`}</span>
+              <code className="error-rule-cond">
+                {ev.operator} {ev.threshold}
+              </code>
+              <code className="error-rule-cond">= {ev.value}</code>
+              <span className="muted small">{new Date(ev.fired_at).toLocaleString()}</span>
+              <span className="flex-spacer" />
+              <span className="muted small">
+                {ev.delivered ? t("ops.alertRules.delivered") : t("ops.alertRules.notDelivered")}
+              </span>
             </div>
           ))}
         </div>

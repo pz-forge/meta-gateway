@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/lan/meta-gateway/internal/alerts"
@@ -36,6 +37,27 @@ func (h *AdminHandler) listAlertRules(w http.ResponseWriter, r *http.Request) {
 		"items":   items,
 		"metrics": alerts.MetricDescriptions,
 	})
+}
+
+// listAlertEvents returns the most recent fired alert events so operators can
+// see what fired and whether the webhook delivery succeeded, even after a
+// restart clears the in-memory alert state.
+func (h *AdminHandler) listAlertEvents(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	items, err := h.db.ListAlertEvents(limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if items == nil {
+		items = []store.AlertEvent{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (h *AdminHandler) decodeAlertRule(w http.ResponseWriter, r *http.Request) (*store.AlertRule, bool) {

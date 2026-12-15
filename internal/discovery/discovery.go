@@ -86,12 +86,14 @@ type RefreshItem struct {
 	ChannelID int64          `json:"channel_id"`
 	Result    *RefreshResult `json:"result,omitempty"`
 	Error     string         `json:"error,omitempty"`
+	Skipped   bool           `json:"skipped,omitempty"`
 }
 
 type RefreshSummary struct {
 	Items        []RefreshItem `json:"items"`
 	SuccessCount int           `json:"success_count"`
 	FailureCount int           `json:"failure_count"`
+	SkippedCount int           `json:"skipped_count"`
 }
 
 type Service struct {
@@ -406,6 +408,15 @@ func (s *Service) RefreshAll(ctx context.Context) (*RefreshSummary, error) {
 	for _, channel := range channels {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		// probe_disabled opts a channel out of every automatic probe. This bulk
+		// refresh runs on a schedule (and is triggered by external syncs), so it
+		// must honour the flag just like the passive recovery loop does.
+		// Explicit single-channel Refresh from the console still works.
+		if channel.ProbeDisabled {
+			summary.SkippedCount++
+			summary.Items = append(summary.Items, RefreshItem{ChannelID: channel.ID, Skipped: true})
+			continue
 		}
 		// Auto-disabled channels are probed for passive recovery without
 		// touching their model reconciliation state.

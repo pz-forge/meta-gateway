@@ -6,7 +6,7 @@
 引擎是 SQLite（WAL 模式），迁移脚本是 `internal/store/NNN_*.sql`，按文件名的数字序执行。
 本页由生成器**实际迁移一个临时数据库再读回 schema**得出，所以它反映的是代码最终产生的结构，而不是对 SQL 文本的解析结果。
 
-当前：`internal/store/` 下 **157** 个 `.sql` 文件，其中 **157** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
+当前：`internal/store/` 下 **158** 个 `.sql` 文件，其中 **158** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
 
 ## 迁移铁律
 
@@ -26,7 +26,7 @@
 
 ## 表
 
-共 **68** 个表。
+共 **69** 个表。
 
 ### admin_totp · 4 列
 
@@ -36,6 +36,23 @@
 | `secret_encrypted` | TEXT | 是 | '' | — |
 | `enabled` | INTEGER | 是 | 0 | — |
 | `updated_at` | TEXT | 是 | — | — |
+
+### alert_events · 12 列
+
+| 列 | 类型 | NOT NULL | 默认值 | 主键 |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | — | — | 是 |
+| `rule_id` | INTEGER | 是 | 0 | — |
+| `rule_name` | TEXT | 是 | '' | — |
+| `metric` | TEXT | 是 | '' | — |
+| `operator` | TEXT | 是 | '' | — |
+| `value` | REAL | 是 | 0 | — |
+| `threshold` | REAL | 是 | 0 | — |
+| `level` | TEXT | 是 | 'warning' | — |
+| `message` | TEXT | 是 | '' | — |
+| `fired_at` | TEXT | 是 | — | — |
+| `delivered` | INTEGER | 是 | 0 | — |
+| `delivery_error` | TEXT | 是 | '' | — |
 
 ### alert_rules · 12 列
 
@@ -1178,10 +1195,11 @@
 
 ## 索引
 
-共 **90** 个索引。
+共 **91** 个索引。
 
 | 索引 | 表 | 唯一 |
 | --- | --- | --- |
+| `idx_alert_events_fired_at` | `alert_events` | — |
 | `idx_announcements_order` | `announcements` | — |
 | `idx_audit_events_action` | `audit_events` | — |
 | `idx_audit_events_created_at` | `audit_events` | — |

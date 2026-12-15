@@ -1288,6 +1288,22 @@ export interface ErrorPassRule {
   updated_at?: string;
 }
 
+/** One fired alert persisted by the alerts service. */
+export interface AlertEvent {
+  id: number;
+  rule_id: number;
+  rule_name: string;
+  metric: string;
+  operator: string;
+  value: number;
+  threshold: number;
+  level: string;
+  message: string;
+  fired_at: string;
+  delivered: boolean;
+  delivery_error?: string;
+}
+
 export interface AlertRule {
   id?: number;
   name: string;

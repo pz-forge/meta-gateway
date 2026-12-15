@@ -3,9 +3,11 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,6 +20,12 @@ type DiscoveryHandler struct {
 	db          *store.DB
 	service     *discovery.Service
 	modelsCache *modelsCache
+
+	// Throttles the automatic catalog-estimate backfill that runs after a
+	// discovery/price refresh so a 15-minute refresh loop does not rescan the
+	// unpriced usage table on every tick.
+	backfillMu   sync.Mutex
+	lastBackfill time.Time
 }
 
 func NewDiscoveryHandler(db *store.DB, service *discovery.Service) *DiscoveryHandler {
@@ -131,6 +139,7 @@ func (h *DiscoveryHandler) refreshChannel(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.modelsCache.Invalidate()
+	h.maybeBackfillUsageEstimates()
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -184,7 +193,40 @@ func (h *DiscoveryHandler) refreshAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.modelsCache.Invalidate()
+	h.maybeBackfillUsageEstimates()
 	writeJSON(w, http.StatusOK, result)
+}
+
+const (
+	usageBackfillAutoInterval = 10 * time.Minute
+	usageBackfillAutoDays     = 90
+)
+
+// maybeBackfillUsageEstimates prices historical unpriced usage after a
+// discovery refresh (which also refreshes catalog reference quotes). The
+// backfill is local, idempotent and throttled.
+func (h *DiscoveryHandler) maybeBackfillUsageEstimates() {
+	if h == nil || h.db == nil {
+		return
+	}
+	h.backfillMu.Lock()
+	now := time.Now()
+	if !h.lastBackfill.IsZero() && now.Sub(h.lastBackfill) < usageBackfillAutoInterval {
+		h.backfillMu.Unlock()
+		return
+	}
+	h.lastBackfill = now
+	h.backfillMu.Unlock()
+
+	res, err := h.db.BackfillCatalogEstimates(usageBackfillAutoDays)
+	if err != nil {
+		log.Printf("httpapi: auto usage estimate backfill: %v", err)
+		return
+	}
+	if res.Matched > 0 {
+		log.Printf("httpapi: auto usage estimate backfill matched=%d unmatched=%d scanned=%d estimated_cost=%v",
+			res.Matched, res.Unmatched, res.Scanned, res.EstimatedCost)
+	}
 }
 
 func (h *DiscoveryHandler) listModels(w http.ResponseWriter, r *http.Request) {

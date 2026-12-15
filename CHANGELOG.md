@@ -4,6 +4,25 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.17.0] - 2026-12-16
+
+### Added
+
+- **决策快照压缩**：`decision_snapshots.payload` 超过 1KB 时先 gzip 再落库，读取时按 gzip 魔数透明解压，旧纯文本行照常可读；生产 1159 条快照占 84.2MB（平均 76KB/条），压缩后体积约缩至 1/10，接口与前端无变化。
+- **历史未计价用量自动回填**：启动时和每次 `/admin/discovery/refresh` 成功后自动跑 `BackfillCatalogEstimates(90)`（幂等、纯本地、刷新路径 10 分钟节流）；手动回填后前端同步失效用量相关查询。
+- **告警事件留痕**：新增迁移 `156_alert_events.sql`（`alert_events` 表），告警触发时持久化规则/指标值/阈值/是否送达，启动时恢复每规则冷却状态（重启不再重复触发）；新增 `GET /admin/alert-rules/events?limit=50`，告警规则面板增加「最近告警（90 天）」列表与送达标记。
+
+### Fixed
+
+- **`probe_disabled` 在批量 discovery 刷新中被绕过**：`RefreshAll` 现在与自动恢复探测一致地跳过 `ProbeDisabled` 渠道（`RefreshSummary` 增加 `skipped_count` / `item.skipped`）；手动单渠道刷新仍允许。此前 15 分钟一次的 `POST /admin/discovery/refresh` 仍会探测已声明关闭自动探测的渠道。
+- **客户端提前取消不再记成上游 502**：响应头返回前客户端断开的请求，在投递收尾时由 502 改为 499（Client Closed Request），`error_brief` 记为 `client_canceled`；流中途取消仍保留 200。前端错误目录同步映射。
+- **日志按模型筛选支持上游模型**：`proxy-logs?model=...` 同时匹配 `model` 与 `upstream_model`，搜索 `deepseek-v4.1-flash-1017` 也能找到别名为 `大肥鱼` 的记录。
+
+### Changed
+
+- 新增迁移 `156_alert_events.sql`，`schema_migrations` 最新为 `156_alert_events.sql`（`store_test` 期望迁移数 158）。
+- 文档重新生成：`docs/reference/admin-api.md`、`docs/reference/database-schema.md`、`docs/reference/error-codes.md`。
+
 ## [v4.16.0] - 2026-12-16
 
 ### Added

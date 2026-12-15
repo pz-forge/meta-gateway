@@ -74,13 +74,25 @@ type Service struct {
 // New creates the evaluator. notifier may be nil (rules still evaluate, but
 // alerts are dropped).
 func New(db *store.DB, notifier delivery) *Service {
-	return &Service{
+	svc := &Service{
 		db:             db,
 		notifier:       notifier,
 		now:            time.Now,
 		sustainedSince: make(map[int64]time.Time),
 		lastFiredAt:    make(map[int64]time.Time),
 	}
+	// Restore per-rule cooldown from persisted events so a restart does not
+	// re-fire alerts that were just delivered.
+	if db != nil {
+		if times, err := db.LatestAlertEventTimes(); err != nil {
+			log.Printf("alerts: restore cooldown state: %v", err)
+		} else {
+			for ruleID, firedAt := range times {
+				svc.lastFiredAt[ruleID] = firedAt
+			}
+		}
+	}
+	return svc
 }
 
 // Tick evaluates all enabled rules once. Callers run it on a fixed cadence.
@@ -122,10 +134,35 @@ func (s *Service) Tick(ctx context.Context) {
 			continue
 		}
 		s.lastFiredAt[rule.ID] = now
+		message := s.alertMessage(rule, value)
+		delivered := false
+		deliveryErr := ""
 		if s.notifier != nil {
-			s.notifier.SendAlert(ctx, webhook.AlertLevel(rule.Level), fmt.Sprintf("告警规则: %s", rule.Name), s.alertMessage(rule, value))
+			delivered = s.notifier.SendAlert(ctx, webhook.AlertLevel(rule.Level), fmt.Sprintf("告警规则: %s", rule.Name), message)
+			if !delivered {
+				deliveryErr = "delivery_failed"
+			}
+		} else {
+			deliveryErr = "no_notifier"
 		}
-		log.Printf("alerts: rule %q fired metric=%s value=%.3f threshold=%s %.3f", rule.Name, rule.Metric, value, rule.Operator, rule.Threshold)
+		event := &store.AlertEvent{
+			RuleID:        rule.ID,
+			RuleName:      rule.Name,
+			Metric:        rule.Metric,
+			Operator:      rule.Operator,
+			Value:         value,
+			Threshold:     rule.Threshold,
+			Level:         rule.Level,
+			Message:       message,
+			FiredAt:       now,
+			Delivered:     delivered,
+			DeliveryError: deliveryErr,
+		}
+		if err := s.db.InsertAlertEvent(event); err != nil {
+			log.Printf("alerts: record event for rule %q: %v", rule.Name, err)
+		}
+		log.Printf("alerts: rule %q fired metric=%s value=%.3f threshold=%s %.3f delivered=%v",
+			rule.Name, rule.Metric, value, rule.Operator, rule.Threshold, delivered)
 	}
 }
 

@@ -262,6 +262,7 @@ func (h *AdminHandler) Register(r chi.Router) {
 	r.Get("/health-history/summary", h.healthHistorySummary)
 	// Alert rules (metric → webhook).
 	r.Get("/alert-rules", h.listAlertRules)
+	r.Get("/alert-rules/events", h.listAlertEvents)
 	r.Post("/alert-rules", h.createAlertRule)
 	r.Put("/alert-rules/{id}", h.updateAlertRule)
 	r.Delete("/alert-rules/{id}", h.deleteAlertRule)

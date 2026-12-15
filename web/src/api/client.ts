@@ -68,6 +68,7 @@ import type {
   ErrorPassRule,
   DBGCResult,
   AlertRule,
+  AlertEvent,
   PromptGuardRule,
   HealthPoint,
   HealthSummaryItem,
@@ -1129,6 +1130,8 @@ export const api = (client: ApiClient) => ({
       "/admin/alert-rules",
       signal,
     ),
+  alertEvents: (limit = 50, signal?: AbortSignal) =>
+    client.get<{ items: AlertEvent[] }>(`/admin/alert-rules/events?limit=${limit}`, signal),
   createAlertRule: (body: Partial<AlertRule>) => client.post<AlertRule>("/admin/alert-rules", body),
   updateAlertRule: (id: number, body: Partial<AlertRule>) =>
     client.put<AlertRule>(`/admin/alert-rules/${id}`, body),

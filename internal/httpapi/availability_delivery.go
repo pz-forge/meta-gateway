@@ -181,7 +181,16 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			if result != nil && result.LatencyMs > 0 {
 				totalMs += result.LatencyMs
 			}
-			_, err := h.db.Exec(`UPDATE proxy_logs SET completion_outcome = ?, total_ms = ? WHERE id = ?`, outcome, totalMs, meta.AttemptLogID)
+			// A pre-header client cancel is currently recorded on the attempt row
+			// as an upstream 502 ("cancelled"), which makes aborted downloads look
+			// like upstream faults in status charts. Once the delivery resolves as
+			// canceled, rewrite those rows to 499 (Client Closed Request) and mark
+			// the brief as client_canceled. Mid-stream cancels keep their 200.
+			_, err := h.db.Exec(`UPDATE proxy_logs
+				SET completion_outcome = ?, total_ms = ?,
+					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' ELSE error_brief END,
+					status = CASE WHEN ? = 'canceled' AND status >= 500 THEN 499 ELSE status END
+				WHERE id = ?`, outcome, totalMs, outcome, outcome, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}
