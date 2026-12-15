@@ -1188,6 +1188,9 @@ export const zh: Dict = {
     '{"status_codes":[403,529],"error_patterns":[{"pattern":"Console API"}]}',
   "channels.stableFirst": "灰度稳定池(1/N 流量,达标自动转正)",
   "channels.stableFirstHint": "新上游只接小份额流量;成功请求数达标后自动转正全量。",
+  "channels.probeDisabled": "跳过自动探测",
+  "channels.probeDisabledHint":
+    "健康巡检、自动恢复探测、定时模型探测都不再碰这个渠道，但正常转发照旧。适用于把自动测活当违规、会封号的上游。手动点「立即探测」仍会执行。",
 
   "channels.apiKeysTitle": "API Key",
   "channels.apiKeysHint":

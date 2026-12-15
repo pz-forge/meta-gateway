@@ -483,6 +483,12 @@ func (s *Service) probeAutoDisabledOnce(ctx context.Context) int {
 		if ctx.Err() != nil {
 			break
 		}
+		if channel.ProbeDisabled {
+			// The operator opted this channel out of automatic probing. Recovery
+			// would otherwise re-probe it every interval — exactly the unattended
+			// traffic the flag exists to stop. Such a channel is restored by hand.
+			continue
+		}
 		if _, probeErr := s.Probe(ctx, channel.ID); probeErr == nil {
 			recovered++
 		}

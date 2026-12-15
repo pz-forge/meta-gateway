@@ -100,3 +100,57 @@ func TestCandidatePairsExcludesManuallyDisabledMembers(t *testing.T) {
 		t.Fatalf("pairs = %+v, want none: a hand-disabled member is not the probe's business", pairs)
 	}
 }
+
+// probe_disabled exists because some upstreams ban accounts over automated
+// traffic. The opt-out must therefore hold for unattended runs even when the
+// schedule names the channel, while a hand-started probe on that same channel
+// still works — the operator asked for that one.
+func TestCandidatePairsHonoursProbeDisabled(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	chID := newProbeFixture(t, db, "m1")
+
+	channel, err := db.Channel.GetByID(chID)
+	if err != nil || channel == nil {
+		t.Fatalf("get channel: %v", err)
+	}
+	channel.ProbeDisabled = true
+	if err := db.Channel.Update(channel); err != nil {
+		t.Fatalf("mark probe disabled: %v", err)
+	}
+	// The flag must survive the round trip: CandidatePairs reads it off the
+	// route overview, not off the channel row.
+	if stored, err := db.Channel.GetByID(chID); err != nil || stored == nil || !stored.ProbeDisabled {
+		t.Fatalf("probe_disabled did not round-trip: %+v (err %v)", stored, err)
+	}
+
+	// An unfiltered run skips it.
+	pairs, err := CandidatePairs(db, nil, nil)
+	if err != nil {
+		t.Fatalf("candidate pairs: %v", err)
+	}
+	if len(pairs) != 0 {
+		t.Fatalf("pairs = %+v, want none: channel opted out of automatic probing", pairs)
+	}
+
+	// A scheduled run skips it even when the schedule names the channel.
+	pairs, err = ScheduledCandidatePairs(db, []int64{chID}, nil)
+	if err != nil {
+		t.Fatalf("scheduled candidate pairs: %v", err)
+	}
+	if len(pairs) != 0 {
+		t.Fatalf("pairs = %+v, want none: a schedule must not override the opt-out", pairs)
+	}
+
+	// Naming it by hand is an explicit decision, so a manual run proceeds.
+	pairs, err = CandidatePairs(db, []int64{chID}, nil)
+	if err != nil {
+		t.Fatalf("manual candidate pairs: %v", err)
+	}
+	if len(pairs) != 1 || pairs[0].ChannelID != chID {
+		t.Fatalf("pairs = %+v, want the explicitly named channel to be probeable", pairs)
+	}
+}

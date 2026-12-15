@@ -267,6 +267,13 @@ type Channel struct {
 	KeepaliveEnabled *bool `json:"keepalive_enabled,omitempty"`
 	// KeepaliveIdleDays overrides the site's ban window; 0 = inherit.
 	KeepaliveIdleDays int `json:"keepalive_idle_days,omitempty"`
+	// ProbeDisabled keeps every *automatic* probe off this channel: the health
+	// sweep, the recovery probe and the scheduled model probe. Some upstreams
+	// count automated traffic as abuse and ban the account over it, and turning
+	// the channel off entirely would take it out of service. A probe started by
+	// hand from the console still runs — that is an explicit operator action,
+	// not a robot knocking every 30 minutes.
+	ProbeDisabled bool `json:"probe_disabled,omitempty"`
 	// LastRealCallAt is when the upstream last received a chat request on this
 	// channel. Written by the relay on every attempt the upstream answered,
 	// including failures: the ban counts requests that arrived, not requests

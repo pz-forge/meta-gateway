@@ -1278,6 +1278,9 @@ export const en: Dict = {
   "channels.stableFirst": "Stable-first grayscale (1/N traffic until promoted)",
   "channels.stableFirstHint":
     "New upstream gets a small share of traffic; it is automatically promoted after enough successful requests.",
+  "channels.probeDisabled": "Skip automatic probing",
+  "channels.probeDisabledHint":
+    "Keeps every automatic probe off this channel — health sweep, recovery probe, scheduled model probe — while it keeps serving real traffic. For upstreams that ban accounts over automated pings. A probe you start by hand still runs.",
 
   "channels.apiKeysTitle": "API keys",
   "channels.apiKeysHint":

@@ -42,7 +42,7 @@ const routeMemberChannelColumns = `rm.id, rm.route_id, rm.channel_id, rm.priorit
 	rm.price_tiers, rm.price_schedule,
 	c.id, c.site_id, c.credential_id, c.name, c.base_url, c.models_csv, c.group_name,
 	c.priority, c.weight, c.status, c.type_hint, c.max_reasoning_effort, c.payload_rules, c.max_concurrent, c.non_stream_timeout_seconds, c.stream_policy, c.proxy_url, c.header_override, c.system_prompt, c.retry_config,
-	c.stable_first, c.stable_first_requests,
+	c.stable_first, c.stable_first_requests, c.probe_disabled,
 	c.upstream_path_override, c.upstream_path_map, c.upstream_request_map, c.upstream_response_map,
 	c.created_at, c.updated_at,
 	-- The relay has to know the budget: a channel parked by its own limit must not
@@ -428,7 +428,7 @@ func (s *RouteMemberStore) ListRouteOverviews() ([]domain.RouteOverview, error) 
 // the other (the failure mode this file has hit twice).
 func scanRoutingCandidate(rows *sql.Rows) (domain.RoutingCandidate, error) {
 	var candidate domain.RoutingCandidate
-	var enabled, auto, manual, autoDisabled, credentialUsable, stableFirst int
+	var enabled, auto, manual, autoDisabled, credentialUsable, stableFirst, probeDisabled int
 	if err := rows.Scan(
 		&candidate.Member.ID, &candidate.Member.RouteID, &candidate.Member.ChannelID,
 		&candidate.Member.Priority, &candidate.Member.Weight, &enabled, &auto, &manual, &autoDisabled,
@@ -447,7 +447,7 @@ func scanRoutingCandidate(rows *sql.Rows) (domain.RoutingCandidate, error) {
 		&candidate.Channel.ProxyURL,
 		&candidate.Channel.HeaderOverride, &candidate.Channel.SystemPrompt,
 		&candidate.Channel.RetryConfig,
-		&stableFirst, &candidate.Channel.StableFirstRequests,
+		&stableFirst, &candidate.Channel.StableFirstRequests, &probeDisabled,
 		&candidate.Channel.UpstreamPathOverride, &candidate.Channel.UpstreamPathMap,
 		&candidate.Channel.UpstreamRequestMap, &candidate.Channel.UpstreamResponseMap,
 		scanTime(&candidate.Channel.CreatedAt), scanTime(&candidate.Channel.UpdatedAt),
@@ -467,6 +467,7 @@ func scanRoutingCandidate(rows *sql.Rows) (domain.RoutingCandidate, error) {
 	candidate.Member.AutoDisabled = autoDisabled != 0
 	candidate.CredentialUsable = credentialUsable != 0
 	candidate.Channel.StableFirst = stableFirst != 0
+	candidate.Channel.ProbeDisabled = probeDisabled != 0
 	return candidate, nil
 }
 

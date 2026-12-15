@@ -112,7 +112,10 @@ func (s *Scheduler) fire(schedule Schedule) {
 		}
 	}
 
-	pairs, err := CandidatePairs(s.db, schedule.ChannelIDs, schedule.Models)
+	// ScheduledCandidatePairs, not CandidatePairs: an unattended run must never
+	// probe a channel the operator has opted out of, even if the schedule names
+	// it explicitly.
+	pairs, err := ScheduledCandidatePairs(s.db, schedule.ChannelIDs, schedule.Models)
 	if err != nil {
 		s.logger.Warn("probe schedule: build candidates", "error", err)
 		return

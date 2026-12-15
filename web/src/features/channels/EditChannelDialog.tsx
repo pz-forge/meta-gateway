@@ -128,6 +128,8 @@ export function EditChannelDialog({
     upstream_request_map?: string;
     upstream_response_map?: string;
     stable_first?: boolean;
+    /** Keep every automatic probe off this channel; manual probes still run. */
+    probe_disabled?: boolean;
     call_policy?: "" | "allow_probe" | "real_calls_only";
     /** Cumulative spend / token ceilings (0 = none). Reaching one parks the
      *  channel: the operator's own budget came due, not an upstream failure. */
@@ -228,6 +230,7 @@ export function EditChannelDialog({
   // actually moved it here, so a stale snapshot can never stomp that choice.
   const [syncModeDirty, setSyncModeDirty] = useState(false);
   const [stableFirst, setStableFirst] = useState(value.stable_first ?? false);
+  const [probeDisabled, setProbeDisabled] = useState(value.probe_disabled ?? false);
   const [userToken, setUserToken] = useState(userCredential?.has_secret ? SECRET_MASK : "");
   const [userCookie, setUserCookie] = useState(userCredential?.has_cookie ? SECRET_MASK : "");
   // The credential overview arrives asynchronously (the channel overview and
@@ -284,6 +287,7 @@ export function EditChannelDialog({
       ? t("channels.retryConfig")
       : "",
     stableFirst ? t("channels.stableFirst") : "",
+    probeDisabled ? t("channels.probeDisabled") : "",
     payloadRules.trim() && payloadRules.trim() !== "[]" ? t("channels.payloadRules") : "",
     endpointMapParts.length > 0 ? t("channels.endpointMap") : "",
     userCredential?.has_secret || userCredential?.has_cookie || userCredential?.id
@@ -429,6 +433,7 @@ export function EditChannelDialog({
                   upstream_response_map: responseMap,
                   ...(syncModeDirty ? { model_sync_mode: syncMode } : {}),
                   stable_first: stableFirst,
+                  probe_disabled: probeDisabled,
                   call_policy: callPolicy,
                   usage_limit_cost: usageLimitCost,
                   usage_limit_tokens: usageLimitTokens,
@@ -989,6 +994,18 @@ export function EditChannelDialog({
                   />
                   <span>{t("channels.stableFirst")}</span>
                 </label>
+                <label className="check is-spaced">
+                  <input
+                    type="checkbox"
+                    checked={probeDisabled}
+                    onChange={(e) => setProbeDisabled(e.target.checked)}
+                    disabled={pending}
+                  />
+                  <span>{t("channels.probeDisabled")}</span>
+                </label>
+                {probeDisabled ? (
+                  <p className="field-hint">{t("channels.probeDisabledHint")}</p>
+                ) : null}
                 <Field label={t("channels.payloadRules")} hint={t("channels.payloadRulesHint")}>
                   <textarea
                     className="mono textarea-lg"

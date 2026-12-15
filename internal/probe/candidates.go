@@ -14,7 +14,25 @@ import (
 // could disable a member that the UI never showed as in scope.
 //
 // An empty channel or model filter means "all of them".
+//
+// Channels marked probe_disabled are skipped here — a broad "probe everything"
+// click must not knock on a door the operator has asked robots to leave alone.
+// Naming such a channel explicitly in channelIDs overrides the opt-out, because
+// that is a deliberate, one-off operator decision. Automatic runs have no such
+// override: see ScheduledCandidatePairs.
 func CandidatePairs(db *store.DB, channelIDs []int64, models []string) ([]Pair, error) {
+	return candidatePairs(db, channelIDs, models, false)
+}
+
+// ScheduledCandidatePairs builds the targets for an automatic run. Unlike
+// CandidatePairs it always honours probe_disabled, even when a schedule names
+// the channel: the flag exists precisely to keep unattended traffic off
+// upstreams that ban accounts over it.
+func ScheduledCandidatePairs(db *store.DB, channelIDs []int64, models []string) ([]Pair, error) {
+	return candidatePairs(db, channelIDs, models, true)
+}
+
+func candidatePairs(db *store.DB, channelIDs []int64, models []string, scheduled bool) ([]Pair, error) {
 	overviews, err := db.RouteMember.ListRouteOverviews()
 	if err != nil {
 		return nil, err
@@ -46,6 +64,13 @@ func CandidatePairs(db *store.DB, channelIDs []int64, models []string) ([]Pair, 
 			// by hand (auto_disabled=0) remain excluded.
 			if !member.Enabled && !member.AutoDisabled {
 				continue
+			}
+			if candidate.Channel.ProbeDisabled {
+				// Automatic runs never touch these channels. Manual runs may, but
+				// only when the operator named the channel explicitly.
+				if scheduled || !wantChannels[member.ChannelID] {
+					continue
+				}
 			}
 			if len(wantChannels) > 0 && !wantChannels[member.ChannelID] {
 				continue

@@ -261,6 +261,7 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		UpstreamResponseMap     *string `json:"upstream_response_map"`
 		StableFirst             *bool   `json:"stable_first"`
 		CallPolicy              *string `json:"call_policy"`
+		ProbeDisabled           *bool   `json:"probe_disabled"`
 		// The channel's usage budget. Both are absolute totals in the ledger's own
 		// units; 0 clears the limit (and releases a channel the old limit parked).
 		UsageLimitCost   *float64 `json:"usage_limit_cost"`
@@ -397,6 +398,13 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 	// StableFirst: a missing field preserves the current grayscale state.
 	if patch.StableFirst != nil {
 		ch.StableFirst = *patch.StableFirst
+	}
+	// ProbeDisabled: opt this channel out of every automatic probe (health
+	// sweep, recovery probe, scheduled model probe) while leaving it in service
+	// for real traffic. A missing field preserves the current setting, so the
+	// rest of the edit form can be saved without silently re-enabling probing.
+	if patch.ProbeDisabled != nil {
+		ch.ProbeDisabled = *patch.ProbeDisabled
 	}
 	// CallPolicy: how automated traffic (model probes, keep-alive) may look on
 	// this site. An empty value is not "no policy" — it means inherit the

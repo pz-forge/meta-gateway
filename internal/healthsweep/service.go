@@ -254,6 +254,14 @@ func (s *Service) spawnForEnabled(ctx context.Context) {
 	}
 	active := make(map[int64]bool, len(channels))
 	for _, ch := range channels {
+		if ch.ProbeDisabled {
+			// Operator opted this channel out of automatic probing: some
+			// upstreams treat any periodic traffic as abuse and ban the key.
+			// It stays in service for real traffic, just unprobed. Leaving it
+			// out of `active` also retires a loop that was running before the
+			// flag was flipped.
+			continue
+		}
 		active[ch.ID] = true
 		if !s.reserveLoop(ch.ID) {
 			continue
@@ -337,9 +345,10 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 	}
 }
 
-// channelStillEnabled reports whether the channel still exists and is enabled.
-// Transient store errors return true so a flaky DB never kills a healthy loop;
-// a channel that is really gone is picked up on the next round.
+// channelStillEnabled reports whether the channel still exists, is enabled, and
+// has not been opted out of automatic probing. Transient store errors return
+// true so a flaky DB never kills a healthy loop; a channel that is really gone
+// (or newly marked probe_disabled) is picked up on the next round.
 func (s *Service) channelStillEnabled(channelID int64) bool {
 	if s.db == nil || s.db.Channel == nil {
 		return true // tests / wiring without a channel store
@@ -349,7 +358,7 @@ func (s *Service) channelStillEnabled(channelID int64) bool {
 		log.Printf("healthsweep: check channel %d: %v", channelID, err)
 		return true
 	}
-	return ch != nil && ch.Status == domain.StatusEnabled
+	return ch != nil && ch.Status == domain.StatusEnabled && !ch.ProbeDisabled
 }
 
 // probeOnce keeps the synchronous test/maintenance hook using the service's

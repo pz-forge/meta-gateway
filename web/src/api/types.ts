@@ -86,6 +86,11 @@ export interface Channel {
   /** How automated calls (model probes, keep-alive) may look on this site's
    *  channels. "" = inherit the site's policy; see site.call_policy. */
   call_policy?: "" | "allow_probe" | "real_calls_only";
+  /** Keeps every *automatic* probe off this channel — health sweep, recovery
+   *  probe and scheduled model probe — while it keeps serving real traffic.
+   *  Meant for upstreams that ban accounts over automated pings; a probe
+   *  started by hand from the console still runs. */
+  probe_disabled?: boolean;
   /** Cumulative spend ceiling for this account (0 = no limit). Reaching it parks
    *  the channel instead of failing it: the operator's own budget came due. */
   usage_limit_cost?: number;
