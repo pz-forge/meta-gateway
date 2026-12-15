@@ -2,7 +2,28 @@
 
 All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
-Docker image (`zichuanlan/meta-gateway:<version>`).
+Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
+
+## [v4.8.4] - 2026-12-15
+
+首个自维护版本：在 v4.8.3 之上带上本 fork 的全部补丁，镜像发布到自己的 GHCR。
+
+### Added
+
+- **渠道级关闭自动探测 `probe_disabled`**：一探测就封号的渠道可以单独上锁，三条自动探测路径（healthsweep、定时候选、发现恢复）都不再碰它，手动「立即探测」仍然放行。
+- **路由级 `fallback_models`**：模型级故障转移，失败时按配置顺序换模型重试；`proxy_log` 新增 `fallback_from` 记录原始模型。
+- 通知详情页等控制台改进。
+
+### Fixed
+
+- 白名单校验漏洞修复：渠道 key 白名单不再能绕过校验。
+- `auto-disable` 的用量上限与告警、healthsweep 幽灵循环与告警日志刷屏。
+
+### Changed
+
+- `docker-compose.yml`：`image:` 指向 `ghcr.io/pz-forge/meta-gateway`，端口 `4000:4100`，`UPDATE_CHECK_REPO` 默认本 fork。
+- `.github/workflows/release.yml`：登录从 Docker Hub 换成 GHCR（`GITHUB_TOKEN`），镜像推到 `ghcr.io/pz-forge/meta-gateway`。
+- 面板的「一键更新」因此装的是本 fork 的镜像；`UPDATE_CHECK_REPO` 让更新检查跟着本 fork 的 Release 走。
 
 ## [v4.8.3] - 2026-11-23
 

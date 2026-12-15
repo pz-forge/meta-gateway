@@ -131,7 +131,7 @@ go build ./... && go vet ./... && go test ./...
 
 | 环节 | 在哪 | 说明 |
 | :--- | :--- | :--- |
-| 出镜像 | `.github/workflows/fork-image.yml` | 推 `v*` tag 才打 `:latest` / `:X.Y.Z` 并建 GitHub Release；推 master 只打 `:sha-xxxx`，`VERSION=dev`，永远不会成为一键更新的目标 |
+| 出镜像 | `.github/workflows/release.yml` | 推 `v*` tag 才跑：等 CI 绿 → 构建 `ghcr.io/pz-forge/meta-gateway`（`:X.Y.Z`、`:X.Y`、`:latest`）→ 建 GitHub Release。推 master 不出镜像，永远不会成为一键更新的目标 |
 | 检查更新 | `UPDATE_CHECK_REPO`（默认 `pz-forge/meta-gateway`） | 面板拿它去问 GitHub「有没有新版本」。指向上游的话会提示上游版本号、拉下来却是本 fork 的镜像，所以默认已经指到本 fork |
 | 拉取执行 | `compose-updater` 侧车 | 只跑 `compose pull` + `up -d`，不认识镜像名，也不看版本号 |
 
@@ -150,7 +150,7 @@ Actions 跑完（约 10 分钟）后，面板出现 v4.8.4，点更新 → 拉 `
 
 不想用 GitHub Actions 也行：`image:` 指到你自己的仓库，本地 `docker build` 再 `docker tag` / `docker push` 同样成立 —— 按钮只认 `image:` 这一行。
 
-上游的 `.github/workflows/release.yml`（推 Docker Hub、打 tag 建 Release）在本 fork 里删掉了：它要 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 两个 secret，fork 里没有，推 tag 只会得到一次失败的运行；职责由 `fork-image.yml` 接过去。
+上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
 ---
 
