@@ -4,6 +4,18 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.9.1] - 2026-12-15
+
+### Added
+
+- **花费窗口告警 `spend_window`**（参考 LiteLLM 的 budget/spend 告警）：告警规则新增指标 `spend_window`，窗口内 `usage_records.cost` 之和超过阈值就触发；详情里带上窗口内的请求数、总 token 和花费最高的几个模型，不用再回日志页自己算。规则校验、指标列表、控制台下拉都自动带上。
+- **模态自动标注**：`domain.ClassifyModalities` 按模型家族名（`gpt-4o`/`claude-3-5-*`/`gemini-1.5-*`/`qwen2-vl`… 有视觉，`deepseek-*`/`o1`/`o3` 等纯文本）推断 `input_modalities`；能力感知路由在模型没有人工/目录能力行时用这张家族表兜底，未标注的视觉模型照常放行、纯文本模型提前跳过，不再需要逐个手填能力。
+- **精确响应缓存**（参考 LiteLLM/Portkey 的 exact-match cache）：`RELAY_RESPONSE_CACHE_SECONDS` 打开后，字节级相同的非流式请求在 TTL 内直接回放内存里的 2xx JSON，不调上游、不计 token、花费记 0，`billing_status = "cached"`，响应头 `X-Meta-Cache: HIT/MISS`。只缓存 `temperature` 缺省或为 0 的文本接口（chat/completions/completions/embeddings/responses/messages），流式、图片、音频、超限响应一律不缓存；单次请求可用 `X-Meta-Cache-Control: no-store` 绕过，或用 `X-Meta-Cache-Control: <秒>` 覆盖 TTL。容量由 `RELAY_RESPONSE_CACHE_MAX_ENTRIES`（默认 256）和 `RELAY_RESPONSE_CACHE_MAX_BODY_KB`（默认 1024）约束。
+
+### Changed
+
+- 默认关闭：`RELAY_RESPONSE_CACHE_SECONDS` 为 0 时不启用缓存，无需迁移。
+
 ## [v4.9.0] - 2026-12-15
 
 ### Added

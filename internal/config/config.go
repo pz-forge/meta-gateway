@@ -158,14 +158,27 @@ type Config struct {
 	RelayMaxBodyBytes int64 `env:"RELAY_MAX_BODY_MB"`
 	// RelayMaxImageBytes caps the image surfaces, which carry base64 or multipart
 	// payloads by definition (RELAY_MAX_IMAGE_MB).
-	RelayMaxImageBytes      int64         `env:"RELAY_MAX_IMAGE_MB"`
-	ServerReadHeaderTimeout time.Duration `env:"SERVER_READ_HEADER_TIMEOUT_SECONDS"`
-	ServerReadTimeout       time.Duration `env:"SERVER_READ_TIMEOUT_SECONDS"`
-	ServerIdleTimeout       time.Duration `env:"SERVER_IDLE_TIMEOUT_SECONDS"`
-	ServerShutdownTimeout   time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT_SECONDS"`
-	ReadinessTimeout        time.Duration `env:"READINESS_TIMEOUT_SECONDS"`
-	AuditRetentionDays      int           `env:"AUDIT_RETENTION_DAYS"`
-	AuditRetentionRows      int           `env:"AUDIT_RETENTION_ROWS"`
+	RelayMaxImageBytes int64 `env:"RELAY_MAX_IMAGE_MB"`
+	// RelayResponseCacheSeconds enables the exact-match response cache: a
+	// byte-identical, non-streaming request replayed within this window is
+	// answered from memory without calling upstream. 0 (the default) disables
+	// the cache entirely. When enabled, a single request may opt out with
+	// X-Meta-Cache-Control: no-store, or override its TTL with
+	// X-Meta-Cache-Control: <seconds>.
+	RelayResponseCacheSeconds int `env:"RELAY_RESPONSE_CACHE_SECONDS"`
+	// RelayResponseCacheMaxEntries bounds the number of cached responses
+	// (default 256, LRU eviction).
+	RelayResponseCacheMaxEntries int `env:"RELAY_RESPONSE_CACHE_MAX_ENTRIES"`
+	// RelayResponseCacheMaxBodyKB bounds a single cached response body in KiB
+	// (default 1024); larger responses stream through uncached.
+	RelayResponseCacheMaxBodyKB int           `env:"RELAY_RESPONSE_CACHE_MAX_BODY_KB"`
+	ServerReadHeaderTimeout     time.Duration `env:"SERVER_READ_HEADER_TIMEOUT_SECONDS"`
+	ServerReadTimeout           time.Duration `env:"SERVER_READ_TIMEOUT_SECONDS"`
+	ServerIdleTimeout           time.Duration `env:"SERVER_IDLE_TIMEOUT_SECONDS"`
+	ServerShutdownTimeout       time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT_SECONDS"`
+	ReadinessTimeout            time.Duration `env:"READINESS_TIMEOUT_SECONDS"`
+	AuditRetentionDays          int           `env:"AUDIT_RETENTION_DAYS"`
+	AuditRetentionRows          int           `env:"AUDIT_RETENTION_ROWS"`
 	// HealthHistoryRetentionDays bounds channel_health_history rows (default 90).
 	HealthHistoryRetentionDays int `env:"HEALTH_HISTORY_RETENTION_DAYS"`
 	// BalanceHistoryRetentionDays and DecisionSnapshotRetentionDays control
@@ -466,6 +479,18 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	responseCacheSeconds, err := envInt("RELAY_RESPONSE_CACHE_SECONDS", 0, 0, 86400)
+	if err != nil {
+		return nil, err
+	}
+	responseCacheMaxEntries, err := envInt("RELAY_RESPONSE_CACHE_MAX_ENTRIES", 256, 1, 100000)
+	if err != nil {
+		return nil, err
+	}
+	responseCacheMaxBodyKB, err := envInt("RELAY_RESPONSE_CACHE_MAX_BODY_KB", 1024, 1, 65536)
+	if err != nil {
+		return nil, err
+	}
 	readHeaderTimeout, err := envDurationSeconds("SERVER_READ_HEADER_TIMEOUT_SECONDS", 10, 1, 300)
 	if err != nil {
 		return nil, err
@@ -671,7 +696,10 @@ func Load() (*Config, error) {
 		CORSAllowedOrigins: corsOrigins,
 		MaxHeaderBytes:     maxHeaderBytes, MaxAdminBodyBytes: int64(maxAdminBodyBytes),
 		RelayMaxBodyBytes: int64(maxRelayBodyMB) << 20, RelayMaxImageBytes: int64(maxRelayImageMB) << 20,
-		ServerReadHeaderTimeout: readHeaderTimeout, ServerReadTimeout: readTimeout,
+		RelayResponseCacheSeconds:    responseCacheSeconds,
+		RelayResponseCacheMaxEntries: responseCacheMaxEntries,
+		RelayResponseCacheMaxBodyKB:  responseCacheMaxBodyKB,
+		ServerReadHeaderTimeout:      readHeaderTimeout, ServerReadTimeout: readTimeout,
 		ServerIdleTimeout: idleTimeout, ServerShutdownTimeout: shutdownTimeout,
 		ReadinessTimeout: readinessTimeout, AuditRetentionDays: auditDays,
 		AuditRetentionRows: auditRows, HealthHistoryRetentionDays: healthHistoryDays,

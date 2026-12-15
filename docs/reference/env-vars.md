@@ -7,7 +7,7 @@
 默认值列来自 `internal/config/config.go` 里的字面量。显示为空表示该变量没有字面量默认值（例如 `MASTER_KEY` 必须显式提供）；显示为包限定名（如 `time.Minute`）表示默认值在代码里是计算得出的。
 必填项（`ADMIN_TOKEN`、`MASTER_KEY`）由启动校验强制，缺失会让进程直接退出——compose 文件刻意没有兜底凭据。
 
-共 **105** 个环境变量。
+共 **108** 个环境变量。
 
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -79,6 +79,9 @@
 | `RELAY_MODEL_RATE_PER_MINUTE` | 整数 | 0 | — |
 | `RELAY_RATE_BURST` | 整数 | 100 | — |
 | `RELAY_RATE_PER_MINUTE` | 整数 | 600 | — |
+| `RELAY_RESPONSE_CACHE_MAX_BODY_KB` | 整数 | 1024 | RelayResponseCacheMaxBodyKB bounds a single cached response body in KiB (default 1024); larger responses stream through uncached. |
+| `RELAY_RESPONSE_CACHE_MAX_ENTRIES` | 整数 | 256 | RelayResponseCacheMaxEntries bounds the number of cached responses (default 256, LRU eviction). |
+| `RELAY_RESPONSE_CACHE_SECONDS` | 整数 | 0 | RelayResponseCacheSeconds enables the exact-match response cache: a byte-identical, non-streaming request replayed within this window is answered from memory without calling upstream. 0 (the default) disables the cache entirely. When enabled, a single request may opt out with X-Meta-Cache-Control: no-store, or override its TTL with X-Meta-Cache-Control: <seconds>. |
 | `RETRY_TIMES` | 整数 | 2 | — |
 | `ROUTING_CONCURRENCY_AWARE` | 布尔 | true | RoutingConcurrencyEnabled enables the in-flight burst guard. |
 | `ROUTING_CONCURRENCY_LIMIT` | 整数 | 64 | RoutingConcurrencyLimit is the per-channel in-flight ceiling. |
@@ -120,6 +123,6 @@
 ## 怎么读这张表
 
 - **类型** 列决定值的写法：`逗号分隔列表` 不是 JSON 数组，`整数（秒）` 是秒数而不是 Go duration 字符串。
-- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 105 个变量，47 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
+- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 108 个变量，50 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
 - `0` 在多数保留期与阈值项里表示「关闭该功能」，具体见各项说明。
 

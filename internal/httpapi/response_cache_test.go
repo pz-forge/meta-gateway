@@ -1,0 +1,159 @@
+package httpapi_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lan/meta-gateway/internal/config"
+)
+
+func TestResponseCacheReplaysIdenticalRequest(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"cached answer"}}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
+
+	base, token, db := setupServerWithConfig(t, upstream, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+		cfg.RelayResponseCacheMaxEntries = 16
+		cfg.RelayResponseCacheMaxBodyKB = 64
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"same prompt"}],"temperature":0}`
+
+	first, firstHeader := doChat(t, base, token, body, nil)
+	if firstHeader.Get("X-Meta-Cache") != "MISS" {
+		t.Fatalf("first request X-Meta-Cache=%q, want MISS", firstHeader.Get("X-Meta-Cache"))
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("upstream calls after first request = %d, want 1", got)
+	}
+
+	second, secondHeader := doChat(t, base, token, body, nil)
+	if secondHeader.Get("X-Meta-Cache") != "HIT" {
+		t.Fatalf("second request X-Meta-Cache=%q, want HIT", secondHeader.Get("X-Meta-Cache"))
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("upstream calls after replay = %d, want 1 (cache hit must not call upstream)", got)
+	}
+	if second != first {
+		t.Fatalf("replayed body differs:\nfirst:  %s\nsecond: %s", first, second)
+	}
+
+	// The hit is booked with zero tokens / zero cost and billing_status=cached.
+	var tokens int
+	var cost float64
+	var status string
+	deadline := time.Now().Add(2 * time.Second)
+	var err error
+	for {
+		err = db.QueryRow("SELECT total_tokens, cost, billing_status FROM usage_records ORDER BY id DESC LIMIT 1").Scan(&tokens, &cost, &status)
+		if (err == nil && status == "cached") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("cached usage not recorded: %v", err)
+	}
+	if status != "cached" {
+		t.Fatalf("latest billing_status=%q, want cached", status)
+	}
+	if tokens != 0 || cost != 0 {
+		t.Fatalf("cached hit booked tokens=%d cost=%v, want 0/0", tokens, cost)
+	}
+}
+
+func TestResponseCacheSkipsSampledRequests(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+
+	base, token, _ := setupServerWithConfig(t, upstream, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"warm"}],"temperature":0.7}`
+	for i := 0; i < 2; i++ {
+		_, header := doChat(t, base, token, body, nil)
+		if header.Get("X-Meta-Cache") == "HIT" {
+			t.Fatalf("request %d was served from cache despite temperature=0.7", i)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2 (sampled requests must not be cached)", got)
+	}
+}
+
+func TestResponseCacheHonorsNoStore(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+
+	base, token, _ := setupServerWithConfig(t, upstream, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"warm"}]}`
+	doChat(t, base, token, body, nil)
+	_, header := doChat(t, base, token, body, map[string]string{"X-Meta-Cache-Control": "no-store"})
+	if header.Get("X-Meta-Cache") == "HIT" {
+		t.Fatal("no-store request must not be answered from cache")
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2", got)
+	}
+}
+
+func TestResponseCacheDisabledByDefault(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+
+	base, token, _ := setupServer(t, upstream)
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"warm"}],"temperature":0}`
+	for i := 0; i < 2; i++ {
+		_, header := doChat(t, base, token, body, nil)
+		if header.Get("X-Meta-Cache") != "" {
+			t.Fatalf("cache header %q present although cache is disabled by default", header.Get("X-Meta-Cache"))
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2", got)
+	}
+}
+
+func newCountingUpstream(t *testing.T, calls *int32, reply string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(calls, 1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func doChat(t *testing.T, base, token, body string, headers map[string]string) (string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, base+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
+	}
+	return string(raw), resp.Header
+}

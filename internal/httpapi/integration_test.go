@@ -19,6 +19,12 @@ import (
 )
 
 func setupServer(t *testing.T, upstreamURL string) (string, string, *store.DB) {
+	return setupServerWithConfig(t, upstreamURL, nil)
+}
+
+// setupServerWithConfig is setupServer with a hook to tweak the config before
+// the router is built (e.g. enabling the exact-match response cache).
+func setupServerWithConfig(t *testing.T, upstreamURL string, mutate func(*config.Config)) (string, string, *store.DB) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -44,6 +50,9 @@ func setupServer(t *testing.T, upstreamURL string) (string, string, *store.DB) {
 		OutboundConnectTimeout:        2 * time.Second,
 		OutboundTLSHandshakeTimeout:   2 * time.Second,
 		OutboundResponseHeaderTimeout: 2 * time.Second,
+	}
+	if mutate != nil {
+		mutate(cfg)
 	}
 	handler := httpapi.NewTestRouter(t, cfg, db, enc)
 

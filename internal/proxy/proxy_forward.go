@@ -373,29 +373,27 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		}
 		// Capability gate: if the operator annotated this model as unable to take
 		// image/audio/video/file input, skip the member before spending an
-		// attempt. Unknown models are never gated, so an unannotated fork keeps
-		// behaving exactly as before.
+		// attempt. Curated capability rows and recognised model families decide;
+		// an unrecognised name is never gated.
 		if !req.Probe && len(requestTypes) > 0 {
-			if capability := s.curatedCapability(effectiveModel, req.Model); capability != nil {
-				if reasons := capabilityGateReasons(capability, requestTypes); len(reasons) > 0 {
-					excludedMembers[candidate.Member.ID] = struct{}{}
-					constraint.PreferChannel = candidate.Channel.ID
-					if last != nil && last.Body != nil {
-						_ = last.Body.Close()
-					}
-					last = preserve(&relay.Result{StatusCode: http.StatusBadRequest, Err: capabilityMismatch(effectiveModel, reasons)})
-					lastMeta = &AttemptMeta{
-						ChannelID:     candidate.Channel.ID,
-						ChannelName:   candidate.Channel.Name,
-						MemberID:      candidate.Member.ID,
-						Priority:      candidate.Member.Priority,
-						Weight:        candidate.Member.Weight,
-						UpstreamModel: effectiveModel,
-					}
-					log.Printf("proxy: channel=%d model=%s skipped: capability row (%s) does not accept %s input", candidate.Channel.ID, effectiveModel, capability.Source, strings.Join(reasons, ","))
-					attempt--
-					continue
+			if reasons := s.capabilityGateReasonsFor(effectiveModel, req.Model, requestTypes); len(reasons) > 0 {
+				excludedMembers[candidate.Member.ID] = struct{}{}
+				constraint.PreferChannel = candidate.Channel.ID
+				if last != nil && last.Body != nil {
+					_ = last.Body.Close()
 				}
+				last = preserve(&relay.Result{StatusCode: http.StatusBadRequest, Err: capabilityMismatch(effectiveModel, reasons)})
+				lastMeta = &AttemptMeta{
+					ChannelID:     candidate.Channel.ID,
+					ChannelName:   candidate.Channel.Name,
+					MemberID:      candidate.Member.ID,
+					Priority:      candidate.Member.Priority,
+					Weight:        candidate.Member.Weight,
+					UpstreamModel: effectiveModel,
+				}
+				log.Printf("proxy: channel=%d model=%s skipped: does not accept %s input", candidate.Channel.ID, effectiveModel, strings.Join(reasons, ","))
+				attempt--
+				continue
 			}
 		}
 		// Channel-scoped rules are evaluated only once the candidate is known;

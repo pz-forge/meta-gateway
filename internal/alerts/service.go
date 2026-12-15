@@ -31,6 +31,10 @@ const (
 	// routing; candidate-list churn stays silent unless a rule asks for it.
 	MetricModelChangeRemoved = "model_change_removed"
 	MetricModelChangeRoutes  = "model_change_affected_routes"
+	// MetricSpendWindow is the money gauge: total metered cost over the rule's
+	// window (default 24h). The gateway had no alert on spend at all — a runaway
+	// agent loop or a leaked key only showed up on the next day's bill.
+	MetricSpendWindow = "spend_window"
 )
 
 // MetricDescriptions documents each metric for the admin UI.
@@ -41,6 +45,7 @@ var MetricDescriptions = map[string]string{
 	MetricErrorRate:           "alias of request_fail_rate",
 	MetricModelChangeRemoved:  "count of pending suspected removals from upstream model syncs",
 	MetricModelChangeRoutes:   "count of routes impacted by pending suspected removals",
+	MetricSpendWindow:         "total metered cost over the window (currency, from usage records)",
 }
 
 // Operator semantics.
@@ -159,6 +164,9 @@ func (s *Service) computeMetrics(ctx context.Context, rules []store.AlertRule) m
 	if want(MetricChannelError) {
 		out[MetricChannelError] = s.computeChannelError()
 	}
+	if want(MetricSpendWindow) {
+		out[MetricSpendWindow] = s.computeSpendWindow(rules)
+	}
 	if want(MetricModelChangeRemoved) || want(MetricModelChangeRoutes) {
 		changes, err := s.db.ModelChanges()
 		if err != nil {
@@ -258,6 +266,8 @@ func (s *Service) ruleDetail(rule store.AlertRule) string {
 		return s.failRateDetail(rule)
 	case MetricModelChangeRemoved, MetricModelChangeRoutes:
 		return s.modelChangeDetail()
+	case MetricSpendWindow:
+		return s.spendWindowDetail(rule)
 	}
 	return ""
 }
@@ -378,6 +388,58 @@ func (s *Service) failRateDetail(rule store.AlertRule) string {
 		}
 	}
 	return detailBlock(fmt.Sprintf("失败概况 (窗口 %s)", humanWindow(window)), lines)
+}
+
+// spendWindow returns the rule's window, defaulting to a day: spend alerts are
+// about "what is this costing me", and anything shorter just reports normal
+// traffic as an alarm.
+func spendWindow(rule store.AlertRule) time.Duration {
+	if rule.WindowSeconds > 0 {
+		return time.Duration(rule.WindowSeconds) * time.Second
+	}
+	return 24 * time.Hour
+}
+
+// computeSpendWindow sums the metered cost over the rule's window.
+func (s *Service) computeSpendWindow(rules []store.AlertRule) float64 {
+	window := 24 * time.Hour
+	for _, r := range rules {
+		if r.Metric == MetricSpendWindow && r.WindowSeconds > 0 {
+			window = time.Duration(r.WindowSeconds) * time.Second
+			break
+		}
+	}
+	since := s.now().Add(-window)
+	summary, err := s.db.Usage.SummarySince(store.UsageScope{}, &since)
+	if err != nil {
+		log.Printf("alerts: spend window: %v", err)
+		return 0
+	}
+	return summary.Cost
+}
+
+// spendWindowDetail explains where the money went: totals, then the models and
+// keys that burned the most inside the same window.
+func (s *Service) spendWindowDetail(rule store.AlertRule) string {
+	window := spendWindow(rule)
+	since := s.now().Add(-window)
+	summary, err := s.db.Usage.SummarySince(store.UsageScope{}, &since)
+	if err != nil {
+		return ""
+	}
+	lines := []string{
+		fmt.Sprintf("窗口内 %d 次请求，花费 %.4f", summary.RequestCount, summary.Cost),
+		fmt.Sprintf("tokens: 输入 %d / 输出 %d / 缓存读 %d", summary.PromptTokens, summary.CompletionTokens, summary.CacheReadTokens),
+	}
+	if models, err := s.db.Usage.TopModels(store.UsageScope{}, &since, nil, 5); err == nil {
+		for _, m := range models {
+			if m.Cost <= 0 {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("花费最高的模型: %s (%.4f, %d 次请求)", m.Model, m.Cost, m.Requests))
+		}
+	}
+	return detailBlock(fmt.Sprintf("花费概况 (窗口 %s)", humanWindow(window)), lines)
 }
 
 // modelChangeDetail lists the pending upstream removals that triggered the

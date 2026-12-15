@@ -140,3 +140,39 @@ func TestCapabilityGateReturns400WhenEveryMemberIsTextOnly(t *testing.T) {
 		t.Fatalf("upstream was called %d times, want 0", len(upstream.bodies))
 	}
 }
+
+func TestCapabilityGateUsesKnownFamiliesWithoutAnnotations(t *testing.T) {
+	service := &Service{}
+	image := map[string]struct{}{RequestTypeImage: {}}
+	if reasons := service.capabilityGateReasonsFor("deepseek-chat", "", image); len(reasons) != 1 || reasons[0] != "image" {
+		t.Fatalf("deepseek-chat reasons=%v, want [image]", reasons)
+	}
+	if reasons := service.capabilityGateReasonsFor("gpt-4o", "", image); len(reasons) != 0 {
+		t.Fatalf("gpt-4o gated: %v", reasons)
+	}
+	if reasons := service.capabilityGateReasonsFor("my-company-model", "", image); len(reasons) != 0 {
+		t.Fatalf("unknown family gated: %v", reasons)
+	}
+}
+
+func TestCapabilityGateSkipsKnownTextOnlyFamilyEndToEnd(t *testing.T) {
+	upstream := &queuedRelay{results: []*relay.Result{response(http.StatusOK, `{"ok":true}`)}}
+	service, db, highMemberID, lowMemberID := setupProxy(t, upstream)
+
+	highMember, err := db.RouteMember.GetByID(highMemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highMember.MappingJSON = `{"real":"deepseek-chat"}`
+	if err := db.RouteMember.Update(highMember); err != nil {
+		t.Fatal(err)
+	}
+
+	_, meta := service.ForwardWithMeta(context.Background(), Request{Model: "model", Body: imageBody()})
+	if meta == nil || meta.MemberID == highMemberID {
+		t.Fatalf("image request went to the text-only family member: meta=%#v", meta)
+	}
+	if meta.MemberID != lowMemberID {
+		t.Fatalf("landed on member %d, want low=%d", meta.MemberID, lowMemberID)
+	}
+}

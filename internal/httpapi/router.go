@@ -814,6 +814,15 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		int64(effective.RelayMaxBodyMB)<<20,
 		int64(effective.RelayMaxImageMB)<<20,
 	)
+	// Exact-match response cache: off unless RELAY_RESPONSE_CACHE_SECONDS is
+	// configured. Requests may opt out with X-Meta-Cache-Control: no-store.
+	if cfg.RelayResponseCacheSeconds > 0 {
+		relayHandler.SetResponseCache(
+			time.Duration(cfg.RelayResponseCacheSeconds)*time.Second,
+			cfg.RelayResponseCacheMaxEntries,
+			int64(cfg.RelayResponseCacheMaxBodyKB)<<10,
+		)
+	}
 	if pluginService != nil {
 		// A router plugin's match_models make a model name reachable that has
 		// no route of its own ("auto"): list it so clients can discover it.

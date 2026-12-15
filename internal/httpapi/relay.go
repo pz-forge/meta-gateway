@@ -104,6 +104,19 @@ type RelayHandler struct {
 	// (0 = built-in defaults, see maxBodyBytes / maxImageBodyBytes).
 	bodyLimit  int64
 	imageLimit int64
+	// responseCache is the optional exact-match response cache for
+	// non-streaming requests (nil disables; see response_cache.go).
+	responseCache *responseCache
+}
+
+// SetResponseCache installs the exact-match response cache when defaultTTL > 0.
+// A non-positive TTL leaves the cache off entirely.
+func (h *RelayHandler) SetResponseCache(defaultTTL time.Duration, maxEntries int, maxBodyBytes int64) {
+	if defaultTTL <= 0 {
+		h.responseCache = nil
+		return
+	}
+	h.responseCache = newResponseCache(defaultTTL, maxEntries, maxBodyBytes)
 }
 
 func NewRelayHandler(db *store.DB, service RelayProxy, modelLimiter *ratelimit.Limiter, groupLimiter *groupRateLimiter, modelsCache *modelsCache) *RelayHandler {
@@ -943,6 +956,36 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, shimErr.Error())
 		return
 	}
+	// Exact-match response cache: only non-streaming, text-surface requests with
+	// deterministic sampling are eligible (see responseCacheTTL). A hit replays
+	// the stored 2xx JSON without touching upstream and books zero tokens; a miss
+	// lets the response stream through a capture writer so it can be stored.
+	var cacheKey string
+	var cacheTTL time.Duration
+	if h.responseCache != nil && !imageEditShim && !stream {
+		if ttl := responseCacheTTL(r.Header, openAIPath, body, stream, h.responseCache.defaultTTL); ttl > 0 {
+			key := responseCacheKey(openAIPath, body)
+			if entry, ok := h.responseCache.get(key); ok {
+				w.Header().Set("X-Meta-Cache", "HIT")
+				w.Header().Set("X-Meta-Cache-Age", strconv.Itoa(int(time.Since(entry.storedAt).Seconds())))
+				if entry.contentType != "" {
+					w.Header().Set("Content-Type", entry.contentType)
+				}
+				w.WriteHeader(entry.status)
+				_, _ = w.Write(entry.body)
+				h.recordCachedUsage(proxyReq, entry.status)
+				return
+			}
+			cacheKey, cacheTTL = key, ttl
+			w.Header().Set("X-Meta-Cache", "MISS")
+		}
+	}
+	var capture *cacheCaptureWriter
+	responseWriter := w
+	if cacheKey != "" {
+		capture = &cacheCaptureWriter{ResponseWriter: w, limit: h.responseCache.maxBody}
+		responseWriter = capture
+	}
 	result, meta := h.proxy.ForwardWithMeta(watchCtx, proxyReq)
 	setHookDecisionHeader(w.Header(), meta)
 	var imageTokens usage.Tokens
@@ -952,7 +995,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 	}
 	var lastProgress time.Time
 	h.writeObservedUpstreamResult(
-		w, watchCtx, proxyReq, meta, result, stream,
+		responseWriter, watchCtx, proxyReq, meta, result, stream,
 		func(tokens usage.Tokens, status int, firstByteMs int, bytesSent int64) {
 			if imageEditShim {
 				// Base64 image bytes and image counts are not token estimates.
@@ -994,6 +1037,9 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		h.streamErrorCallback(watchCtx, meta),
 		!imageEditShim,
 	)
+	if capture != nil && result != nil && result.Err == nil && capture.status >= 200 && capture.status < 300 && !capture.overflow {
+		h.responseCache.put(cacheKey, capture.status, w.Header().Get("Content-Type"), capture.buf.Bytes(), cacheTTL)
+	}
 	if h.liveTrace != nil && requestID != "" {
 		switch {
 		case result == nil:

@@ -399,6 +399,12 @@ func ClassifyModel(model string) Capability {
 		strings.Contains(base, "stable-diffusion") || strings.Contains(base, "midjourney") ||
 		strings.Contains(base, "seedream") || strings.Contains(base, "-sd")
 	if !isImage {
+		// Chat models: attach the family's input modalities when we know them,
+		// so the capabilities page and the routing gate stop treating every
+		// model as text-only.
+		if modalities, known := ClassifyModalities(model); known {
+			cap.InputModalities = modalities
+		}
 		return cap
 	}
 	cap.OutputModalities = []string{"image"}
@@ -459,4 +465,90 @@ func ClassifyModel(model string) Capability {
 		cap.SupportsStream = false
 		return cap
 	}
+}
+
+// ClassifyModalities returns the input modalities a model accepts when its
+// family is recognisable from the name alone, and known=false when we have no
+// opinion. keep it conservative in both directions: a wrong "vision" is a
+// harmless label, a wrong "text only" would route image requests away from a
+// model that could have served them.
+//
+// It backs both the builtin capability tag (so the Capabilities page does not
+// show every vision model as "text only") and the capability gate (so image
+// requests skip models that are confidently text-only without an operator
+// having to annotate each one by hand).
+func ClassifyModalities(model string) (modalities []string, known bool) {
+	base := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if base == "" {
+		return nil, false
+	}
+
+	vision := false
+	switch {
+	case base == "o1" || strings.HasPrefix(base, "o1-"):
+		// o1 itself takes images; the mini/preview cut-downs did not.
+		vision = !strings.HasPrefix(base, "o1-mini") && !strings.HasPrefix(base, "o1-preview")
+	case strings.HasPrefix(base, "o3"), strings.HasPrefix(base, "o4"):
+		vision = true
+	}
+	for _, prefix := range visionModelPrefixes {
+		if strings.HasPrefix(base, prefix) {
+			vision = true
+			break
+		}
+	}
+	if !vision && (strings.Contains(base, "vision") || strings.Contains(base, "-vl") ||
+		strings.Contains(base, "vl-") || strings.Contains(base, "-omni") || strings.Contains(base, "omni-") ||
+		strings.Contains(base, "multimodal")) {
+		vision = true
+	}
+	if vision {
+		modalities = []string{"text", "image"}
+		if strings.Contains(base, "omni") || strings.Contains(base, "audio") {
+			modalities = append(modalities, "audio")
+		}
+		return modalities, true
+	}
+
+	for _, prefix := range textOnlyModelPrefixes {
+		if strings.HasPrefix(base, prefix) {
+			return []string{"text"}, true
+		}
+	}
+	return nil, false
+}
+
+// visionModelPrefixes are chat model families known to accept image input.
+var visionModelPrefixes = []string{
+	"gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-4-turbo", "gpt-4-vision", "gpt-5", "chatgpt-4o",
+	"claude-3", "claude-4", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4",
+	"gemini-1.5", "gemini-2", "gemini-3", "gemini-exp", "gemini-pro-vision",
+	"glm-4v", "glm-4.1v", "glm-4.5v", "glm-4.6v",
+	"doubao-vision", "doubao-seed", "doubao-1.5-vision", "doubao-1-5-vision",
+	"qwen-vl", "qwen2-vl", "qwen2.5-vl", "qwen3-vl", "qwen-omni", "qwen2.5-omni", "qwen3-omni",
+	"internvl", "pixtral", "llava", "minicpm-v",
+	"step-1o", "step-1v", "yi-vision", "yi-vl", "deepseek-vl", "kimi-vl",
+	"ernie-4.5-vl", "grok-4", "grok-2-vision",
+}
+
+// textOnlyModelPrefixes are chat families whose APIs do not take images.
+// Anything not listed (and not matched as vision above) stays "no opinion".
+var textOnlyModelPrefixes = []string{
+	"gpt-3.5", "text-davinci", "text-curie", "text-babbage", "text-ada", "davinci", "curie", "babbage", "ada",
+	"o1-mini", "o1-preview",
+	"deepseek-chat", "deepseek-reasoner", "deepseek-r1", "deepseek-v2", "deepseek-v3", "deepseek-coder",
+	"claude-2", "claude-instant", "claude-v2",
+	"llama-2", "llama-3-", "llama-3.1", "llama3-", "codellama",
+	"mistral-7b", "mixtral", "codestral", "magistral",
+	"qwen-turbo", "qwen-plus", "qwen-max", "qwen-long", "qwq", "qwen2.5-", "qwen3-",
+	"glm-4-plus", "glm-4-air", "glm-4-flash", "glm-4-long", "glm-4.5", "glm-4.6", "chatglm",
+	"moonshot-v1", "kimi-k2",
+	"command-r", "command-a",
+	"grok-3", "grok-2",
+	"yi-large", "yi-medium", "yi-lightning",
+	"step-2", "step-1",
+	"phi-3", "phi-4",
 }

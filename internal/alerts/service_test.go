@@ -259,3 +259,38 @@ func TestAlertMessageIncludesModelChangeDetail(t *testing.T) {
 		}
 	}
 }
+
+// TestSpendWindowMetricSumsCost: the new spend alert must read real metered
+// cost out of usage_records, not tokens or request counts.
+func TestSpendWindowMetricSumsCost(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Usage.Insert(&domain.UsageRecord{
+		RequestID: "u1", ChannelID: 1, Model: "claude-sonnet-4", Path: "messages",
+		PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150, Status: 200, Cost: 1.25,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Usage.Insert(&domain.UsageRecord{
+		RequestID: "u2", ChannelID: 1, Model: "gpt-test", Path: "chat/completions",
+		PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, Status: 200, Cost: 0.75,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rule := store.AlertRule{Name: "daily spend", Metric: MetricSpendWindow, Operator: "gt", Threshold: 1, WindowSeconds: 3600}
+	svc := New(db, nil)
+	got := svc.computeSpendWindow([]store.AlertRule{rule})
+	if got != 2 {
+		t.Fatalf("spend_window = %v, want 2", got)
+	}
+	detail := svc.spendWindowDetail(rule)
+	if !strings.Contains(detail, "claude-sonnet-4") || !strings.Contains(detail, "2.0000") {
+		t.Fatalf("detail does not name the top model/cost: %s", detail)
+	}
+	if err := ValidateRule(&rule); err != nil {
+		t.Fatalf("spend_window rule rejected: %v", err)
+	}
+}
