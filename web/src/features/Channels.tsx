@@ -305,6 +305,10 @@ export function Channels() {
       group_name?: string;
       max_reasoning_effort?: string;
       payload_rules?: string;
+      post_body_overrides?: string;
+      exclude_request_types?: string;
+      exclude_request_rules?: string;
+      max_request_body_bytes?: number;
       proxy_url?: string;
       max_concurrent?: number;
       priority: number;
