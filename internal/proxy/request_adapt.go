@@ -40,14 +40,6 @@ var droppableRequestParams = []string{
 	"web_search_options",
 }
 
-var droppableRequestParamSet = func() map[string]bool {
-	m := make(map[string]bool, len(droppableRequestParams))
-	for _, p := range droppableRequestParams {
-		m[p] = true
-	}
-	return m
-}()
-
 // rejectMarkers are wording fragments that signal "this parameter is not
 // accepted by the upstream" as opposed to "this parameter has a bad value".
 // Both cases are fixable by dropping the parameter, so we keep the first set
