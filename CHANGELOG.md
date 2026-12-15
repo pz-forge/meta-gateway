@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.16.0] - 2026-12-16
+
+### Added
+
+- **未匹配参考价清单修正**：`GET /admin/model-pricing/unmatched` 现在按有效上游模型（`COALESCE(upstream_model, model)`）聚合，并返回 `requested_models`（客户端实际请求的别名，如 `大肥鱼`/`alma`），不再把已能命中目录参考价的别名误报成未匹配；控制台卡片同步显示「上游模型 + 请求别名」。
+- **历史未计价用量回填 + 计费覆盖率卡**：新增 `POST /admin/usage/estimate-backfill?days=90`（idempotent，只把 `billing_status=unpriced` 且无 cache 冲突的记录按目录参考价改成 `estimated`，写入 `billing_evidence`，绝不改动已结算记录或余额）与 `GET /admin/usage/billing-summary?days=7`（按 billing_status 聚合条数/tokens/费用）。控制台 Dashboard 新增「计费覆盖率（近 7 天）」卡片：已结算 / 目录估算 / 未计价 / 缓存合并占比、已覆盖费用与一键回填按钮。
+- **反测活拦截自动换渠道重试**：上游以 `anti_probe_blocked` / `反测活已拦截` / `测活关键词` 拒绝请求时归类为 `upstream_probe_blocked`（retryable），自动排除该渠道并换下一个候选重试；不记账户冷却、不计入渠道失败、不禁用渠道；`error_brief` 落 `upstream_probe_blocked`，控制台映射到上游拒绝标签。
+- **启动清理僵死 pending**：进程启动时把超过 15 分钟仍为 `completion_outcome=pending` 的 `proxy_logs` 标为 `canceled`，日志详情对 `pending` / `canceled` 显式展示标签（此前僵死行看起来像成功）。
+- **并发合并与缓存命中分开统计**：单飞合并等待者的响应头改为 `X-Meta-Cache: COALESCED`（不带 `X-Meta-Cache-Age`），计入新指标 `coalesced` 而非 `hits`；`/admin/response-cache/stats` 与 Dashboard 缓存卡新增「并发合并」统计；`proxy_logs` 新增 `coalesced` 列（迁移 `155_proxy_log_coalesced.sql`）与 `coalesced=1` 筛选，日志页用「缓存」/「合并」两种 badge 区分，费用仍为 0。
+
+### Changed
+
+- 新增迁移 `155_proxy_log_coalesced.sql`，`schema_migrations` 最新为 `155_proxy_log_coalesced.sql`（`store_test` 期望迁移数 157）。
+- 文档同步重新生成：`docs/reference/admin-api.md`、`docs/reference/database-schema.md`、`docs/reference/error-codes.md`。
+
 ## [v4.15.0] - 2026-12-16
 
 ### Added

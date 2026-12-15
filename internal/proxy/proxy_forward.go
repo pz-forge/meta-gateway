@@ -1071,7 +1071,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// eating full timeouts on every request. ignore_monitor rules
 			// skip bookkeeping entirely.
 			modelScoped := false
-			if !monitorSkipped && !req.Probe && !req.Diagnostic {
+			if !monitorSkipped && !req.Probe && !req.Diagnostic && category != "upstream_probe_blocked" {
 				penalty := retryAfterCooldown(result.Header, s.now(), cooldown)
 				// Some upstreams omit Retry-After and put the wait in the
 				// message instead ("请 2 秒后重试", "1分钟内最多请求10次",
@@ -1121,6 +1121,11 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// No HTTP response at all (connection refused, TLS, DNS) or an auth
 			// failure applies to everything on the channel.
 			switch {
+			case category == "upstream_probe_blocked":
+				// The anti-probe guard reacts to the request text itself, so
+				// every model on this channel would be blocked the same way.
+				// Try the next channel; no cooldown or failure tally is recorded.
+				memberScopedFailure = false
 			case category == "account_error":
 				// Account-level failure (quota/balance/link/suspension) is
 				// channel-wide: every model served by this channel shares the

@@ -456,6 +456,14 @@ export interface ProxyLog {
   total_ms?: number;
   /** True when the response was replayed from the exact-response cache. */
   cache_hit?: boolean;
+  /**
+   * True when the response was answered by a concurrent identical request
+   * (singleflight coalescing) rather than a stored cache entry. Mutually
+   * exclusive with cache_hit.
+   */
+  coalesced?: boolean;
+  /** How the upstream call ended (ok, pending, canceled, ...). */
+  completion_outcome?: string;
   client_family?: string;
   /** The caller's raw User-Agent, the evidence behind client_family. */
   client_ua?: string;
@@ -555,7 +563,10 @@ export interface ChannelDiagnosticsResponse {
 }
 
 export interface UnmatchedCatalogItem {
+  /** The effective upstream model (upstream_model falls back to model). */
   model: string;
+  /** Client-facing aliases that mapped to this upstream model. */
+  requested_models?: string[];
   requests: number;
   last_seen?: string;
 }
@@ -563,6 +574,31 @@ export interface UnmatchedCatalogItem {
 export interface UnmatchedCatalogResponse {
   days: number;
   items: UnmatchedCatalogItem[];
+}
+
+/** One billing_status bucket from GET /admin/usage/billing-summary. */
+export interface UsageBillingSummaryRow {
+  billing_status: string;
+  records: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_read_tokens: number;
+  cost: number;
+}
+
+export interface UsageBillingSummaryResponse {
+  days: number;
+  rows: UsageBillingSummaryRow[];
+}
+
+export interface UsageEstimateBackfillResult {
+  days: number;
+  scanned: number;
+  matched: number;
+  unmatched: number;
+  skipped: number;
+  estimated_cost: number;
+  unmatched_top?: Array<{ model: string; records: number }>;
 }
 
 /**
@@ -2005,7 +2041,10 @@ export interface ResponseCacheStats {
   /** Live (non-expired) entries currently held in memory. */
   entries: number;
   max_entries: number;
+  /** Direct stored-cache replays only (excludes coalesced followers). */
   hits: number;
+  /** Concurrent identical requests answered from an in-flight leader. */
+  coalesced: number;
   misses: number;
   /** hits / (hits + misses); 0 when no cache-eligible traffic yet. */
   hit_rate: number;

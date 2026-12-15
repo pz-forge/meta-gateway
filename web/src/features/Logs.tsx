@@ -602,6 +602,19 @@ function BillingDetails({ billing }: { billing: BillingExplanation[] }) {
 function LogDetails({ log }: { log: ProxyLog }) {
   const { t } = useI18n();
   const items: Array<{ label: string; value: ReactNode }> = [];
+  // A row whose outcome never moved past pending (swept to canceled on
+  // startup, or genuinely still running) should say so explicitly instead of
+  // looking like an ordinary success.
+  if (log.completion_outcome === "pending" || log.completion_outcome === "canceled") {
+    items.push({
+      label: t("logsPage.detail.completionOutcome"),
+      value: t(
+        log.completion_outcome === "pending"
+          ? "logsPage.outcomePending"
+          : "logsPage.outcomeCanceled",
+      ),
+    });
+  }
   if (log.upstream_request_id) {
     items.push({
       label: t("logsPage.upstreamRequestId"),
@@ -818,6 +831,7 @@ export function LogsView({
   const modelParam = params.get("model")?.trim() || "";
   const failedOnly = params.get("status") === "failed";
   const cacheOnly = params.get("cache") === "1";
+  const coalescedOnly = params.get("coalesced") === "1";
   const upstreamIdParam = caps.upstream ? params.get("upstream_request_id")?.trim() || "" : "";
   const keyIdParam = positiveId(params.get("downstream_key_id"));
   const [modelDraft, setModelDraft] = useState(modelParam);
@@ -849,7 +863,8 @@ export function LogsView({
     queryDraft ||
     failedOnly ||
     slowOnly ||
-    cacheOnly,
+    cacheOnly ||
+    coalescedOnly,
   );
   const range = useUrlTimeRange(params, setParams);
   const sample = histogramSample(Boolean(range.since || range.until));
@@ -861,6 +876,7 @@ export function LogsView({
       model: modelParam || undefined,
       status: failedOnly ? ("failed" as const) : undefined,
       cache_hit: cacheOnly || undefined,
+      coalesced: coalescedOnly || undefined,
       upstream_request_id: upstreamIdParam || undefined,
       q: queryParam || undefined,
       since: range.since,
@@ -872,6 +888,7 @@ export function LogsView({
       keyIdParam,
       failedOnly,
       cacheOnly,
+      coalescedOnly,
       modelParam,
       upstreamIdParam,
       queryParam,
@@ -961,6 +978,7 @@ export function LogsView({
       model: null,
       status: null,
       cache: null,
+      coalesced: null,
       upstream_request_id: null,
       q: null,
     });
@@ -1370,6 +1388,14 @@ export function LogsView({
                 />
                 <span>{t("logsPage.cacheOnly")}</span>
               </label>
+              <label className="check marginless">
+                <input
+                  type="checkbox"
+                  checked={coalescedOnly}
+                  onChange={(e) => setFilter({ coalesced: e.target.checked ? "1" : null })}
+                />
+                <span>{t("logsPage.coalescedOnly")}</span>
+              </label>
             </div>
           </div>
 
@@ -1551,9 +1577,23 @@ export function LogsView({
                             <StatusBadge
                               value={log.status >= 400 ? "failed" : String(log.status)}
                             />
-                            {log.cache_hit ? (
+                            {log.coalesced ? (
+                              <span className="badge" title={t("logsPage.coalescedHint")}>
+                                {t("logsPage.coalescedBadge")}
+                              </span>
+                            ) : log.cache_hit ? (
                               <span className="badge" title={t("logsPage.cacheHitHint")}>
                                 {t("logsPage.cacheHitBadge")}
+                              </span>
+                            ) : null}
+                            {log.completion_outcome === "pending" ||
+                            log.completion_outcome === "canceled" ? (
+                              <span className="badge" title={t("logsPage.outcomeHint")}>
+                                {t(
+                                  log.completion_outcome === "pending"
+                                    ? "logsPage.outcomePending"
+                                    : "logsPage.outcomeCanceled",
+                                )}
                               </span>
                             ) : null}
                             {log.error_brief ? (

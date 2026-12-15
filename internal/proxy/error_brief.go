@@ -97,6 +97,10 @@ func classifyErrorBriefText(text string) string {
 		category string
 		needles  []string
 	}{
+		{"upstream_probe_blocked", []string{
+			"anti_probe_blocked", "anti-probe", "probe_blocked", "probe blocked",
+			"反测活", "测活关键词", "测活拦截",
+		}},
 		{"account_error", []string{
 			"insufficient_quota", "insufficient quota", "quota exceeded", "credit balance",
 			"billing", "余额不足", "额度已用完", "额度用完", "欠费",

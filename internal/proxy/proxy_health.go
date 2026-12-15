@@ -421,49 +421,7 @@ func (s *Service) catalogReferenceLayer(req Request) (domain.PriceLayer, bool) {
 	if s.db == nil {
 		return domain.PriceLayer{}, false
 	}
-	candidates := []string{req.Model}
-	if req.UpstreamModel != "" && req.UpstreamModel != req.Model {
-		candidates = append(candidates, req.UpstreamModel)
-	}
-	for _, model := range candidates {
-		quote, err := s.db.LatestCatalogReferenceQuote(model)
-		if err != nil {
-			log.Printf("proxy: catalog reference quote model=%s: %v", model, err)
-			continue
-		}
-		if quote == nil {
-			continue
-		}
-		prompt := *quote.Values.Input / 1000
-		completion := *quote.Values.Output / 1000
-		layer := domain.PriceLayer{
-			Prompt:         prompt,
-			Completion:     completion,
-			State:          "estimated",
-			Mode:           "token",
-			Owner:          quote.ScopeKey,
-			Source:         "catalog_reference",
-			QuoteID:        quote.ID,
-			Timezone:       "UTC",
-			CachePresent:   true,
-			ReferenceModel: quote.Model,
-			MatchKind:      quote.MatchKind,
-		}
-		if quote.Values.CacheRead != nil {
-			layer.Cache = *quote.Values.CacheRead / 1000
-		} else {
-			// No cache-read reference: charge cached input at the input rate
-			// rather than throwing the whole estimate away as price_missing.
-			layer.Cache = prompt
-		}
-		cacheWrite := prompt
-		if quote.Values.CacheWrite != nil {
-			cacheWrite = *quote.Values.CacheWrite / 1000
-		}
-		layer.CacheWrite = &cacheWrite
-		return layer, true
-	}
-	return domain.PriceLayer{}, false
+	return s.db.CatalogReferenceLayerForModels(req.Model, req.UpstreamModel)
 }
 
 // Explicit rules freeze when the serving member is chosen. Legacy rules keep

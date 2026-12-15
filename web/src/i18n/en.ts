@@ -914,6 +914,28 @@ export const en: Dict = {
     "temperature {sampling} · no-store {noStore} · ineligible path {path} · invalid {invalid}",
   "cache.allowSamplingOn": "Sampled requests (temperature>0) may hit the cache.",
   "cache.allowSamplingOff": "temperature>0 bypasses the cache by default.",
+  "cache.coalesced": "Coalesced",
+  "cache.coalescedHint":
+    "Concurrent identical requests answered from the in-flight leader without another upstream call (excluded from hit rate).",
+  "billingCoverage.title": "Billing coverage (7 days)",
+  "billingCoverage.lede":
+    "How much recent usage actually carries a price: settled, catalog-estimated, still unpriced, and zero-cost cache/coalesced replays.",
+  "billingCoverage.settled": "Settled",
+  "billingCoverage.estimated": "Catalog estimate",
+  "billingCoverage.unpriced": "Unpriced",
+  "billingCoverage.cached": "Cache / coalesced",
+  "billingCoverage.cachedHint": "Replayed from cache or coalesced; cost is zero.",
+  "billingCoverage.coveredCost": "Covered cost",
+  "billingCoverage.coveredCostHint": "Settled plus catalog-estimated cost.",
+  "billingCoverage.unpricedHint": "Use the button to backfill historical rows from catalog quotes.",
+  "billingCoverage.allPriced": "Everything is priced.",
+  "billingCoverage.empty": "No usage records in the last 7 days",
+  "billingCoverage.backfill": "Backfill estimates",
+  "billingCoverage.backfilling": "Backfilling…",
+  "billingCoverage.backfillHint":
+    "Price the last 90 days of unpriced usage from catalog reference quotes (idempotent, never touches settled rows)",
+  "billingCoverage.backfillDone":
+    "Backfilled {matched} rows ({unmatched} still unmatched), estimated cost {cost}",
   "dashboard.bucketStats": "{req} requests · {tok} tokens · {cache} cache",
   "dashboard.bucketEmpty": "No traffic in this period.",
   "dashboard.quickstart.title": "Quick start",
@@ -1262,6 +1284,7 @@ export const en: Dict = {
     "Ordered by request volume; these upstream models still have no matching catalog reference quote. Adding them improves estimates.",
   "pricingUnmatched.empty": "All recent models matched a catalog reference price",
   "pricingUnmatched.requests": "Requests",
+  "pricingUnmatched.requestedModels": "Requested as",
   "channels.endpointMap": "Custom endpoint and field mapping",
   "channels.endpointMapSummaryNone": "Not configured (plain passthrough)",
   "channels.endpointMapSummaryActive": "Configured: {parts}",
@@ -2167,6 +2190,13 @@ export const en: Dict = {
   "logsPage.cacheHitBadge": "Cache",
   "logsPage.cacheHitHint":
     "Response replayed from the exact-response cache without calling upstream",
+  "logsPage.coalescedBadge": "Coalesced",
+  "logsPage.coalescedHint":
+    "Merged with an identical in-flight request and reused its response without another upstream call",
+  "logsPage.coalescedOnly": "Coalesced only",
+  "logsPage.outcomeHint": "This request did not finish with a normal outcome",
+  "logsPage.outcomePending": "Pending",
+  "logsPage.outcomeCanceled": "Canceled",
   "logsPage.timeWindow": "Time range",
   "logsPage.memberDescription": "Your requests, token usage, costs and client details.",
   "logsPage.histogram": "Latency distribution",
@@ -2280,6 +2310,7 @@ export const en: Dict = {
   "logsPage.detail.session": "Session",
   "logsPage.detail.totalTime": "Total time",
   "logsPage.detail.tokenSplit": "Input / output",
+  "logsPage.detail.completionOutcome": "Completion outcome",
   "logsPage.detail.keyFingerprint": "Upstream key fingerprint",
   "logsPage.detail.keyFingerprintHint":
     "sha256 prefix of the upstream credential that served this attempt (never the key itself). Two rows sharing it were served by the same upstream key.",

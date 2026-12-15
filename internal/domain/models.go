@@ -778,6 +778,11 @@ type ProxyLog struct {
 	// has no upstream channel or latency, and is written alongside the cached
 	// usage record so the request is still visible in logs and sessions.
 	CacheHit bool `json:"cache_hit,omitempty"`
+	// Coalesced marks a request that joined an in-flight identical request
+	// (singleflight) instead of being answered from a stored cache entry. It is
+	// mutually exclusive with CacheHit: the follower replays the leader's
+	// response with zero cost, and logs/console render it as its own badge.
+	Coalesced bool `json:"coalesced,omitempty"`
 	// ClientFamily is the coarse client classification from the User-Agent.
 	ClientFamily string `json:"client_family,omitempty"`
 	// ClientUA is the caller's raw User-Agent (truncated), the evidence the

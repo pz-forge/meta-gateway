@@ -97,6 +97,14 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
+	// A crash or restart mid-delivery leaves completion_outcome='pending'
+	// forever because the finalize step never runs; sweep stale ones once at
+	// startup so logs and session statistics stay honest.
+	if swept, sweepErr := db.ProxyLog.SweepStalePendingOutcomes(15 * time.Minute); sweepErr != nil {
+		logger.Error("stale pending proxy log sweep failed", "category", "database", "error", sweepErr)
+	} else if swept > 0 {
+		logger.Info("marked stale pending proxy logs as canceled", "category", "database", "count", swept)
+	}
 
 	outboundPolicy, err := outbound.NewPolicy(outbound.Options{
 		AllowHosts:  cfg.OutboundAllowHosts,

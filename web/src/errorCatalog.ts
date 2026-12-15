@@ -143,6 +143,10 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // model, but the decision is the upstream's, so it belongs here and not in
   // "config": re-typing the Base URL would not help.
   content_blocked: "upstream_reject",
+  // The upstream's anti-probe guard flagged the request text (short probe-like
+  // prompt). The gateway fails over to another channel without cooling this
+  // one; if the prefilter was active downstream, surface the same verdict.
+  upstream_probe_blocked: "upstream_reject",
 
   // — The upstream the caller named is not usable —
   // The console's 试调 and the health probes pin one row. Every one of these

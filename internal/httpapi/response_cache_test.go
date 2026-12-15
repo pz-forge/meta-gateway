@@ -233,7 +233,7 @@ func TestResponseCacheCoalescesConcurrentRequests(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	base, token, _ := setupServerWithConfig(t, srv.URL, func(cfg *config.Config) {
+	base, token, db := setupServerWithConfig(t, srv.URL, func(cfg *config.Config) {
 		cfg.RelayResponseCacheSeconds = 60
 		cfg.RelayRequestCoalesce = true
 	})
@@ -260,7 +260,7 @@ func TestResponseCacheCoalescesConcurrentRequests(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	close(release)
 
-	hits, misses := 0, 0
+	hits, coalesced, misses := 0, 0, 0
 	for i := 0; i < n; i++ {
 		r := <-out
 		if r.err != nil {
@@ -269,6 +269,11 @@ func TestResponseCacheCoalescesConcurrentRequests(t *testing.T) {
 		switch r.header.Get("X-Meta-Cache") {
 		case "HIT":
 			hits++
+		case "COALESCED":
+			if age := r.header.Get("X-Meta-Cache-Age"); age != "" {
+				t.Fatalf("COALESCED response must not carry X-Meta-Cache-Age, got %q", age)
+			}
+			coalesced++
 		case "MISS":
 			misses++
 		}
@@ -276,8 +281,60 @@ func TestResponseCacheCoalescesConcurrentRequests(t *testing.T) {
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("upstream calls = %d, want 1 (concurrent identical requests should coalesce)", got)
 	}
-	if misses != 1 || hits != n-1 {
-		t.Fatalf("hits=%d misses=%d, want hits=%d misses=1", hits, misses, n-1)
+	if misses != 1 || coalesced != n-1 || hits != 0 {
+		t.Fatalf("misses=%d coalesced=%d hits=%d, want misses=1 coalesced=%d hits=0", misses, coalesced, hits, n-1)
+	}
+	// The console stats and proxy logs keep coalesced separate from cache hits.
+	status, raw := adminGetV415(t, base+"/admin/response-cache/stats")
+	if status != http.StatusOK {
+		t.Fatalf("stats status=%d raw=%s", status, raw)
+	}
+	var stats struct {
+		Hits      uint64 `json:"hits"`
+		Coalesced uint64 `json:"coalesced"`
+	}
+	if err := json.Unmarshal(raw, &stats); err != nil {
+		t.Fatalf("decode stats: %v raw=%s", err, raw)
+	}
+	if stats.Hits != 0 || stats.Coalesced != n-1 {
+		t.Fatalf("stats hits=%d coalesced=%d, want 0/%d", stats.Hits, stats.Coalesced, n-1)
+	}
+	var coalescedLogs int
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if err := db.QueryRow("SELECT COUNT(*) FROM proxy_logs WHERE coalesced = 1").Scan(&coalescedLogs); err == nil && coalescedLogs == n-1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("coalesced proxy log count = %d, want %d", coalescedLogs, n-1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var hitLogs int
+	if err := db.QueryRow("SELECT COUNT(*) FROM proxy_logs WHERE cache_hit = 1").Scan(&hitLogs); err != nil {
+		t.Fatal(err)
+	}
+	if hitLogs != 0 {
+		t.Fatalf("cache_hit proxy log count = %d, want 0", hitLogs)
+	}
+	status, raw = adminGetV415(t, base+"/admin/proxy-logs?coalesced=1&limit=10")
+	if status != http.StatusOK {
+		t.Fatalf("proxy-logs coalesced status=%d raw=%s", status, raw)
+	}
+	var listed []struct {
+		Coalesced bool `json:"coalesced"`
+		CacheHit  bool `json:"cache_hit"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatalf("decode logs: %v raw=%s", err, raw)
+	}
+	if len(listed) != n-1 {
+		t.Fatalf("coalesced filter returned %d rows, want %d", len(listed), n-1)
+	}
+	for _, row := range listed {
+		if !row.Coalesced || row.CacheHit {
+			t.Fatalf("coalesced filter row = %+v", row)
+		}
 	}
 }
 

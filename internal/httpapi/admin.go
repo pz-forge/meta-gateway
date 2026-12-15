@@ -278,6 +278,8 @@ func (h *AdminHandler) Register(r chi.Router) {
 	r.Get("/model-pricing", h.modelPricing)
 	r.Get("/model-pricing/batch", h.modelPricingBatch)
 	r.Get("/model-pricing/unmatched", h.unmatchedCatalogModels)
+	r.Get("/usage/billing-summary", h.usageBillingSummary)
+	r.Post("/usage/estimate-backfill", h.backfillUsageEstimates)
 	r.Get("/channels/{id}/diagnostics", h.channelDiagnostics)
 	r.Get("/billing-rule", h.billingRule)
 	r.Put("/billing-rule", h.saveBillingRule)
@@ -386,6 +388,8 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	cacheHitRaw := strings.ToLower(strings.TrimSpace(query.Get("cache_hit")))
 	cacheHitOnly := cacheHitRaw == "1" || cacheHitRaw == "true"
+	coalescedRaw := strings.ToLower(strings.TrimSpace(query.Get("coalesced")))
+	coalescedOnly := coalescedRaw == "1" || coalescedRaw == "true"
 	logs, err := h.db.ProxyLog.ListFilter(store.ProxyLogFilter{
 		SiteID:            siteID,
 		ChannelID:         channelID,
@@ -395,6 +399,7 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 		Status:            status,
 		FailedOnly:        failedOnly,
 		CacheHitOnly:      cacheHitOnly,
+		CoalescedOnly:     coalescedOnly,
 		UpstreamRequestID: upstreamRequestID,
 		BeforeID:          beforeID,
 		Since:             since,

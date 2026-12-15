@@ -97,6 +97,9 @@ func classifyForChannel(result *relay.Result, cfg domain.RetryConfig) (string, b
 	}
 	category := fmt.Sprintf("upstream_status_%d", result.StatusCode)
 	text := upstreamErrorText(result)
+	if isProbeBlockedError(result.StatusCode, text) {
+		return "upstream_probe_blocked", true
+	}
 	if isAccountLevelError(result.StatusCode, text) {
 		return "account_error", true
 	}
@@ -135,6 +138,30 @@ func isAccountLevelError(status int, text string) bool {
 		"credit balance is too low", "余额不足", "额度不足", "额度已用尽",
 		"预扣费额度失败", "免费请求额度", "free request quota",
 		"link_required", "account suspended", "account disabled",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProbeBlockedError reports whether the upstream rejected the request because
+// its anti-probe guard flagged the message text (short probe-like prompts such
+// as "ping"/"hi"). The block is specific to the request payload rather than the
+// channel's account, so the walk fails over to another channel without cooling
+// or disabling this one.
+func isProbeBlockedError(status int, text string) bool {
+	if status < 400 || status > 499 {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"anti_probe_blocked", "anti-probe", "probe_blocked", "probe blocked",
+		"反测活", "测活关键词", "测活拦截",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

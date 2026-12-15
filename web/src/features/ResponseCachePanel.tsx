@@ -88,6 +88,11 @@ export function ResponseCachePanel() {
             </span>
           </div>
           <div className="response-cache-stat">
+            <span className="response-cache-value">{data?.coalesced ?? 0}</span>
+            <span className="response-cache-label">{t("cache.coalesced")}</span>
+            <span className="response-cache-hint">{t("cache.coalescedHint")}</span>
+          </div>
+          <div className="response-cache-stat">
             <span className="response-cache-value">
               {formatTokens(data?.saved_total_tokens ?? 0)}
             </span>

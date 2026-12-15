@@ -34,6 +34,11 @@ export function CatalogUnmatchedPanel() {
           {items.map((item) => (
             <div key={item.model} className="channel-rate-limit-row">
               <code>{item.model}</code>
+              {item.requested_models && item.requested_models.length > 0 ? (
+                <span className="muted small">
+                  {t("pricingUnmatched.requestedModels")}: {item.requested_models.join(" / ")}
+                </span>
+              ) : null}
               <span>
                 {t("pricingUnmatched.requests")}: {item.requests}
               </span>

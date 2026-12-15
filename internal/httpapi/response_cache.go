@@ -50,14 +50,16 @@ type responseCache struct {
 	// may not expect a sampled request to be served from memory.
 	allowSampling bool
 	now           func() time.Time
-	// Lifetime counters for the admin stats surface. hits counts replays
-	// (direct hits plus singleflight follower replays); misses counts
+	// Lifetime counters for the admin stats surface. hits counts direct cache
+	// replays only; coalesced counts singleflight followers answered from an
+	// in-flight leader without hitting the stored cache; misses counts
 	// cache-eligible requests that had to call upstream. saved* accumulates
 	// the token usage the cached response originally billed to upstream, i.e.
-	// an estimate of what a hit avoided. skipped* explains why requests
-	// bypassed the cache. All reset on process restart; startedAt records when
-	// this generation of counters began.
+	// an estimate of what a hit/coalesced replay avoided. skipped* explains why
+	// requests bypassed the cache. All reset on process restart; startedAt
+	// records when this generation of counters began.
 	hits                  uint64
+	coalesced             uint64
 	misses                uint64
 	savedPromptTokens     uint64
 	savedCompletionTokens uint64
@@ -231,11 +233,26 @@ func (h *RelayHandler) handleClearResponseCache(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "cleared": cleared})
 }
 
-// recordHit credits one cache replay (direct hit or singleflight follower
-// replay) along with the token usage the cached response originally consumed.
+// recordHit credits one direct cache replay along with the token usage the
+// cached response originally consumed.
 func (c *responseCache) recordHit(promptTokens, completionTokens int) {
 	c.mu.Lock()
 	c.hits++
+	if promptTokens > 0 {
+		c.savedPromptTokens += uint64(promptTokens)
+	}
+	if completionTokens > 0 {
+		c.savedCompletionTokens += uint64(completionTokens)
+	}
+	c.mu.Unlock()
+}
+
+// recordCoalesced credits one singleflight follower replay. It is tracked
+// separately from hits so the console can tell a stored-cache hit from a
+// concurrent request that simply rode along with an in-flight leader.
+func (c *responseCache) recordCoalesced(promptTokens, completionTokens int) {
+	c.mu.Lock()
+	c.coalesced++
 	if promptTokens > 0 {
 		c.savedPromptTokens += uint64(promptTokens)
 	}
@@ -278,6 +295,7 @@ type responseCacheStats struct {
 	Entries               int     `json:"entries"`
 	MaxEntries            int     `json:"max_entries"`
 	Hits                  uint64  `json:"hits"`
+	Coalesced             uint64  `json:"coalesced"`
 	Misses                uint64  `json:"misses"`
 	HitRate               float64 `json:"hit_rate"`
 	SavedPromptTokens     uint64  `json:"saved_prompt_tokens"`
@@ -308,6 +326,7 @@ func (c *responseCache) snapshot() responseCacheStats {
 		Entries:               len(c.entries),
 		MaxEntries:            c.maxEntries,
 		Hits:                  c.hits,
+		Coalesced:             c.coalesced,
 		Misses:                c.misses,
 		HitRate:               hitRate,
 		SavedPromptTokens:     c.savedPromptTokens,
@@ -551,28 +570,43 @@ func (w *cacheCaptureWriter) Flush() {
 func (w *cacheCaptureWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // replayCachedResponse writes a stored entry to the client and books it as a
-// zero-token cached hit. It is shared by the plain cache-hit path and by
-// singleflight followers that waited on a leader's call.
-func (h *RelayHandler) replayCachedResponse(w http.ResponseWriter, req proxy.Request, entry *responseCacheEntry) {
-	w.Header().Set("X-Meta-Cache", "HIT")
-	w.Header().Set("X-Meta-Cache-Age", strconv.Itoa(int(time.Since(entry.storedAt).Seconds())))
+// zero-token cached response. It is shared by the plain cache-hit path
+// (coalesced=false, X-Meta-Cache: HIT plus age) and by singleflight followers
+// that waited on a leader's call (coalesced=true, X-Meta-Cache: COALESCED
+// without age, counted under coalesced rather than hits).
+func (h *RelayHandler) replayCachedResponse(w http.ResponseWriter, req proxy.Request, entry *responseCacheEntry, coalesced bool) {
+	if coalesced {
+		w.Header().Set("X-Meta-Cache", "COALESCED")
+	} else {
+		w.Header().Set("X-Meta-Cache", "HIT")
+		w.Header().Set("X-Meta-Cache-Age", strconv.Itoa(int(time.Since(entry.storedAt).Seconds())))
+	}
 	if entry.contentType != "" {
 		w.Header().Set("Content-Type", entry.contentType)
 	}
 	w.WriteHeader(entry.status)
 	_, _ = w.Write(entry.body)
-	h.recordCacheResult("hit")
-	if h.responseCache != nil {
-		h.responseCache.recordHit(entry.promptTokens, entry.completionTokens)
+	if coalesced {
+		h.recordCacheResult("coalesced")
+		if h.responseCache != nil {
+			h.responseCache.recordCoalesced(entry.promptTokens, entry.completionTokens)
+		}
+	} else {
+		h.recordCacheResult("hit")
+		if h.responseCache != nil {
+			h.responseCache.recordHit(entry.promptTokens, entry.completionTokens)
+		}
 	}
-	h.recordCachedUsage(req, entry.status)
+	h.recordCachedUsage(req, entry.status, coalesced)
 }
 
-// recordCachedUsage books a cache hit as a zero-token, zero-cost usage row
+// recordCachedUsage books a cache replay as a zero-token, zero-cost usage row
 // marked billing_status="cached". The request shows up in the ledger (so the
 // dashboard still counts it) but is never charged, since upstream was not
 // called. A failure here must not break the replay the client already got.
-func (h *RelayHandler) recordCachedUsage(req proxy.Request, status int) {
+// coalesced marks the proxy log row as a singleflight follower rather than a
+// stored-cache hit.
+func (h *RelayHandler) recordCachedUsage(req proxy.Request, status int, coalesced bool) {
 	if h == nil || h.db == nil {
 		return
 	}
@@ -602,7 +636,8 @@ func (h *RelayHandler) recordCachedUsage(req proxy.Request, status int) {
 			SessionKey:        req.SessionKey,
 			DownstreamKeyID:   req.DownstreamKeyID,
 			CompletionOutcome: "ok",
-			CacheHit:          true,
+			CacheHit:          !coalesced,
+			Coalesced:         coalesced,
 		}
 		if _, err := h.db.ProxyLog.Insert(entry); err != nil {
 			log.Printf("httpapi: record cached proxy log request_id=%s: %v", req.RequestID, err)

@@ -990,7 +990,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		if ttl > 0 {
 			key := responseCacheKey(openAIPath, body)
 			if entry, ok := h.responseCache.get(key); ok {
-				h.replayCachedResponse(w, proxyReq, entry)
+				h.replayCachedResponse(w, proxyReq, entry, false)
 				return
 			}
 			cacheKey, cacheTTL = key, ttl
@@ -1002,7 +1002,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 				if call, leader := h.responseCache.begin(key); leader {
 					defer func() { h.responseCache.finish(key, call, cachedEntry) }()
 				} else if entry, ok := h.responseCache.wait(r.Context(), call); ok {
-					h.replayCachedResponse(w, proxyReq, entry)
+					h.replayCachedResponse(w, proxyReq, entry, true)
 					return
 				}
 			}

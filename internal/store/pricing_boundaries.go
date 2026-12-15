@@ -389,14 +389,20 @@ func isModelTokenRune(r rune) bool {
 
 // CatalogUnmatchedModel describes an upstream model seen recently whose name
 // has no usable reference quote in the catalog even after variant matching.
+// RequestedModels lists the route/downstream aliases that forwarded to it, so
+// an operator can tell 大肥鱼 (alias) from its real upstream model.
 type CatalogUnmatchedModel struct {
-	Model    string `json:"model"`
-	Requests int64  `json:"requests"`
-	LastSeen string `json:"last_seen,omitempty"`
+	Model           string   `json:"model"`
+	RequestedModels []string `json:"requested_models,omitempty"`
+	Requests        int64    `json:"requests"`
+	LastSeen        string   `json:"last_seen,omitempty"`
 }
 
-// UnmatchedCatalogModels aggregates recent proxy log models and returns the
-// busiest ones that still cannot be matched to a catalog reference quote.
+// UnmatchedCatalogModels aggregates recent proxy logs by *effective* upstream
+// model (upstream_model when recorded, otherwise the requested model) and
+// returns the busiest ones that still cannot be matched to a catalog reference
+// quote. Aggregating by the requested model would misreport route aliases as
+// unmatched even though their upstream model prices fine.
 func (db *DB) UnmatchedCatalogModels(days, limit int) ([]CatalogUnmatchedModel, error) {
 	if days <= 0 {
 		days = 7
@@ -410,9 +416,14 @@ func (db *DB) UnmatchedCatalogModels(days, limit int) ([]CatalogUnmatchedModel, 
 	if limit > 50 {
 		limit = 50
 	}
-	rows, err := db.Query(`SELECT model, COUNT(*) AS c, MAX(created_at) AS last_seen FROM proxy_logs
-		WHERE created_at >= datetime('now', ?) AND model <> ''
-		GROUP BY model ORDER BY c DESC, model LIMIT 200`, fmt.Sprintf("-%d days", days))
+	rows, err := db.Query(`SELECT effective, COUNT(*) AS c, MAX(created_at) AS last_seen, GROUP_CONCAT(DISTINCT requested) AS aliases
+		FROM (
+			SELECT CASE WHEN COALESCE(upstream_model, '') <> '' THEN upstream_model ELSE model END AS effective,
+			       model AS requested, created_at
+			FROM proxy_logs
+			WHERE created_at >= datetime('now', ?) AND model <> ''
+		)
+		GROUP BY effective ORDER BY c DESC, effective LIMIT 200`, fmt.Sprintf("-%d days", days))
 	if err != nil {
 		return nil, err
 	}
@@ -421,11 +432,12 @@ func (db *DB) UnmatchedCatalogModels(days, limit int) ([]CatalogUnmatchedModel, 
 		model    string
 		requests int64
 		lastSeen string
+		aliases  string
 	}
 	var candidates []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.model, &r.requests, &r.lastSeen); err != nil {
+		if err := rows.Scan(&r.model, &r.requests, &r.lastSeen, &r.aliases); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, r)
@@ -442,12 +454,37 @@ func (db *DB) UnmatchedCatalogModels(days, limit int) ([]CatalogUnmatchedModel, 
 		if quote != nil {
 			continue
 		}
-		out = append(out, CatalogUnmatchedModel{Model: c.model, Requests: c.requests, LastSeen: c.lastSeen})
+		item := CatalogUnmatchedModel{Model: c.model, Requests: c.requests, LastSeen: c.lastSeen}
+		if aliases := splitDistinctAliases(c.aliases); len(aliases) > 0 {
+			item.RequestedModels = aliases
+		}
+		out = append(out, item)
 		if len(out) >= limit {
 			break
 		}
 	}
 	return out, nil
+}
+
+func splitDistinctAliases(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, 4)
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ResolveBillingLayer is shared by the relay and the public price preview.

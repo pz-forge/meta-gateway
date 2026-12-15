@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 43 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 48 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -66,6 +66,11 @@
 | v4.15.0 | **推理响应头超时对齐**：`OUTBOUND_SLOW_HEADER_TIMEOUT_SECONDS`（默认 180s）长 header client；推理请求或渠道 timeout_policy 超过默认 header 超时时自动选用，普通流量仍走 60s client |
 | v4.15.0 | **缓存命中也写请求日志**：回放命中补写 `proxy_logs`（`cache_hit=1`，迁移 154）+ 日志页「缓存」标签/「仅缓存命中」筛选 + 会话聚合忽略 channel 0 |
 | v4.15.0 | **渠道超时诊断卡**：`GET /admin/channels/{id}/diagnostics` 按渠道×模型聚合 header/first-byte 超时、流中断、空响应与 p50/p95；渠道详情卡片 + 一键套用 90s/300s 模板 |
+| v4.16.0 | **未匹配参考价清单按上游模型聚合**：`COALESCE(upstream_model, model)` 分组并返回 `requested_models` 别名，修正别名误报；Dashboard 卡片显示「上游模型 + 请求别名」 |
+| v4.16.0 | **历史用量回填 + 计费覆盖率卡**：`POST /admin/usage/estimate-backfill`（幂等，只改 unpriced→estimated）+ `GET /admin/usage/billing-summary`；Dashboard 展示已结算/估算/未计价/缓存合并占比与回填按钮 |
+| v4.16.0 | **反测活拦截换渠道重试**：上游 `anti_probe_blocked`/反测活文案归类为 `upstream_probe_blocked` 并换下一个渠道重试；不冷却、不禁用渠道 |
+| v4.16.0 | **启动清理僵死 pending**：启动时把超 15 分钟的 `completion_outcome=pending` 标成 `canceled`，日志详情显式展示 pending/canceled 标签 |
+| v4.16.0 | **并发合并与缓存命中分开统计**：合并等待者 `X-Meta-Cache: COALESCED`、新增 `coalesced` 计数/日志列（迁移 155）/筛选/badge，不再计入缓存命中 |
 
 ### 探测与自动化
 
@@ -123,7 +128,7 @@ curl -s http://127.0.0.1:4000/healthz
 # {"commit":"3380c18c912b…","status":"ok","version":"v4.8.6"}
 ```
 
-GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0` / `4.13.0` / `4.14.0` / `4.15.0`（以及滚动的 `4.15`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
+GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0` / `4.13.0` / `4.14.0` / `4.15.0` / `4.16.0`（以及滚动的 `4.16`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
 
 ```bash
 IMAGE_TAG=4.8.5 sudo -E docker compose up -d --no-deps meta-gateway
@@ -234,7 +239,7 @@ Actions 跑完（约 10 分钟：先等 CI 绿，再构建多架构镜像、建 
 
 上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
-每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）、`v4.13.0`（请求参数自适应 + 正文留存/重放 + 模型级冷却 + 会话用量视角 + 限流响应头留痕）、`v4.14.0`（目录参考价估算 + SSE 终止判定 + 响应缓存可观测升级/采样开关 + 多模态能力学习 + 推理首字超时放宽/总耗时）、`v4.15.0`（目录参考价变体匹配/未匹配清单 + 4xx 错误摘要兜底 + 推理响应头超时对齐 + 缓存命中写日志 + 渠道超时诊断卡）。
+每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）、`v4.13.0`（请求参数自适应 + 正文留存/重放 + 模型级冷却 + 会话用量视角 + 限流响应头留痕）、`v4.14.0`（目录参考价估算 + SSE 终止判定 + 响应缓存可观测升级/采样开关 + 多模态能力学习 + 推理首字超时放宽/总耗时）、`v4.15.0`（目录参考价变体匹配/未匹配清单 + 4xx 错误摘要兜底 + 推理响应头超时对齐 + 缓存命中写日志 + 渠道超时诊断卡）、`v4.16.0`（未匹配清单按上游模型聚合 + 历史用量回填/计费覆盖率卡 + 反测活拦截换渠道重试 + 启动清理僵死 pending + 并发合并与缓存命中分开统计）。
 
 ---
 
