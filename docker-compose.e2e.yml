@@ -1,5 +1,8 @@
 services:
   meta-gateway:
+    # CI curls 127.0.0.1:4100; docker-compose.yml publishes on 4000 instead.
+    ports:
+      - "4100:4100"
     environment:
       OUTBOUND_ALLOW_HOSTS: mock-upstream
     depends_on:
