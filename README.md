@@ -116,7 +116,7 @@ git merge upstream/vX.Y.Z          # 冲突大概率集中在 internal/store/*.s
 合并时最常撞的两处：
 
 - **迁移编号冲突** —— 本 fork 占了 `145`~`147`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `149`）。
-- **`docker-compose.yml`** —— 端口那行是本 fork 改的，冲突时保留 `4000:4100`。
+- **`docker-compose.yml`** —— 端口 `4000:4100`、`image:` 指向 `ghcr.io/pz-forge/meta-gateway`、`UPDATE_CHECK_REPO` 指向本 fork，这三处是本 fork 改的，冲突时保留本 fork 的版本。
 
 改完照常验证，再重建：
 
@@ -127,7 +127,30 @@ go build ./... && go vet ./... && go test ./...
 
 ### 关于面板上的「一键更新」
 
-那个按钮执行的是 `docker compose pull` + `up -d`，也就是**拉 Docker Hub 的上游官方镜像**。在这个 fork 上点它会把容器换回不带补丁的官方版 —— 不是坏了，是补丁没了。要么别点，要么先确认那是你想要的。升级本 fork 只有一条路：`git pull` 之后重新 build。
+那个按钮执行的是 `docker compose pull` + `up -d --no-build`，**拉的就是 `docker-compose.yml` 里 `image:` 那一行**，所以它装的是这个 fork 自己的镜像，不是上游的。整条链路上有三样东西，缺一个都会"看着成功、其实不对"：
+
+| 环节 | 在哪 | 说明 |
+| :--- | :--- | :--- |
+| 出镜像 | `.github/workflows/fork-image.yml` | 推 `v*` tag 才打 `:latest` / `:X.Y.Z` 并建 GitHub Release；推 master 只打 `:sha-xxxx`，`VERSION=dev`，永远不会成为一键更新的目标 |
+| 检查更新 | `UPDATE_CHECK_REPO`（默认 `pz-forge/meta-gateway`） | 面板拿它去问 GitHub「有没有新版本」。指向上游的话会提示上游版本号、拉下来却是本 fork 的镜像，所以默认已经指到本 fork |
+| 拉取执行 | `compose-updater` 侧车 | 只跑 `compose pull` + `up -d`，不认识镜像名，也不看版本号 |
+
+发一个版本：
+
+```bash
+git tag v4.8.4 && git push origin v4.8.4
+```
+
+Actions 跑完（约 10 分钟）后，面板出现 v4.8.4，点更新 → 拉 `ghcr.io/pz-forge/meta-gateway:latest` → 重建容器，`/healthz` 的 `version` 变成 `v4.8.4`。
+
+第一次要手动做两件事，之后就不用了：
+
+- **让 GHCR 包能被匿名拉**。workflow 用 `GITHUB_TOKEN` 推，推上去的包默认 private —— 去仓库的 Packages 页面把 `meta-gateway` 的可见性改成 public。（或在那台机器上 `docker login ghcr.io` 一次，但那要把凭据放进生产，不推荐。）
+- **首次切换镜像要手动 `docker compose pull && docker compose up -d`**：compose 里 `image:` 换了，侧车不会自己发现。之后就都能用按钮了。
+
+不想用 GitHub Actions 也行：`image:` 指到你自己的仓库，本地 `docker build` 再 `docker tag` / `docker push` 同样成立 —— 按钮只认 `image:` 这一行。
+
+上游的 `.github/workflows/release.yml`（推 Docker Hub、打 tag 建 Release）在本 fork 里删掉了：它要 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 两个 secret，fork 里没有，推 tag 只会得到一次失败的运行；职责由 `fork-image.yml` 接过去。
 
 ---
 
@@ -136,11 +159,13 @@ go build ./... && go vet ./... && go test ./...
 每次重建前打一个 tag，出问题直接切回去：
 
 ```bash
-sudo docker tag zichuanlan/meta-gateway:latest \
-  zichuanlan/meta-gateway:rollback-$(date +%Y%m%d-%H%M)
+REPO=ghcr.io/pz-forge/meta-gateway   # 换镜像前的旧快照在 zichuanlan/meta-gateway 名下
+sudo docker tag "$REPO:latest" "$REPO:rollback-$(date +%Y%m%d-%H%M)"
 ```
 
 回滚就是把 `IMAGE_TAG` 指到那个 tag 再 `up -d`。注意**迁移不会回退**：库里的 `schema_migrations` 记着已经加过的列，回滚镜像后新列还在，只是旧代码不读它 —— 通常无害，但要心里有数。
+
+下表里的旧快照都在 `zichuanlan/meta-gateway` 名下；`image:` 换成 ghcr 之后想用它们回滚，先补一个同名的 tag（`sudo docker tag zichuanlan/meta-gateway:rollback-xxx ghcr.io/pz-forge/meta-gateway:rollback-xxx`），或者把 `image:` 临时指回 `zichuanlan/meta-gateway`。
 
 现有的锚点（都是重建前的快照，按加补丁的顺序）：
 

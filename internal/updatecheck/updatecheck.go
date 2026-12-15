@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,13 +21,29 @@ import (
 )
 
 const (
-	// Repo is the GitHub slug queried for the latest release.
-	Repo = "ZiChuanLan/meta-gateway"
+	// DefaultRepo is the GitHub slug queried when the deployment does not name
+	// its own.
+	DefaultRepo = "ZiChuanLan/meta-gateway"
 	// defaultTimeout bounds a single GitHub API call.
 	defaultTimeout = 5 * time.Second
 	// DefaultInterval is both the background cadence and the cache TTL.
 	DefaultInterval = time.Hour
 )
+
+// Repo is the GitHub slug queried for the latest release.
+//
+// A fork that publishes its own images and releases points this at its own
+// repository with UPDATE_CHECK_REPO: the check then offers the builds the
+// deployment can actually install. Left unset it stays on upstream, so a
+// deployment that upgrades by tracking upstream behaves exactly as before.
+var Repo = defaultRepo()
+
+func defaultRepo() string {
+	if slug := strings.TrimSpace(os.Getenv("UPDATE_CHECK_REPO")); slug != "" {
+		return slug
+	}
+	return DefaultRepo
+}
 
 // Status is the cached outcome of the most recent comparison.
 type Status struct {

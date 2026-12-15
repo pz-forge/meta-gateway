@@ -1,15 +1,18 @@
 services:
   meta-gateway:
-    # Published image on Docker Hub; `docker compose pull` upgrades to it
-    # while `docker compose build` still builds locally. Local builds report
-    # "dev" unless VERSION/COMMIT are supplied, e.g.
+    # Image published by this fork's own workflow (.github/workflows/fork-image.yml):
+    # pushing a v* tag builds ghcr.io/pz-forge/meta-gateway and cuts a GitHub
+    # Release, so `docker compose pull` -- which is what the one-click update runs
+    # -- upgrades to this fork's code instead of upstream's Docker Hub tag.
+    # `docker compose build` still builds locally; local builds report "dev"
+    # unless VERSION/COMMIT are supplied, e.g.
     #   VERSION=v2.5.2 COMMIT=<sha> docker compose build
     build:
       context: .
       args:
         VERSION: ${VERSION:-dev}
         COMMIT: ${COMMIT:-unknown}
-    image: zichuanlan/meta-gateway:${IMAGE_TAG:-latest}
+    image: ghcr.io/pz-forge/meta-gateway:${IMAGE_TAG:-latest}
     init: true
     ports:
       # Deployment picks the host port; production here runs behind 4000.
@@ -24,6 +27,11 @@ services:
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
       NO_PROXY: "${NO_PROXY:-127.0.0.1,localhost}"
       SELFUPDATE_TRACK_TAG: "${IMAGE_TAG:-latest}"
+      # Which GitHub repository the console's "new version available" check
+      # reads. Defaults to this fork so the offered release is one whose image
+      # this deployment can actually pull; set it to ZiChuanLan/meta-gateway to
+      # track upstream releases again.
+      UPDATE_CHECK_REPO: "${UPDATE_CHECK_REPO:-pz-forge/meta-gateway}"
       WATCHTOWER_TOKEN: "${WATCHTOWER_TOKEN:-meta-gateway-local-update}"
       ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
       ADMIN_TOKEN: "${ADMIN_TOKEN:?ADMIN_TOKEN is required}"

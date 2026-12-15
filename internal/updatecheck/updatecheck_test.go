@@ -148,3 +148,17 @@ func TestDisabledRefreshNeverFetches(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRepoFollowsEnvOverride(t *testing.T) {
+	t.Setenv("UPDATE_CHECK_REPO", " pz-forge/meta-gateway ")
+	if got := defaultRepo(); got != "pz-forge/meta-gateway" {
+		t.Fatalf("defaultRepo() = %q, want pz-forge/meta-gateway", got)
+	}
+}
+
+func TestRepoFallsBackToUpstream(t *testing.T) {
+	t.Setenv("UPDATE_CHECK_REPO", "  ")
+	if got := defaultRepo(); got != DefaultRepo {
+		t.Fatalf("defaultRepo() = %q, want %q", got, DefaultRepo)
+	}
+}
