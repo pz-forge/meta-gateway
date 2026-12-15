@@ -139,6 +139,63 @@ func (s *DB) DecisionSnapshotForAttempt(requestID string, attempt int) (*Decisio
 	return snap, nil
 }
 
+// CompressLegacyDecisionSnapshots rewrites existing plain-JSON snapshot rows
+// above the compression threshold in place. Rows written before transparent
+// compression existed can be tens of megabytes per day; gzipping them frees
+// pages for the maintenance VACUUM to reclaim. The pass is idempotent: rows
+// that already start with the gzip magic are skipped.
+func (s *DB) CompressLegacyDecisionSnapshots() (int64, error) {
+	rows, err := s.Query(
+		`SELECT id, payload FROM decision_snapshots WHERE LENGTH(payload) >= ? AND substr(payload, 1, 2) <> x'1f8b'`,
+		decisionSnapshotCompressMinBytes,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("legacy snapshot scan: %w", err)
+	}
+	type pending struct {
+		id      int64
+		payload []byte
+	}
+	var updates []pending
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("legacy snapshot scan row: %w", err)
+		}
+		if len(raw) >= 2 && raw[0] == gzipMagic0 && raw[1] == gzipMagic1 {
+			continue
+		}
+		compressed := encodeSnapshotPayload(raw)
+		if len(compressed) >= len(raw) {
+			continue
+		}
+		updates = append(updates, pending{id: id, payload: compressed})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("legacy snapshot scan: %w", err)
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+	tx, err := s.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("legacy snapshot compress begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE decision_snapshots SET payload = ? WHERE id = ?`, u.payload, u.id); err != nil {
+			return 0, fmt.Errorf("legacy snapshot compress %d: %w", u.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("legacy snapshot compress commit: %w", err)
+	}
+	return int64(len(updates)), nil
+}
+
 // PruneDecisionSnapshots deletes snapshots older than retentionDays.
 func (s *DB) PruneDecisionSnapshots(retentionDays int) (int, error) {
 	if retentionDays <= 0 {

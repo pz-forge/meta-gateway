@@ -3369,6 +3369,8 @@ export const en: Dict = {
   "ops.alertRules.recentEmpty": "No alerts fired yet.",
   "ops.alertRules.delivered": "Delivered",
   "ops.alertRules.notDelivered": "Not delivered",
+  "ops.alertRules.recentFilter": "Filter alerts by rule",
+  "ops.alertRules.recentAll": "All rules",
   "ops.alertRules.deleteTitle": "Delete alert rule",
   "ops.alertRules.deleteConfirm":
     "This alert rule will be removed and you will stop being notified when its metric crosses the threshold. This cannot be undone.",
@@ -3381,6 +3383,9 @@ export const en: Dict = {
   "ops.alertRules.window": "Window (s)",
   "ops.alertRules.sustained": "Sustained (s)",
   "ops.alertRules.cooldown": "Cooldown (s)",
+  "ops.alertRules.repeatAfter": "Repeat interval (s)",
+  "ops.alertRules.repeatAfterHint":
+    "0 = notify again every cooldown. If > 0, an unchanged alert (same content as last event) waits this long before repeating; changed content still follows the cooldown.",
   "ops.guard.title": "Sensitive prompt guards",
   "ops.guard.lede": "Regex rules for the string values in chat bodies.",
   "ops.guard.hint":

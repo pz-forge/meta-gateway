@@ -42,7 +42,7 @@ func TestFiredAlertEventPersistedAndCooldownRestored(t *testing.T) {
 		t.Fatalf("alerts fired = %d, want 1", len(rec.alerts))
 	}
 
-	events, err := db.ListAlertEvents(10)
+	events, err := db.ListAlertEvents(10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestFiredAlertEventPersistedAndCooldownRestored(t *testing.T) {
 	if len(rec2.alerts) != 1 {
 		t.Fatalf("alert did not re-fire after restored cooldown: %d", len(rec2.alerts))
 	}
-	events, err = db.ListAlertEvents(10)
+	events, err = db.ListAlertEvents(10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -340,6 +340,11 @@ func (s *Service) RecordUsage(req Request, channelID int64, status int, tokens u
 		}
 	}
 	record.Cost, record.BillingStatus, record.BillingEvidence = s.billingDecision(req, tokens)
+	if record.BillingStatus == "unpriced" && total <= 0 {
+		// Zero-token records carry no chargeable usage; settle them at zero so
+		// the unpriced coverage metric does not get pinned by them forever.
+		record.Cost, record.BillingStatus, record.BillingEvidence = 0, "settled", `{"zero_tokens":true}`
+	}
 	// Usage row, downstream-key quota increment, and proxy-log token backfill
 	// commit in one transaction (store.RecordRelayUsage), so a partial failure
 	// can never leave metered usage without its quota charge.

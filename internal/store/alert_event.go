@@ -54,16 +54,25 @@ func (s *DB) InsertAlertEvent(ev *AlertEvent) error {
 	return nil
 }
 
-// ListAlertEvents returns the most recent fired alerts, newest first.
-func (s *DB) ListAlertEvents(limit int) ([]AlertEvent, error) {
+// ListAlertEvents returns the most recent fired alerts, newest first. When
+// ruleID > 0 the result is filtered to that rule.
+func (s *DB) ListAlertEvents(limit int, ruleID int64) ([]AlertEvent, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
-	rows, err := s.Query(`SELECT id, rule_id, rule_name, metric, operator, value, threshold, level, message, fired_at, delivered, delivery_error
-		FROM alert_events ORDER BY fired_at DESC, id DESC LIMIT ?`, limit)
+	query := `SELECT id, rule_id, rule_name, metric, operator, value, threshold, level, message, fired_at, delivered, delivery_error
+		FROM alert_events`
+	var args []any
+	if ruleID > 0 {
+		query += ` WHERE rule_id = ?`
+		args = append(args, ruleID)
+	}
+	query += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +110,33 @@ func (s *DB) LatestAlertEventTimes() (map[int64]time.Time, error) {
 		}
 		if t := parseAlertEventTime(fired); !t.IsZero() {
 			out[ruleID] = t
+		}
+	}
+	return out, rows.Err()
+}
+
+// LatestAlertEvents returns the most recent event per rule (by insert order),
+// used to suppress repeat notifications when an alert's content is unchanged.
+func (s *DB) LatestAlertEvents() (map[int64]AlertEvent, error) {
+	rows, err := s.Query(`SELECT id, rule_id, rule_name, metric, operator, value, threshold, level, message, fired_at, delivered, delivery_error
+		FROM alert_events ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]AlertEvent)
+	for rows.Next() {
+		var ev AlertEvent
+		var fired string
+		var delivered int
+		if err := rows.Scan(&ev.ID, &ev.RuleID, &ev.RuleName, &ev.Metric, &ev.Operator, &ev.Value,
+			&ev.Threshold, &ev.Level, &ev.Message, &fired, &delivered, &ev.DeliveryError); err != nil {
+			return nil, err
+		}
+		ev.FiredAt = parseAlertEventTime(fired)
+		ev.Delivered = delivered != 0
+		if _, seen := out[ev.RuleID]; !seen {
+			out[ev.RuleID] = ev
 		}
 	}
 	return out, rows.Err()

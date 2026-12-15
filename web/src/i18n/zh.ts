@@ -3124,6 +3124,8 @@ export const zh: Dict = {
   "ops.alertRules.recentEmpty": "还没有触发过告警。",
   "ops.alertRules.delivered": "已发送",
   "ops.alertRules.notDelivered": "未发送",
+  "ops.alertRules.recentFilter": "按规则筛选告警",
+  "ops.alertRules.recentAll": "全部规则",
   "ops.alertRules.deleteTitle": "删除告警规则",
   "ops.alertRules.deleteConfirm": "删除后该指标越过阈值时不再通知。此操作不可恢复。",
   "ops.alertRules.add": "添加规则",
@@ -3135,6 +3137,9 @@ export const zh: Dict = {
   "ops.alertRules.window": "窗口（秒）",
   "ops.alertRules.sustained": "持续（秒）",
   "ops.alertRules.cooldown": "冷却（秒）",
+  "ops.alertRules.repeatAfter": "重复通知间隔（秒）",
+  "ops.alertRules.repeatAfterHint":
+    "0 = 每次冷却结束就重复通知；大于 0 时，告警内容与上次完全相同时要等这么久才再次通知，内容变化仍按冷却间隔。",
   "ops.guard.title": "敏感 prompt 保护",
   "ops.guard.lede": "对对话体里的字符串值应用正则规则。",
   "ops.guard.hint": "mask 替换命中内容，reject 直接拒绝请求（400），exclude 命中时跳过指定渠道。",

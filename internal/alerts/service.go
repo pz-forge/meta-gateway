@@ -69,6 +69,9 @@ type Service struct {
 	sustainedSince map[int64]time.Time
 	// lastFiredAt tracks per-rule cooldown expiry.
 	lastFiredAt map[int64]time.Time
+	// lastEvent tracks the most recent persisted event per rule so identical
+	// repeats can follow repeat_after_seconds instead of the shorter cooldown.
+	lastEvent map[int64]store.AlertEvent
 }
 
 // New creates the evaluator. notifier may be nil (rules still evaluate, but
@@ -80,6 +83,7 @@ func New(db *store.DB, notifier delivery) *Service {
 		now:            time.Now,
 		sustainedSince: make(map[int64]time.Time),
 		lastFiredAt:    make(map[int64]time.Time),
+		lastEvent:      make(map[int64]store.AlertEvent),
 	}
 	// Restore per-rule cooldown from persisted events so a restart does not
 	// re-fire alerts that were just delivered.
@@ -90,6 +94,11 @@ func New(db *store.DB, notifier delivery) *Service {
 			for ruleID, firedAt := range times {
 				svc.lastFiredAt[ruleID] = firedAt
 			}
+		}
+		if events, err := db.LatestAlertEvents(); err != nil {
+			log.Printf("alerts: restore last event state: %v", err)
+		} else {
+			svc.lastEvent = events
 		}
 	}
 	return svc
@@ -130,11 +139,22 @@ func (s *Service) Tick(ctx context.Context) {
 			continue
 		}
 		// Sustained reached: respect the per-rule cooldown.
-		if last, fired := s.lastFiredAt[rule.ID]; fired && now.Sub(last) < time.Duration(rule.CooldownSeconds)*time.Second {
+		last, fired := s.lastFiredAt[rule.ID]
+		if fired && now.Sub(last) < time.Duration(rule.CooldownSeconds)*time.Second {
 			continue
 		}
-		s.lastFiredAt[rule.ID] = now
 		message := s.alertMessage(rule, value)
+		// Optional repeat suppression: when the rendered alert is unchanged
+		// from the previous event, wait repeat_after_seconds before notifying
+		// again. Changed detail/value crosses the normal cooldown path.
+		if rule.RepeatAfterSeconds > 0 && fired {
+			if lastEv, ok := s.lastEvent[rule.ID]; ok && lastEv.Message == message {
+				if now.Sub(last) < time.Duration(rule.RepeatAfterSeconds)*time.Second {
+					continue
+				}
+			}
+		}
+		s.lastFiredAt[rule.ID] = now
 		delivered := false
 		deliveryErr := ""
 		if s.notifier != nil {
@@ -160,6 +180,8 @@ func (s *Service) Tick(ctx context.Context) {
 		}
 		if err := s.db.InsertAlertEvent(event); err != nil {
 			log.Printf("alerts: record event for rule %q: %v", rule.Name, err)
+		} else {
+			s.lastEvent[rule.ID] = *event
 		}
 		log.Printf("alerts: rule %q fired metric=%s value=%.3f threshold=%s %.3f delivered=%v",
 			rule.Name, rule.Metric, value, rule.Operator, rule.Threshold, delivered)
@@ -555,6 +577,12 @@ func ValidateRule(r *store.AlertRule) error {
 	}
 	if r.WindowSeconds > 24*3600*30 {
 		return fmt.Errorf("window_seconds too large (max 30 days)")
+	}
+	if r.RepeatAfterSeconds < 0 {
+		return fmt.Errorf("repeat_after_seconds must be >= 0")
+	}
+	if r.RepeatAfterSeconds > 24*3600*30 {
+		return fmt.Errorf("repeat_after_seconds too large (max 30 days)")
 	}
 	return nil
 }

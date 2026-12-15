@@ -17,9 +17,10 @@ function AlertRulesPanel() {
     queryKey: ["alert-rules"],
     queryFn: ({ signal }) => service.alertRules(signal),
   });
+  const [eventRule, setEventRule] = useState(0);
   const eventsQuery = useQuery({
-    queryKey: ["alert-events"],
-    queryFn: ({ signal }) => service.alertEvents(50, signal),
+    queryKey: ["alert-events", eventRule],
+    queryFn: ({ signal }) => service.alertEvents(50, eventRule, signal),
     refetchInterval: 60_000,
   });
   const events = eventsQuery.data?.items ?? [];
@@ -106,26 +107,52 @@ function AlertRulesPanel() {
       <div className="panel-header">
         <strong>{t("ops.alertRules.recentTitle")}</strong>
         <InfoTip label={t("ops.alertRules.recentHint")} />
+        {items.length > 0 ? (
+          <select
+            aria-label={t("ops.alertRules.recentFilter")}
+            value={eventRule}
+            onChange={(e) => setEventRule(Number(e.target.value) || 0)}
+          >
+            <option value={0}>{t("ops.alertRules.recentAll")}</option>
+            {items.map((rule) => (
+              <option key={rule.id} value={rule.id}>
+                {rule.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
       </div>
       {events.length === 0 ? (
         <p className="is-quiet panel-note">{t("ops.alertRules.recentEmpty")}</p>
       ) : (
         <div className="error-rules-list">
           {events.map((ev) => (
-            <div key={ev.id} className="error-rule-row">
-              <span className={"error-rule-badge " + (ev.delivered ? "is-passthrough" : "is-off")}>
-                {ev.metric}
-              </span>
-              <span className="error-rule-name">{ev.rule_name || `#${ev.rule_id}`}</span>
-              <code className="error-rule-cond">
-                {ev.operator} {ev.threshold}
-              </code>
-              <code className="error-rule-cond">= {ev.value}</code>
-              <span className="muted small">{new Date(ev.fired_at).toLocaleString()}</span>
-              <span className="flex-spacer" />
-              <span className="muted small">
-                {ev.delivered ? t("ops.alertRules.delivered") : t("ops.alertRules.notDelivered")}
-              </span>
+            <div key={ev.id}>
+              <div className="error-rule-row">
+                <span
+                  className={"error-rule-badge " + (ev.delivered ? "is-passthrough" : "is-off")}
+                >
+                  {ev.metric}
+                </span>
+                <span className="error-rule-name">{ev.rule_name || `#${ev.rule_id}`}</span>
+                <code className="error-rule-cond">
+                  {ev.operator} {ev.threshold}
+                </code>
+                <code className="error-rule-cond">= {ev.value}</code>
+                <span className="muted small">{new Date(ev.fired_at).toLocaleString()}</span>
+                <span className="flex-spacer" />
+                <span className="muted small">
+                  {ev.delivered ? t("ops.alertRules.delivered") : t("ops.alertRules.notDelivered")}
+                </span>
+              </div>
+              {ev.message ? (
+                <div
+                  className="muted small"
+                  style={{ padding: "0 0 6px 8px", whiteSpace: "pre-line" }}
+                >
+                  {ev.message}
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
@@ -261,7 +288,19 @@ function AlertRuleEditor({
               disabled={pending}
             />
           </Field>
+          <Field label={t("ops.alertRules.repeatAfter")}>
+            <input
+              type="number"
+              min={0}
+              value={form.repeat_after_seconds ?? 0}
+              onChange={(e) =>
+                patch({ repeat_after_seconds: Math.max(0, Number(e.target.value) || 0) })
+              }
+              disabled={pending}
+            />
+          </Field>
         </div>
+        <p className="is-quiet panel-note">{t("ops.alertRules.repeatAfterHint")}</p>
         <label className="check">
           <input
             type="checkbox"

@@ -4,6 +4,24 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.18.0] - 2026-12-16
+
+### Added
+
+- **历史决策快照压缩回填**：`CompressLegacyDecisionSnapshots()` 把此前已落库的明文大快照原地改写成 gzip（幂等，已压缩行跳过），并挂进维护 GC 在 VACUUM 判定之前执行，空出的页面在同一次 VACUUM 中回收；`GCResult` 新增 `decision_snapshots_compressed` 并在维护日志中输出。生产实测 84.8MB → 9.4MB，之后的自动备份也会随之变小。
+- **告警同值重复通知抑制**：`alert_rules` 新增 `repeat_after_seconds`（迁移 `157_alert_rule_repeat.sql`，0 = 保持现状每冷却重复通知）；大于 0 时，告警内容与上一条事件完全相同就在该间隔内不再推送，内容变化/恢复仍按正常冷却通知。告警规则编辑器新增「重复通知间隔（秒）」字段，重启时同时恢复上次事件用于判断。
+- **告警事件接口筛选 + 面板消息展示**：`GET /admin/alert-rules/events` 支持 `rule_id` 过滤；「最近告警」列表显示完整告警 message，并在面板头部提供按规则筛选的下拉框。
+
+### Fixed
+
+- **配置态探测竞态不再记成失败**：健康探测与渠道被禁用/删除/probe_disabled 并发时返回的 `channel_disabled` / `channel_not_found`（以及探测返回时渠道已不是 enabled）不再写入健康历史、不计连续失败、不触发状态机或告警；`channel_health_history` 可用率汇总同时过滤历史遗留的这两类 verdict（生产库中已有 170+ 条此类假失败，曾可能误触发可用率告警）。
+- **0-token 未计价用量归零**：没有 token 的 `unpriced` 记录无法按参考价估算，回填时统一结算为 `settled`、0 成本、证据 `zero_tokens`（新写入同规则），计费覆盖率卡的「未计价」计数可以真正归零。
+
+### Changed
+
+- 新增迁移 `157_alert_rule_repeat.sql`（`alert_rules.repeat_after_seconds`），`schema_migrations` 最新为 `157_alert_rule_repeat.sql`（`store_test` 期望迁移数 159）。
+- 文档重新生成：`docs/reference/database-schema.md`。
+
 ## [v4.17.0] - 2026-12-16
 
 ### Added

@@ -49,7 +49,13 @@ func (h *AdminHandler) listAlertEvents(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	items, err := h.db.ListAlertEvents(limit)
+	var ruleID int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("rule_id")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			ruleID = n
+		}
+	}
+	items, err := h.db.ListAlertEvents(limit, ruleID)
 	if err != nil {
 		writeStoreError(w, err)
 		return

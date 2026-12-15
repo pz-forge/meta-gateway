@@ -1130,8 +1130,11 @@ export const api = (client: ApiClient) => ({
       "/admin/alert-rules",
       signal,
     ),
-  alertEvents: (limit = 50, signal?: AbortSignal) =>
-    client.get<{ items: AlertEvent[] }>(`/admin/alert-rules/events?limit=${limit}`, signal),
+  alertEvents: (limit = 50, ruleId = 0, signal?: AbortSignal) =>
+    client.get<{ items: AlertEvent[] }>(
+      `/admin/alert-rules/events?limit=${limit}${ruleId > 0 ? `&rule_id=${ruleId}` : ""}`,
+      signal,
+    ),
   createAlertRule: (body: Partial<AlertRule>) => client.post<AlertRule>("/admin/alert-rules", body),
   updateAlertRule: (id: number, body: Partial<AlertRule>) =>
     client.put<AlertRule>(`/admin/alert-rules/${id}`, body),

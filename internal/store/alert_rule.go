@@ -9,18 +9,19 @@ import (
 
 // AlertRule is one configurable metric→webhook alert rule.
 type AlertRule struct {
-	ID               int64   `json:"id"`
-	Name             string  `json:"name"`
-	Metric           string  `json:"metric"`
-	Operator         string  `json:"operator"`
-	Threshold        float64 `json:"threshold"`
-	WindowSeconds    int     `json:"window_seconds"`
-	SustainedSeconds int     `json:"sustained_seconds"`
-	CooldownSeconds  int     `json:"cooldown_seconds"`
-	Level            string  `json:"level"`
-	Enabled          bool    `json:"enabled"`
-	CreatedAt        string  `json:"created_at"`
-	UpdatedAt        string  `json:"updated_at"`
+	ID                 int64   `json:"id"`
+	Name               string  `json:"name"`
+	Metric             string  `json:"metric"`
+	Operator           string  `json:"operator"`
+	Threshold          float64 `json:"threshold"`
+	WindowSeconds      int     `json:"window_seconds"`
+	SustainedSeconds   int     `json:"sustained_seconds"`
+	CooldownSeconds    int     `json:"cooldown_seconds"`
+	RepeatAfterSeconds int     `json:"repeat_after_seconds"`
+	Level              string  `json:"level"`
+	Enabled            bool    `json:"enabled"`
+	CreatedAt          string  `json:"created_at"`
+	UpdatedAt          string  `json:"updated_at"`
 }
 
 // AlertRuleStore owns the alert_rules table.
@@ -32,14 +33,14 @@ func scanAlertRule(row interface{ Scan(...any) error }) (*AlertRule, error) {
 	var r AlertRule
 	var enabled int
 	if err := row.Scan(&r.ID, &r.Name, &r.Metric, &r.Operator, &r.Threshold,
-		&r.WindowSeconds, &r.SustainedSeconds, &r.CooldownSeconds, &r.Level, &enabled, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.WindowSeconds, &r.SustainedSeconds, &r.CooldownSeconds, &r.RepeatAfterSeconds, &r.Level, &enabled, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return nil, err
 	}
 	r.Enabled = enabled == 1
 	return &r, nil
 }
 
-const alertRuleColumns = `id, name, metric, operator, threshold, window_seconds, sustained_seconds, cooldown_seconds, level, enabled, created_at, updated_at`
+const alertRuleColumns = `id, name, metric, operator, threshold, window_seconds, sustained_seconds, cooldown_seconds, repeat_after_seconds, level, enabled, created_at, updated_at`
 
 // List returns all rules (enabled first, then id).
 func (s *AlertRuleStore) List() ([]AlertRule, error) {
@@ -109,10 +110,13 @@ func (s *AlertRuleStore) Upsert(r *AlertRule) error {
 	if r.CooldownSeconds <= 0 {
 		r.CooldownSeconds = 900
 	}
+	if r.RepeatAfterSeconds < 0 {
+		r.RepeatAfterSeconds = 0
+	}
 	if r.ID == 0 {
 		res, err := s.db.Exec(
-			`INSERT INTO alert_rules (name, metric, operator, threshold, window_seconds, sustained_seconds, cooldown_seconds, level, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.Name, r.Metric, r.Operator, r.Threshold, r.WindowSeconds, r.SustainedSeconds, r.CooldownSeconds, r.Level, boolInt(r.Enabled), now, now,
+			`INSERT INTO alert_rules (name, metric, operator, threshold, window_seconds, sustained_seconds, cooldown_seconds, repeat_after_seconds, level, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.Name, r.Metric, r.Operator, r.Threshold, r.WindowSeconds, r.SustainedSeconds, r.CooldownSeconds, r.RepeatAfterSeconds, r.Level, boolInt(r.Enabled), now, now,
 		)
 		if err != nil {
 			return fmt.Errorf("alert rule create: %w", err)
@@ -122,8 +126,8 @@ func (s *AlertRuleStore) Upsert(r *AlertRule) error {
 		return nil
 	}
 	if _, err := s.db.Exec(
-		`UPDATE alert_rules SET name=?, metric=?, operator=?, threshold=?, window_seconds=?, sustained_seconds=?, cooldown_seconds=?, level=?, enabled=?, updated_at=? WHERE id=?`,
-		r.Name, r.Metric, r.Operator, r.Threshold, r.WindowSeconds, r.SustainedSeconds, r.CooldownSeconds, r.Level, boolInt(r.Enabled), now, r.ID,
+		`UPDATE alert_rules SET name=?, metric=?, operator=?, threshold=?, window_seconds=?, sustained_seconds=?, cooldown_seconds=?, repeat_after_seconds=?, level=?, enabled=?, updated_at=? WHERE id=?`,
+		r.Name, r.Metric, r.Operator, r.Threshold, r.WindowSeconds, r.SustainedSeconds, r.CooldownSeconds, r.RepeatAfterSeconds, r.Level, boolInt(r.Enabled), now, r.ID,
 	); err != nil {
 		return fmt.Errorf("alert rule update: %w", err)
 	}

@@ -88,7 +88,7 @@ func TestAlertEventPersistence(t *testing.T) {
 			t.Fatalf("event id not populated: %+v", ev)
 		}
 	}
-	events, err := db.ListAlertEvents(10)
+	events, err := db.ListAlertEvents(10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

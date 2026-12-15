@@ -6,25 +6,26 @@ import (
 
 // GCResult reports what a maintenance pass deleted and whether VACUUM ran.
 type GCResult struct {
-	RouteMembers     int64 `json:"route_members"`
-	ProxyLogs        int64 `json:"proxy_logs"`
-	Discovered       int64 `json:"discovered_models"`
-	CheckinLogs      int64 `json:"checkin_logs"`
-	UsageRecords     int64 `json:"usage_records"`
-	BalanceHistory   int64 `json:"balance_history"`
-	DecisionSnaps    int64 `json:"decision_snapshots"`
-	HealthHistory    int64 `json:"channel_health_history"`
-	ModelBlocks      int64 `json:"channel_model_blocks"`
-	Redemptions      int64 `json:"redemption_codes"`
-	ErrorRules       int64 `json:"error_passthrough_rules"`
-	SiteHeartbeats   int64 `json:"site_probe_heartbeats"`
-	RouteOutcomes    int64 `json:"route_request_outcomes"`
-	SiteProbeRuns    int64 `json:"site_probe_runs"`
-	SiteProbeSamples int64 `json:"site_probe_samples"`
-	FreelistPages    int64 `json:"freelist_pages"`
-	PageSize         int64 `json:"page_size"`
-	VacuumFreedBytes int64 `json:"vacuum_freed_bytes"`
-	Vacuumed         bool  `json:"vacuumed"`
+	RouteMembers            int64 `json:"route_members"`
+	ProxyLogs               int64 `json:"proxy_logs"`
+	Discovered              int64 `json:"discovered_models"`
+	CheckinLogs             int64 `json:"checkin_logs"`
+	UsageRecords            int64 `json:"usage_records"`
+	BalanceHistory          int64 `json:"balance_history"`
+	DecisionSnaps           int64 `json:"decision_snapshots"`
+	DecisionSnapsCompressed int64 `json:"decision_snapshots_compressed"`
+	HealthHistory           int64 `json:"channel_health_history"`
+	ModelBlocks             int64 `json:"channel_model_blocks"`
+	Redemptions             int64 `json:"redemption_codes"`
+	ErrorRules              int64 `json:"error_passthrough_rules"`
+	SiteHeartbeats          int64 `json:"site_probe_heartbeats"`
+	RouteOutcomes           int64 `json:"route_request_outcomes"`
+	SiteProbeRuns           int64 `json:"site_probe_runs"`
+	SiteProbeSamples        int64 `json:"site_probe_samples"`
+	FreelistPages           int64 `json:"freelist_pages"`
+	PageSize                int64 `json:"page_size"`
+	VacuumFreedBytes        int64 `json:"vacuum_freed_bytes"`
+	Vacuumed                bool  `json:"vacuumed"`
 }
 
 // vacuumFreeListPages is the freelist threshold (in pages) above which a
@@ -81,6 +82,14 @@ func (db *DB) GC() (*GCResult, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("gc commit: %w", err)
+	}
+	// Rewrite legacy uncompressed decision snapshots before the freelist check
+	// so the pages they free are reclaimed by the same VACUUM pass. A failure
+	// here is reported but does not abort the rest of the GC result.
+	if compressed, err := db.CompressLegacyDecisionSnapshots(); err != nil {
+		return nil, fmt.Errorf("gc compress decision snapshots: %w", err)
+	} else {
+		res.DecisionSnapsCompressed = compressed
 	}
 
 	// VACUUM cannot run inside a transaction; the cleanup above is already

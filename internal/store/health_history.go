@@ -78,7 +78,7 @@ func (s *HealthHistoryStore) Recent(channelID int64, limit int) ([]HealthPoint, 
 // UI can treat them as "no data" rather than 100%.
 func (s *HealthHistoryStore) Summaries(since time.Time) ([]ChannelHealthSummary, error) {
 	rows, err := s.db.Query(
-		`SELECT channel_id, COUNT(*), SUM(ok) FROM channel_health_history WHERE probed_at >= ? GROUP BY channel_id ORDER BY channel_id`,
+		`SELECT channel_id, COUNT(*), SUM(ok) FROM channel_health_history WHERE probed_at >= ? AND verdict NOT IN ('channel_disabled', 'channel_not_found') GROUP BY channel_id ORDER BY channel_id`,
 		since.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {

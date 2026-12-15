@@ -1313,6 +1313,7 @@ export interface AlertRule {
   window_seconds: number;
   sustained_seconds: number;
   cooldown_seconds: number;
+  repeat_after_seconds?: number;
   level: string;
   enabled: boolean;
   created_at?: string;

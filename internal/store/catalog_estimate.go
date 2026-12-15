@@ -87,6 +87,7 @@ type BackfillCatalogEstimatesResult struct {
 	Matched       int                      `json:"matched"`
 	Unmatched     int                      `json:"unmatched"`
 	Skipped       int                      `json:"skipped"`
+	ZeroToken     int64                    `json:"zero_token"`
 	EstimatedCost float64                  `json:"estimated_cost"`
 	UnmatchedTop  []BackfillUnmatchedModel `json:"unmatched_top,omitempty"`
 }
@@ -104,6 +105,17 @@ func (db *DB) BackfillCatalogEstimates(days int) (BackfillCatalogEstimatesResult
 		days = 365
 	}
 	res := BackfillCatalogEstimatesResult{Days: days}
+	// Rows with zero tokens (no usage reported at all) can never be priced from
+	// a reference quote; settle them at zero so the unpriced coverage count can
+	// actually reach zero instead of pinning one record forever.
+	if zeroUpdate, err := db.Exec(`UPDATE usage_records
+		SET cost = 0, billing_status = 'settled', billing_evidence = ?
+		WHERE billing_status = 'unpriced' AND COALESCE(total_tokens, 0) <= 0 AND created_at >= datetime('now', ?)`,
+		`{"zero_tokens":true,"backfill":true}`, fmt.Sprintf("-%d days", days)); err != nil {
+		return res, err
+	} else if n, _ := zeroUpdate.RowsAffected(); n > 0 {
+		res.ZeroToken = n
+	}
 	rows, err := db.Query(`SELECT u.id, u.request_id, u.model, COALESCE(u.path, ''),
 			COALESCE(u.prompt_tokens, 0), COALESCE(u.completion_tokens, 0), COALESCE(u.total_tokens, 0),
 			COALESCE(u.cache_read_tokens, 0), COALESCE(u.cache_creation_tokens, 0), u.created_at,

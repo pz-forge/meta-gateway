@@ -418,11 +418,19 @@ func (s *Service) probeOnceContext(parent context.Context, channelID int64) {
 			_ = s.db.HealthHistory.Append(channelID, domain.ProbeKindProbe, true, latency, verdict, checkedAt)
 		}
 	} else {
+		category := probeCategory(err)
+		// A probe racing with a channel being disabled/deleted (or newly marked
+		// probe_disabled) is a configuration transition, not an outage: recording
+		// it counts a bogus failure in consecutive_failures, the availability
+		// summary and channel alerts. Drop the sample and leave state untouched.
+		if category == "channel_disabled" || category == "channel_not_found" || !s.channelStillEnabled(channelID) {
+			return
+		}
 		if s.db != nil && s.db.Channel != nil {
-			_ = s.db.Channel.RecordProbeFailure(channelID, checkedAt, probeCategory(err))
+			_ = s.db.Channel.RecordProbeFailure(channelID, checkedAt, category)
 		}
 		if s.db != nil && s.db.HealthHistory != nil {
-			_ = s.db.HealthHistory.Append(channelID, domain.ProbeKindProbe, false, 0, probeCategory(err), checkedAt)
+			_ = s.db.HealthHistory.Append(channelID, domain.ProbeKindProbe, false, 0, category, checkedAt)
 		}
 	}
 	health = ChannelHealth{
