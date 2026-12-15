@@ -28,6 +28,7 @@ type ProxyLogFilter struct {
 	// never matched by a key filter.
 	DownstreamKeyID   *int64
 	Model             string
+	SessionKey        string
 	Status            *int
 	FailedOnly        bool
 	UpstreamRequestID string
@@ -403,6 +404,10 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 	if model := strings.TrimSpace(f.Model); model != "" {
 		where = append(where, "pl.model = ?")
 		args = append(args, model)
+	}
+	if session := strings.TrimSpace(f.SessionKey); session != "" {
+		where = append(where, "pl.session_key = ?")
+		args = append(args, session)
 	}
 	if f.Status != nil {
 		where = append(where, "pl.status = ?")

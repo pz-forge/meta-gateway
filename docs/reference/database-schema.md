@@ -6,7 +6,7 @@
 引擎是 SQLite（WAL 模式），迁移脚本是 `internal/store/NNN_*.sql`，按文件名的数字序执行。
 本页由生成器**实际迁移一个临时数据库再读回 schema**得出，所以它反映的是代码最终产生的结构，而不是对 SQL 文本的解析结果。
 
-当前：`internal/store/` 下 **152** 个 `.sql` 文件，其中 **152** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
+当前：`internal/store/` 下 **154** 个 `.sql` 文件，其中 **154** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
 
 ## 迁移铁律
 
@@ -26,7 +26,7 @@
 
 ## 表
 
-共 **67** 个表。
+共 **68** 个表。
 
 ### admin_totp · 4 列
 
@@ -389,7 +389,7 @@
 | `created_at` | TEXT | 是 | datetime('now') | — |
 | `updated_at` | TEXT | 是 | datetime('now') | — |
 
-### model_capabilities · 16 列
+### model_capabilities · 17 列
 
 | 列 | 类型 | NOT NULL | 默认值 | 主键 |
 | --- | --- | --- | --- | --- |
@@ -409,6 +409,7 @@
 | `source` | TEXT | 是 | 'builtin' | — |
 | `notes` | TEXT | 是 | '' | — |
 | `updated_at` | TEXT | 是 | — | — |
+| `max_output_tokens` | INTEGER | 是 | 0 | — |
 
 ### model_catalog_sync · 11 列
 
@@ -622,6 +623,22 @@
 | `enabled` | INTEGER | 是 | 1 | — |
 | `created_at` | TEXT | 是 | — | — |
 | `updated_at` | TEXT | 是 | — | — |
+
+### proxy_log_bodies · 11 列
+
+| 列 | 类型 | NOT NULL | 默认值 | 主键 |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | — | — | 是 |
+| `log_id` | INTEGER | 是 | 0 | — |
+| `request_id` | TEXT | 是 | '' | — |
+| `path` | TEXT | 是 | '' | — |
+| `model` | TEXT | 是 | '' | — |
+| `stream` | INTEGER | 是 | 0 | — |
+| `request_body` | TEXT | 是 | '' | — |
+| `response_body` | TEXT | 是 | '' | — |
+| `request_truncated` | INTEGER | 是 | 0 | — |
+| `response_truncated` | INTEGER | 是 | 0 | — |
+| `created_at` | TEXT | 是 | datetime('now') | — |
 
 ### proxy_logs · 37 列
 
@@ -1158,7 +1175,7 @@
 
 ## 索引
 
-共 **87** 个索引。
+共 **90** 个索引。
 
 | 索引 | 表 | 唯一 |
 | --- | --- | --- |
@@ -1209,6 +1226,9 @@
 | `idx_probe_results_task` | `probe_results` | — |
 | `idx_probe_results_time` | `probe_results` | — |
 | `idx_probe_tasks_started` | `probe_tasks` | — |
+| `idx_proxy_log_bodies_created_at` | `proxy_log_bodies` | — |
+| `idx_proxy_log_bodies_log_id` | `proxy_log_bodies` | — |
+| `idx_proxy_log_bodies_request_id` | `proxy_log_bodies` | — |
 | `idx_proxy_logs_channel_id` | `proxy_logs` | — |
 | `idx_proxy_logs_created` | `proxy_logs` | — |
 | `idx_proxy_logs_downstream_key` | `proxy_logs` | — |

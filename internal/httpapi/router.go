@@ -830,6 +830,17 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	adminGroup.Post("/response-cache/clear", relayHandler.handleClearResponseCache)
 	// Read-only cache hit/miss + saved-token stats for the console card.
 	adminGroup.Get("/response-cache/stats", relayHandler.handleResponseCacheStats)
+	// Optional request/response body capture (off / failures_only / all).
+	relayHandler.SetBodyCapture(
+		cfg.RelayBodyCaptureMode,
+		int64(cfg.RelayBodyCaptureMaxKB)<<10,
+		cfg.RelayBodyCaptureRetentionDays,
+	)
+	adminGroup.Get("/proxy-logs/body-capture", relayHandler.handleBodyCaptureConfig)
+	// Admin replay + observed upstream rate-limit snapshots need the proxy
+	// service, which is constructed before the handlers above.
+	adminHandler.SetReplayProxy(proxyService)
+	adminHandler.SetRateLimitSource(proxyService)
 	if pluginService != nil {
 		// A router plugin's match_models make a model name reachable that has
 		// no route of its own ("auto"): list it so clients can discover it.

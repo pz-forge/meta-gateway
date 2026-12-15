@@ -7,7 +7,7 @@
 默认值列来自 `internal/config/config.go` 里的字面量。显示为空表示该变量没有字面量默认值（例如 `MASTER_KEY` 必须显式提供）；显示为包限定名（如 `time.Minute`）表示默认值在代码里是计算得出的。
 必填项（`ADMIN_TOKEN`、`MASTER_KEY`）由启动校验强制，缺失会让进程直接退出——compose 文件刻意没有兜底凭据。
 
-共 **109** 个环境变量。
+共 **112** 个环境变量。
 
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -73,6 +73,9 @@
 | `READINESS_TIMEOUT_SECONDS` | 整数（秒） | 2 | — |
 | `RECOVERY_PROBE_ENABLED` | 布尔 | true | RecoveryProbeEnabled enables the passive-recovery loop for auto-disabled channels. |
 | `RECOVERY_PROBE_INTERVAL_SECONDS` | 整数 | 600 | RecoveryProbeIntervalSeconds is the recovery-loop cadence. |
+| `RELAY_BODY_CAPTURE_MAX_KB` | 整数 | 32 | RelayBodyCaptureMaxKB caps each stored request or response body. |
+| `RELAY_BODY_CAPTURE_MODE` | 字符串 | off | RelayBodyCaptureMode controls optional request/response body capture for relay calls: off (default), failures_only (4xx/5xx or non-ok delivery), or all. Bodies land in proxy_log_bodies and are pruned after RelayBodyCaptureRetentionDays. |
+| `RELAY_BODY_CAPTURE_RETENTION_DAYS` | 整数 | 7 | RelayBodyCaptureRetentionDays controls automatic pruning of captured bodies (0 keeps them until the log row is otherwise cleaned up). |
 | `RELAY_MAX_BODY_MB` | 整数 | 32 | — |
 | `RELAY_MAX_IMAGE_MB` | 整数 | 64 | — |
 | `RELAY_MODEL_RATE_BURST` | 整数 | 0 | — |
@@ -124,6 +127,6 @@
 ## 怎么读这张表
 
 - **类型** 列决定值的写法：`逗号分隔列表` 不是 JSON 数组，`整数（秒）` 是秒数而不是 Go duration 字符串。
-- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 109 个变量，51 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
+- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 112 个变量，54 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
 - `0` 在多数保留期与阈值项里表示「关闭该功能」，具体见各项说明。
 

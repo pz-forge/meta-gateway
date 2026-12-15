@@ -7,7 +7,7 @@
 鉴权：`Authorization: Bearer <session_token>`，由 `POST /admin/session` 换取。`/admin/session` 本身与少数公开入口除外。
 除特别说明外，请求与响应都是 JSON；请求体上限由 `MAX_ADMIN_BODY_BYTES` 约束。
 
-共 **259** 条注册、**207** 个路径、Delete、Get、Patch、Post、Put 方法。
+共 **263** 条注册、**211** 个路径、Delete、Get、Patch、Post、Put 方法。
 
 ## /admin/(root) · 1 条
 
@@ -391,12 +391,20 @@
 | `Delete` | `/admin/prompt-guards/{id}` | deletePromptGuard |
 | `Put` | `/admin/prompt-guards/{id}` | updatePromptGuard |
 
-## /admin/proxy-logs · 2 条
+## /admin/proxy-logs · 4 条
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
 | `Get` | `/admin/proxy-logs` | listProxyLogs |
 | `Get` | `/admin/proxy-logs/latency-histogram` | latencyHistogram |
+| `Get` | `/admin/proxy-logs/{id}/body` | getProxyLogBody |
+| `Post` | `/admin/proxy-logs/{id}/replay` | replayProxyLog |
+
+## /admin/rate-limits · 1 条
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| `Get` | `/admin/rate-limits` | listRateLimits |
 
 ## /admin/ratios · 2 条
 
@@ -485,6 +493,12 @@
 | --- | --- | --- |
 | `Get` | `/admin/self-update` | status |
 | `Post` | `/admin/self-update/apply` | apply |
+
+## /admin/sessions · 1 条
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| `Get` | `/admin/sessions` | listSessions |
 
 ## /admin/site-news · 2 条
 

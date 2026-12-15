@@ -1,0 +1,230 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/lan/meta-gateway/internal/proxy"
+	"github.com/lan/meta-gateway/internal/relay"
+	"github.com/lan/meta-gateway/internal/store"
+)
+
+// ReplayProxy is the subset of the relay service used to re-send a captured
+// request for diagnostic purposes.
+type ReplayProxy interface {
+	ForwardWithMeta(ctx context.Context, req proxy.Request) (*relay.Result, *proxy.AttemptMeta)
+}
+
+// RateLimitSource exposes the last observed upstream rate-limit snapshots.
+type RateLimitSource interface {
+	RateLimitSnapshots() []proxy.RateLimitSnapshot
+}
+
+// SetReplayProxy wires the relay service for the admin replay endpoint.
+func (h *AdminHandler) SetReplayProxy(p ReplayProxy) { h.replayProxy = p }
+
+// SetRateLimitSource wires the observed rate-limit source for the admin API.
+func (h *AdminHandler) SetRateLimitSource(src RateLimitSource) { h.rateLimitSource = src }
+
+// getProxyLogBody returns the captured request/response bodies for one proxy
+// log row (if capture was enabled for that request).
+func (h *AdminHandler) getProxyLogBody(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid log id")
+		return
+	}
+	body, err := h.db.ProxyLog.GetBodyByLogID(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if body == nil {
+		// The log id may point at a retried attempt; fall back to request_id
+		// lookup is not possible without the log row, so surface "not captured".
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "log_id": id})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available": true,
+		"log_id":    id,
+		"body":      body,
+	})
+}
+
+// replayProxyLog re-sends the captured request body through current routing.
+// It is marked diagnostic so it does not affect channel health, and it does
+// not record billing usage.
+func (h *AdminHandler) replayProxyLog(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid log id")
+		return
+	}
+	if h.replayProxy == nil {
+		writeError(w, http.StatusServiceUnavailable, "replay is not available")
+		return
+	}
+	body, err := h.db.ProxyLog.GetBodyByLogID(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if body == nil || strings.TrimSpace(body.RequestBody) == "" {
+		writeError(w, http.StatusNotFound, "no captured request body for this log")
+		return
+	}
+	reqBody := []byte(body.RequestBody)
+	if body.RequestTruncated {
+		writeError(w, http.StatusConflict, "captured request body was truncated and cannot be replayed safely")
+		return
+	}
+	model := strings.TrimSpace(body.Model)
+	if model == "" {
+		var probe struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(reqBody, &probe) == nil {
+			model = strings.TrimSpace(probe.Model)
+		}
+	}
+	openAIPath := strings.TrimSpace(body.Path)
+	if openAIPath == "" {
+		openAIPath = "/v1/chat/completions"
+	}
+	stream := body.Stream
+	if !stream {
+		var probe struct {
+			Stream bool `json:"stream"`
+		}
+		if json.Unmarshal(reqBody, &probe) == nil {
+			stream = probe.Stream
+		}
+	}
+	proxyReq := proxy.Request{
+		OpenAIPath: openAIPath,
+		Method:     http.MethodPost,
+		Body:       reqBody,
+		Model:      model,
+		Stream:     stream,
+		Diagnostic: true,
+	}
+	result, meta := h.replayProxy.ForwardWithMeta(r.Context(), proxyReq)
+	if result == nil {
+		writeError(w, http.StatusBadGateway, "replay returned no result")
+		return
+	}
+	respText := ""
+	headers := map[string]string{}
+	status := 0
+	if result != nil {
+		status = result.StatusCode
+		if result.Header != nil {
+			for _, k := range []string{"Content-Type", "X-Request-Id", "X-Meta-Channel", "Retry-After"} {
+				if v := result.Header.Get(k); v != "" {
+					headers[k] = v
+				}
+			}
+		}
+		if result.Body != nil {
+			const maxReplayBody = 128 << 10
+			raw, _ := io.ReadAll(io.LimitReader(result.Body, maxReplayBody))
+			_ = result.Body.Close()
+			respText = string(raw)
+		}
+	}
+	payload := map[string]any{
+		"status":       status,
+		"headers":      headers,
+		"body":         respText,
+		"request_body": body.RequestBody,
+		"model":        model,
+		"path":         openAIPath,
+	}
+	if meta != nil {
+		payload["channel_id"] = meta.ChannelID
+		payload["channel_name"] = meta.ChannelName
+		payload["upstream_model"] = meta.UpstreamModel
+	}
+	if result.Err != nil {
+		payload["error"] = result.Err.Error()
+		if status == 0 {
+			payload["status"] = http.StatusBadGateway
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+// listSessions returns session/thread-level usage rollups.
+func (h *AdminHandler) listSessions(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	since, until, ok := parseTimeRange(w, query)
+	if !ok {
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		limit = n
+	}
+	offset := 0
+	if raw := strings.TrimSpace(query.Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "offset must be a non-negative integer")
+			return
+		}
+		offset = n
+	}
+	items, total, err := h.db.ProxyLog.ListSessions(store.SessionFilter{
+		Since:  since,
+		Until:  until,
+		Query:  strings.TrimSpace(query.Get("q")),
+		Limit:  limit,
+		Offset: offset,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":  items,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+// listRateLimits returns the last observed upstream rate-limit headers per
+// channel/model (observation only; the relay does not throttle from these).
+func (h *AdminHandler) listRateLimits(w http.ResponseWriter, r *http.Request) {
+	items := []proxy.RateLimitSnapshot{}
+	if h.rateLimitSource != nil {
+		items = h.rateLimitSource.RateLimitSnapshots()
+	}
+	if channelID := strings.TrimSpace(r.URL.Query().Get("channel_id")); channelID != "" {
+		id, err := strconv.ParseInt(channelID, 10, 64)
+		if err != nil || id <= 0 {
+			writeError(w, http.StatusBadRequest, "channel_id must be a positive integer")
+			return
+		}
+		filtered := items[:0]
+		for _, item := range items {
+			if item.ChannelID == id {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}

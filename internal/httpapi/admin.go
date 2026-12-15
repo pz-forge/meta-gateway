@@ -51,6 +51,11 @@ type AdminHandler struct {
 	// logger is optional (nil in tests that do not care) and only used for
 	// best-effort background failures, never for request outcomes.
 	logger *slog.Logger
+	// replayProxy / rateLimitSource are wired by the router so admin endpoints
+	// can replay a captured request and expose observed upstream rate limits.
+	// Nil in unit tests that don't exercise those endpoints.
+	replayProxy     ReplayProxy
+	rateLimitSource RateLimitSource
 	// connectionMu serializes the site-reuse/create/rollback sequence. Without
 	// it, two simultaneous creates for a new base URL could let one failed
 	// rollback delete the other request's newly attached credentials/channels.
@@ -221,6 +226,13 @@ func (h *AdminHandler) Register(r chi.Router) {
 	// Proxy logs
 	r.Get("/proxy-logs", h.listProxyLogs)
 	r.Get("/proxy-logs/latency-histogram", h.latencyHistogram)
+	// Captured request/response bodies + diagnostic replay.
+	r.Get("/proxy-logs/{id}/body", h.getProxyLogBody)
+	r.Post("/proxy-logs/{id}/replay", h.replayProxyLog)
+	// Session/thread-level usage rollup.
+	r.Get("/sessions", h.listSessions)
+	// Last observed upstream rate-limit headers per channel/model.
+	r.Get("/rate-limits", h.listRateLimits)
 	// Routing decision audit trail.
 	r.Get("/decision-snapshot", h.decisionSnapshot)
 	// Model-not-found blacklist.
@@ -350,6 +362,7 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	model := strings.TrimSpace(query.Get("model"))
+	sessionKey := strings.TrimSpace(query.Get("session_key"))
 	upstreamRequestID := strings.TrimSpace(query.Get("upstream_request_id"))
 	var status *int
 	failedOnly := false
@@ -374,6 +387,7 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 		ChannelID:         channelID,
 		DownstreamKeyID:   downstreamKeyID,
 		Model:             model,
+		SessionKey:        sessionKey,
 		Status:            status,
 		FailedOnly:        failedOnly,
 		UpstreamRequestID: upstreamRequestID,

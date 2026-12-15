@@ -3,8 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useMemo, useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AuditPanel, DiscoveryPanel } from "./ops";
+import { RateLimitsPanel, SessionsPanel } from "./SessionsPanel";
 import { api } from "../api/client";
-import type { BillingEvidence, BillingExplanation, ProxyLog, ProxyLogAttempt } from "../api/types";
+import type {
+  BillingEvidence,
+  BillingExplanation,
+  ProxyLog,
+  ProxyLogAttempt,
+  ProxyLogBody,
+  ProxyLogReplayResult,
+} from "../api/types";
 import { EmptyHero } from "../components/EmptyHero";
 import { ListShell } from "../components/ListShell";
 import { PaginationBar } from "../components/PaginationBar";
@@ -664,6 +672,126 @@ function LogDetails({ log }: { log: ProxyLog }) {
         ))}
       </dl>
       {log.billing?.length ? <BillingDetails billing={log.billing} /> : null}
+    </div>
+  );
+}
+
+/**
+ * Captured request/response bodies for one log row, loaded on demand, plus a
+ * diagnostic replay button that re-sends the captured client request through
+ * current routing (without billing usage or affecting channel health).
+ */
+function CapturedBodies({ log }: { log: ProxyLog }) {
+  const { t } = useI18n();
+  const { client } = useSession();
+  const service = useMemo(() => api(client!), [client]);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [body, setBody] = useState<ProxyLogBody | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [replaying, setReplaying] = useState(false);
+  const [replay, setReplay] = useState<ProxyLogReplayResult | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
+
+  async function load() {
+    if (!client || loading || body) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await service.proxyLogBody(log.id);
+      if (res.available && res.body) {
+        setBody(res.body);
+        setUnavailable(false);
+      } else {
+        setBody(null);
+        setUnavailable(true);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (next) void load();
+  }
+
+  async function runReplay() {
+    if (!client || replaying) return;
+    setReplaying(true);
+    setReplayError(null);
+    try {
+      setReplay(await service.replayProxyLog(log.id));
+    } catch (e) {
+      setReplayError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReplaying(false);
+    }
+  }
+
+  return (
+    <div className="log-bodies">
+      <div className="log-bodies-actions">
+        <Button variant="quiet" onClick={toggle}>
+          {open ? t("logsPage.bodies.hide") : t("logsPage.bodies.show")}
+        </Button>
+        {body && !body.request_truncated ? (
+          <Button variant="quiet" onClick={() => void runReplay()} disabled={replaying}>
+            {replaying ? t("logsPage.bodies.replaying") : t("logsPage.bodies.replay")}
+          </Button>
+        ) : null}
+      </div>
+      {open ? (
+        <div className="log-bodies-panel">
+          {loading ? <span className="muted">{t("logsPage.bodies.loading")}</span> : null}
+          {error ? <span className="error-text">{error}</span> : null}
+          {unavailable ? <span className="muted">{t("logsPage.bodies.unavailable")}</span> : null}
+          {body ? (
+            <div className="log-bodies-grid">
+              <div className="log-body-col">
+                <div className="log-body-head">
+                  <strong>{t("logsPage.bodies.request")}</strong>
+                  {body.request_truncated ? (
+                    <span className="badge">{t("logsPage.bodies.truncated")}</span>
+                  ) : null}
+                </div>
+                <pre>{body.request_body || t("logsPage.bodies.empty")}</pre>
+              </div>
+              <div className="log-body-col">
+                <div className="log-body-head">
+                  <strong>{t("logsPage.bodies.response")}</strong>
+                  {body.response_truncated ? (
+                    <span className="badge">{t("logsPage.bodies.truncated")}</span>
+                  ) : null}
+                </div>
+                <pre>{body.response_body || t("logsPage.bodies.empty")}</pre>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {replayError ? (
+        <span className="error-text">
+          {t("logsPage.bodies.replayFailed")}: {replayError}
+        </span>
+      ) : null}
+      {replay ? (
+        <div className="log-bodies-replay">
+          <div className="log-body-head">
+            <strong>{t("logsPage.bodies.replayResult")}</strong>
+            <code>
+              {t("logsPage.bodies.replayStatus")} {replay.status}
+            </code>
+            {replay.channel_name ? <span className="muted">{replay.channel_name}</span> : null}
+          </div>
+          {replay.error ? <span className="error-text">{replay.error}</span> : null}
+          <pre>{replay.body || t("logsPage.bodies.empty")}</pre>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1491,6 +1619,7 @@ export function LogsView({
                                   </div>
                                 ) : null}
                                 <LogDetails log={log} />
+                                {caps.upstream ? <CapturedBodies log={log} /> : null}
                                 {caps.decision ? (
                                   <DecisionSnapshotView
                                     requestId={log.request_id}
@@ -1545,6 +1674,8 @@ export function Logs() {
       ? []
       : [
           { value: "live", label: t("logsPage.tab.live"), icon: <MessagesSquare size={14} /> },
+          { value: "sessions", label: t("logsPage.tab.sessions") },
+          { value: "rate-limits", label: t("logsPage.tab.rateLimits") },
           { value: "discovery", label: t("logsPage.tab.discovery") },
           { value: "audit", label: t("logsPage.tab.audit") },
         ]),
@@ -1579,6 +1710,8 @@ export function Logs() {
           />
         ) : null}
         {active === "live" ? <LiveTracePanel /> : null}
+        {active === "sessions" ? <SessionsPanel /> : null}
+        {active === "rate-limits" ? <RateLimitsPanel /> : null}
         {active === "discovery" ? <DiscoveryPanel /> : null}
         {active === "audit" ? <AuditPanel /> : null}
       </div>

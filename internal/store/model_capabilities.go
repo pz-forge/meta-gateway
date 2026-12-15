@@ -17,7 +17,7 @@ type ModelCapabilityStore struct {
 }
 
 const capabilityColumns = `model, kind, provider, endpoints, input_formats, input_modalities,
-	output_modalities, max_input_images, supports_stream, supports_tools, supports_json_mode,
+	output_modalities, max_input_images, max_output_tokens, supports_stream, supports_tools, supports_json_mode,
 	async_task, size_options, source, notes, updated_at`
 
 func scanCapability(rows interface{ Scan(dest ...any) error }) (domain.Capability, error) {
@@ -33,7 +33,7 @@ func scanCapability(rows interface{ Scan(dest ...any) error }) (domain.Capabilit
 		asyncTask int
 	)
 	err := rows.Scan(&c.Model, &c.Kind, &c.Provider, &endpoints, &inFormats, &inModals,
-		&outModals, &c.MaxInputImages, &stream, &tools, &jsonMode, &asyncTask,
+		&outModals, &c.MaxInputImages, &c.MaxOutputTokens, &stream, &tools, &jsonMode, &asyncTask,
 		&c.SizeOptions, &c.Source, &c.Notes, &c.UpdatedAt)
 	if err != nil {
 		return c, err
@@ -57,9 +57,9 @@ func (s *ModelCapabilityStore) Upsert(cap *domain.Capability) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.Exec(
 		`INSERT INTO model_capabilities (model, kind, provider, endpoints, input_formats, input_modalities,
-		   output_modalities, max_input_images, supports_stream, supports_tools, supports_json_mode,
+		   output_modalities, max_input_images, max_output_tokens, supports_stream, supports_tools, supports_json_mode,
 		   async_task, size_options, source, notes, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(model) DO UPDATE SET
 		   kind = excluded.kind,
 		   provider = excluded.provider,
@@ -68,6 +68,7 @@ func (s *ModelCapabilityStore) Upsert(cap *domain.Capability) error {
 		   input_modalities = excluded.input_modalities,
 		   output_modalities = excluded.output_modalities,
 		   max_input_images = excluded.max_input_images,
+		   max_output_tokens = CASE WHEN excluded.max_output_tokens > 0 THEN excluded.max_output_tokens ELSE model_capabilities.max_output_tokens END,
 		   supports_stream = excluded.supports_stream,
 		   supports_tools = excluded.supports_tools,
 		   supports_json_mode = excluded.supports_json_mode,
@@ -84,6 +85,7 @@ func (s *ModelCapabilityStore) Upsert(cap *domain.Capability) error {
 		domain.JoinCSV(cap.InputModalities),
 		domain.JoinCSV(cap.OutputModalities),
 		cap.MaxInputImages,
+		cap.MaxOutputTokens,
 		boolInt(cap.SupportsStream), boolInt(cap.SupportsTools),
 		boolInt(cap.SupportsJSONMode), boolInt(cap.AsyncTask),
 		strings.TrimSpace(cap.SizeOptions),

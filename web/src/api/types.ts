@@ -2247,3 +2247,82 @@ export interface ThirdPartySync {
   /** The last attempt's failure, in the directory's or the network's words. */
   error?: string;
 }
+
+/** Captured request/response bodies for one proxy log row (optional capture). */
+export interface ProxyLogBody {
+  id: number;
+  log_id: number;
+  request_id: string;
+  path: string;
+  model: string;
+  stream: boolean;
+  request_body: string;
+  response_body: string;
+  request_truncated: boolean;
+  response_truncated: boolean;
+  created_at: string;
+}
+
+export interface ProxyLogBodyResponse {
+  available: boolean;
+  log_id: number;
+  body?: ProxyLogBody;
+}
+
+export interface ProxyLogReplayResult {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+  request_body: string;
+  model: string;
+  path: string;
+  channel_id?: number;
+  channel_name?: string;
+  upstream_model?: string;
+  error?: string;
+}
+
+/** Session/thread-level usage rollup (grouped by proxy_logs.session_key). */
+export interface SessionSummary {
+  session_key: string;
+  request_count: number;
+  error_count: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cost: number;
+  channel_ids: number[];
+  models: string[];
+  first_at: string;
+  last_at: string;
+}
+
+export interface SessionListResponse {
+  items: SessionSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface BodyCaptureConfig {
+  mode: "off" | "failures_only" | "all" | string;
+  max_bytes: number;
+  retention_days: number;
+}
+
+/** Last observed upstream rate-limit headers for one channel/model. */
+export interface RateLimitSnapshot {
+  channel_id: number;
+  model: string;
+  observed_at: string;
+  limit_requests?: string;
+  remaining_requests?: string;
+  reset_requests?: string;
+  limit_tokens?: string;
+  remaining_tokens?: string;
+  reset_tokens?: string;
+  retry_after?: string;
+  headers?: Record<string, string>;
+}

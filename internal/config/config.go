@@ -176,14 +176,24 @@ type Config struct {
 	// into one upstream call: the first caller becomes the leader, the rest wait
 	// for its response and replay it (booked as cached, zero tokens). Only takes
 	// effect when the response cache is enabled. Off by default.
-	RelayRequestCoalesce    bool          `env:"RELAY_REQUEST_COALESCE"`
-	ServerReadHeaderTimeout time.Duration `env:"SERVER_READ_HEADER_TIMEOUT_SECONDS"`
-	ServerReadTimeout       time.Duration `env:"SERVER_READ_TIMEOUT_SECONDS"`
-	ServerIdleTimeout       time.Duration `env:"SERVER_IDLE_TIMEOUT_SECONDS"`
-	ServerShutdownTimeout   time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT_SECONDS"`
-	ReadinessTimeout        time.Duration `env:"READINESS_TIMEOUT_SECONDS"`
-	AuditRetentionDays      int           `env:"AUDIT_RETENTION_DAYS"`
-	AuditRetentionRows      int           `env:"AUDIT_RETENTION_ROWS"`
+	RelayRequestCoalesce bool `env:"RELAY_REQUEST_COALESCE"`
+	// RelayBodyCaptureMode controls optional request/response body capture for
+	// relay calls: off (default), failures_only (4xx/5xx or non-ok delivery),
+	// or all. Bodies land in proxy_log_bodies and are pruned after
+	// RelayBodyCaptureRetentionDays.
+	RelayBodyCaptureMode string `env:"RELAY_BODY_CAPTURE_MODE"`
+	// RelayBodyCaptureMaxKB caps each stored request or response body.
+	RelayBodyCaptureMaxKB int `env:"RELAY_BODY_CAPTURE_MAX_KB"`
+	// RelayBodyCaptureRetentionDays controls automatic pruning of captured
+	// bodies (0 keeps them until the log row is otherwise cleaned up).
+	RelayBodyCaptureRetentionDays int           `env:"RELAY_BODY_CAPTURE_RETENTION_DAYS"`
+	ServerReadHeaderTimeout       time.Duration `env:"SERVER_READ_HEADER_TIMEOUT_SECONDS"`
+	ServerReadTimeout             time.Duration `env:"SERVER_READ_TIMEOUT_SECONDS"`
+	ServerIdleTimeout             time.Duration `env:"SERVER_IDLE_TIMEOUT_SECONDS"`
+	ServerShutdownTimeout         time.Duration `env:"SERVER_SHUTDOWN_TIMEOUT_SECONDS"`
+	ReadinessTimeout              time.Duration `env:"READINESS_TIMEOUT_SECONDS"`
+	AuditRetentionDays            int           `env:"AUDIT_RETENTION_DAYS"`
+	AuditRetentionRows            int           `env:"AUDIT_RETENTION_ROWS"`
 	// HealthHistoryRetentionDays bounds channel_health_history rows (default 90).
 	HealthHistoryRetentionDays int `env:"HEALTH_HISTORY_RETENTION_DAYS"`
 	// BalanceHistoryRetentionDays and DecisionSnapshotRetentionDays control
@@ -500,6 +510,25 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	bodyCaptureMode := strings.ToLower(strings.TrimSpace(envStr("RELAY_BODY_CAPTURE_MODE", "off")))
+	switch bodyCaptureMode {
+	case "", "off", "none", "disabled":
+		bodyCaptureMode = "off"
+	case "failures_only", "failures", "error", "errors":
+		bodyCaptureMode = "failures_only"
+	case "all", "always":
+		bodyCaptureMode = "all"
+	default:
+		return nil, fmt.Errorf("RELAY_BODY_CAPTURE_MODE must be off, failures_only or all (got %q)", bodyCaptureMode)
+	}
+	bodyCaptureMaxKB, err := envInt("RELAY_BODY_CAPTURE_MAX_KB", 32, 1, 4096)
+	if err != nil {
+		return nil, err
+	}
+	bodyCaptureRetentionDays, err := envInt("RELAY_BODY_CAPTURE_RETENTION_DAYS", 7, 0, 3650)
+	if err != nil {
+		return nil, err
+	}
 	readHeaderTimeout, err := envDurationSeconds("SERVER_READ_HEADER_TIMEOUT_SECONDS", 10, 1, 300)
 	if err != nil {
 		return nil, err
@@ -705,11 +734,14 @@ func Load() (*Config, error) {
 		CORSAllowedOrigins: corsOrigins,
 		MaxHeaderBytes:     maxHeaderBytes, MaxAdminBodyBytes: int64(maxAdminBodyBytes),
 		RelayMaxBodyBytes: int64(maxRelayBodyMB) << 20, RelayMaxImageBytes: int64(maxRelayImageMB) << 20,
-		RelayResponseCacheSeconds:    responseCacheSeconds,
-		RelayResponseCacheMaxEntries: responseCacheMaxEntries,
-		RelayResponseCacheMaxBodyKB:  responseCacheMaxBodyKB,
-		RelayRequestCoalesce:         requestCoalesce,
-		ServerReadHeaderTimeout:      readHeaderTimeout, ServerReadTimeout: readTimeout,
+		RelayResponseCacheSeconds:     responseCacheSeconds,
+		RelayResponseCacheMaxEntries:  responseCacheMaxEntries,
+		RelayResponseCacheMaxBodyKB:   responseCacheMaxBodyKB,
+		RelayRequestCoalesce:          requestCoalesce,
+		RelayBodyCaptureMode:          bodyCaptureMode,
+		RelayBodyCaptureMaxKB:         bodyCaptureMaxKB,
+		RelayBodyCaptureRetentionDays: bodyCaptureRetentionDays,
+		ServerReadHeaderTimeout:       readHeaderTimeout, ServerReadTimeout: readTimeout,
 		ServerIdleTimeout: idleTimeout, ServerShutdownTimeout: shutdownTimeout,
 		ReadinessTimeout: readinessTimeout, AuditRetentionDays: auditDays,
 		AuditRetentionRows: auditRows, HealthHistoryRetentionDays: healthHistoryDays,

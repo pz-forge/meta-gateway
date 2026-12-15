@@ -10594,3 +10594,96 @@ Whole-app render guard — see components/ErrorBoundary.tsx
 .keepalive-event-why {
   min-width: 0;
 }
+
+/* Captured request/response bodies + replay (Logs detail) */
+.log-bodies {
+  margin-top: 10px;
+}
+.log-bodies-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.log-bodies-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .log-bodies-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.log-body-col pre,
+.log-bodies-replay pre {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+.log-body-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.log-bodies-replay {
+  margin-top: 8px;
+}
+
+/* Sessions + rate-limit observation panels */
+.sessions-toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.sessions-capture-config {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.sessions-pagination {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+.sessions-detail-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.channel-rate-limits {
+  margin-top: 12px;
+}
+.channel-rate-limits-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+.channel-rate-limits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.channel-rate-limit-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+}

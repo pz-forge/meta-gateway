@@ -4,6 +4,22 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.13.0] - 2026-12-16
+
+### Added
+
+- **请求参数自适应（drop_params + max_tokens 上限自动 clamp）**：OpenAI 兼容上游返回 400/422 且正文明确点名某个可选参数（`temperature`/`top_p`/`frequency_penalty`/`stream_options`/`parallel_tool_calls`/`reasoning_effort`/`seed`/`stop` 等，永不触碰 `model`/`messages`/`tools`/`stream`）时，自动删除该参数并在同一 key 上重试一次；识别 `max_tokens must be at most N` / `max_tokens: X > N` 等文案，立即把 `max_tokens`/`max_completion_tokens` clamp 到上限并把上限写入 `model_capabilities.max_output_tokens`（`source=learned`，不覆盖 manual 行），后续请求在发出前就自动 clamp；识别 `use max_completion_tokens instead` 提示时自动在 `max_tokens` 与 `max_completion_tokens` 之间改名。
+- **请求/响应正文留存 + 日志重放**：新表 `proxy_log_bodies`（迁移 `152_proxy_log_bodies.sql`）保存 relay 请求与响应正文前缀（按 `RELAY_BODY_CAPTURE_MAX_KB` 截断，默认 32KB，超限标记 truncated）。模式由 `RELAY_BODY_CAPTURE_MODE` 控制：`off`（默认）/ `failures_only`（仅非 2xx 或未正常送达）/ `all`；`RELAY_BODY_CAPTURE_RETENTION_DAYS`（默认 7 天）自动清理。新增 `GET /admin/proxy-logs/{id}/body`（正文）、`GET /admin/proxy-logs/body-capture`（当前配置）、`POST /admin/proxy-logs/{id}/replay`（按当前路由重放捕获请求，标记为 diagnostic：不影响渠道健康、不计费；请求被截断时拒绝重放）。控制台日志详情新增「查看正文」两栏对比与「重放请求」按钮。
+- **模型级冷却（member × model）**：上游返回「当前分组 default 下对于模型 X 无可用渠道」/ `no available channel` 等**仅针对模型**的失败时，不再冷却整条渠道/成员，而是在内存里只冷却 `(member_id, effectiveModel)` 一段时间（与其他失败同样的 penalty）；候选选择时跳过处于模型冷却中的组合，成功一次即清除。同一渠道上的其他模型、以及同一模型的其他成员不受影响；401/402/403/account_error/传输失败仍按渠道级冷却处理。
+- **会话/线程视角的用量与花费**：新增 `GET /admin/sessions`（按 `proxy_logs.session_key` 聚合 `usage_records`：请求数、错误数、prompt/completion/total token、缓存命中 token、花费、用过的渠道与模型、首末时间；支持 `since`/`until`/`q`/`limit`/`offset`），日志列表支持 `session_key` 筛选。控制台日志中心新增「会话」页签与明细列表（可看到该会话的每次请求）。
+- **上游限流响应头留痕（纯观测）**：解析上游响应头 `x-ratelimit-*`、`anthropic-ratelimit-*`、`retry-after` 并按 `(渠道, 模型)` 记录最近一次观测（剩余请求/Token、重置时间、原始头），新增 `GET /admin/rate-limits`（可按 `channel_id` 过滤）。控制台日志中心新增「限流观测」页签，渠道详情里展示该渠道各模型的上次观测值。**不用于主动限流**，响应没有这些头时保留上一次快照。
+
+### Changed
+
+- 新增两个迁移：`151_model_max_output_tokens.sql`（`model_capabilities.max_output_tokens`）与 `152_proxy_log_bodies.sql`（正文表），`schema_migrations` 最新为 `152_proxy_log_bodies.sql`。`model_capabilities` 能力面板与能力 API 新增字段 `max_output_tokens`。
+- 合并上游能力同步时不会把已学习的 `max_output_tokens` 清零（非零才覆盖）。
+- 文档同步重新生成：`docs/reference/env-vars.md`、`docs/reference/database-schema.md`。
+
 ## [v4.12.0] - 2026-12-16
 
 ### Added

@@ -110,6 +110,9 @@ type RelayHandler struct {
 	responseCache *responseCache
 	// metrics is the optional Prometheus-style registry; nil disables counters.
 	metrics *observability.Registry
+	// bodyCapture is the optional request/response body capture wiring
+	// (nil = off; see body_capture.go).
+	bodyCapture *bodyCaptureSettings
 }
 
 // SetMetrics installs the metrics registry used for the response-cache counter.
@@ -1005,8 +1008,13 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 	}
 	var capture *cacheCaptureWriter
 	responseWriter := w
+	var bodyCap *bodyCaptureWriter
+	if h.bodyCapture != nil && h.bodyCapture.enabled() {
+		bodyCap = &bodyCaptureWriter{ResponseWriter: w, limit: h.bodyCapture.maxBytes}
+		responseWriter = bodyCap
+	}
 	if cacheKey != "" {
-		capture = &cacheCaptureWriter{ResponseWriter: w, limit: h.responseCache.maxBody}
+		capture = &cacheCaptureWriter{ResponseWriter: responseWriter, limit: h.responseCache.maxBody}
 		responseWriter = capture
 	}
 	result, meta := h.proxy.ForwardWithMeta(watchCtx, proxyReq)
@@ -1069,6 +1077,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		h.responseCache.put(cacheKey, capture.status, contentType, capture.buf.Bytes(), cacheTTL)
 		cachedEntry, _ = h.responseCache.get(cacheKey)
 	}
+	h.recordCapturedBody(bodyCap, deliveryOutcome, requestID, openAIPath, modelName, stream, body, result, meta)
 	if h.liveTrace != nil && requestID != "" {
 		switch {
 		case result == nil:

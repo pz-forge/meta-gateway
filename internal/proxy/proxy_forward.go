@@ -345,6 +345,27 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// Same value the upstream sees; the log keeps it so an alias shared by
 		// several real models stays attributable after the fact.
 		req.UpstreamModel = effectiveModel
+		// Per-(member, model) cooldown: when an upstream told us this model has
+		// no available channel, park only that member for that model instead of
+		// cooling the whole channel. Sibling models on the same member stay up.
+		if !req.Probe && s.isModelCooling(candidate.Member.ID, effectiveModel) {
+			excludedMembers[candidate.Member.ID] = struct{}{}
+			constraint.PreferChannel = candidate.Channel.ID
+			if last != nil && last.Body != nil {
+				_ = last.Body.Close()
+			}
+			last = preserve(&relay.Result{StatusCode: http.StatusServiceUnavailable, Err: fmt.Errorf("model %s temporarily cooling on channel %d", effectiveModel, candidate.Channel.ID)})
+			lastMeta = &AttemptMeta{
+				ChannelID:     candidate.Channel.ID,
+				ChannelName:   candidate.Channel.Name,
+				MemberID:      candidate.Member.ID,
+				Priority:      candidate.Member.Priority,
+				Weight:        candidate.Member.Weight,
+				UpstreamModel: effectiveModel,
+			}
+			attempt--
+			continue
+		}
 		// Timeouts for this attempt: the channel's timeout_policy layered over
 		// non_stream_timeout_seconds and the process defaults (per-model globs,
 		// most specific match wins).
@@ -497,6 +518,19 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		hookHeaders := plan.hookHeaders
 		upstreamStream, aggregateUpstreamStream, synthesizeClientStream := plan.upstreamStream, plan.aggregateUpstreamStream, plan.synthesizeClientStream
 		registryTranslation, responsesPassthroughFallback := plan.protocol.translation, plan.protocol.nativeFallback
+		// Apply a learned output-token ceiling up front: once an upstream has
+		// told us "max_tokens must be at most N", future requests to that model
+		// are clamped before they are sent instead of paying a 400 + retry each
+		// time. Only plain OpenAI-shaped bodies carry these top-level fields.
+		openAIAdapter := adapter.Name() == "openai-compatible"
+		if openAIAdapter {
+			if limit := s.maxOutputTokensFor(effectiveModel); limit > 0 {
+				if clamped, changed := applyMaxOutputTokenLimit(requestBody, limit); changed {
+					requestBody = clamped
+					log.Printf("proxy: clamped max output tokens to learned limit %d (request_id=%s channel=%d model=%s)", limit, req.RequestID, candidate.Channel.ID, effectiveModel)
+				}
+			}
+		}
 		// Aggregate all enabled site API keys; failover keys before leaving the channel.
 		// Key-pool selection keys on the EFFECTIVE upstream name: a key's
 		// recorded model set contains real names, so an alias/unified/renamed
@@ -693,6 +727,33 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 							log.Printf("proxy: responses fallback translation missing (request_id=%s)", req.RequestID)
 						}
 					}
+				}
+				// Adaptive request-parameter fixup: when an OpenAI-compatible
+				// upstream answers 400/422 blaming an optional parameter or an
+				// over-limit max_tokens, rewrite the body once and re-send on the
+				// same key before falling through to failover. This is the
+				// drop_params / max_tokens-clamp behaviour without requiring the
+				// client to know each upstream's quirks.
+				if openAIAdapter && result != nil && result.Err == nil &&
+					(result.StatusCode == http.StatusBadRequest || result.StatusCode == http.StatusUnprocessableEntity) {
+					errText := modelNotFoundText(result)
+					if limit := maxOutputTokensFromError(errText); limit > 0 {
+						s.learnMaxOutputTokens(effectiveModel, req.Model, limit)
+					}
+					if adaptedBody, actions := adaptRequestParams(requestBody, errText); len(actions) > 0 {
+						if result.Body != nil {
+							_ = result.Body.Close()
+						}
+						requestBody = adaptedBody
+						log.Printf("proxy: adapted request params (request_id=%s channel=%d model=%s actions=%s)", req.RequestID, candidate.Channel.ID, effectiveModel, strings.Join(actions, ","))
+						result = s.upstreamFor(req.OpenAIPath).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
+					}
+				}
+				// Observed-only upstream rate-limit telemetry (x-ratelimit-*,
+				// anthropic-ratelimit-*) is recorded regardless of outcome so the
+				// console can show the last remaining quota/reset window.
+				if result != nil {
+					s.observeRateLimitHeaders(candidate.Channel.ID, effectiveModel, result.Header)
 				}
 				// Convert upstream 2xx bodies back to the client's contract: stream
 				// policy, the translation pair's modes, adapter wrap, response map.
@@ -958,6 +1019,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// Carry the prompt estimate along: if this 2xx comes back without a
 			// usage block, the relay handler bills the estimate instead of zero.
 			result.PromptEstimate = estimatedPromptTokens
+			s.clearModelCooldown(candidate.Member.ID, effectiveModel)
 			return result, meta
 		}
 		// A dead request context (client gone, request deadline) or our own
@@ -999,6 +1061,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// cooldown, a repeat does — the channel never silently keeps
 			// eating full timeouts on every request. ignore_monitor rules
 			// skip bookkeeping entirely.
+			modelScoped := false
 			if !monitorSkipped && !req.Probe && !req.Diagnostic {
 				penalty := retryAfterCooldown(result.Header, s.now(), cooldown)
 				// Some upstreams omit Retry-After and put the wait in the
@@ -1025,7 +1088,22 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					penalty = s.transportPenalty(candidate.Member.ID, cooldown)
 					s.observeTransportFailure(candidate.Member.ID)
 				}
-				s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, penalty, category)
+				// A model-scoped outage ("当前分组 default 下对于模型 X 无可用渠道")
+				// says nothing about the channel's other models: cool only this
+				// (member, model) pair in memory instead of the whole channel.
+				if result.Err == nil && isModelScopedUnavailable(result.StatusCode, modelNotFoundText(result)) {
+					modelScoped = true
+					if penalty <= 0 {
+						penalty = cooldown
+					}
+					s.recordModelCooldown(candidate.Member.ID, req.UpstreamModel, penalty)
+					log.Printf("proxy: model-scoped failure, cooling member=%d model=%s for %s (request_id=%s)", candidate.Member.ID, req.UpstreamModel, penalty, req.RequestID)
+				} else {
+					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, penalty, category)
+				}
+			}
+			if modelScoped {
+				memberScopedFailure = true
 			}
 			// Two-layer fallback scope: an upstream that ANSWERED (any status,
 			// or a stream that died mid-flight — surfaced as the

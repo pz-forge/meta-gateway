@@ -3,6 +3,11 @@ export { ApiError } from "../lib/apiError";
 import type {
   AuditEvent,
   AvailabilityReport,
+  BodyCaptureConfig,
+  ProxyLogBodyResponse,
+  ProxyLogReplayResult,
+  RateLimitSnapshot,
+  SessionListResponse,
   SiteObservations,
   BackupRecord,
   CatalogPolicyInput,
@@ -584,6 +589,7 @@ export const api = (client: ApiClient) => ({
       /** Restrict to the rows one client token produced. */
       downstream_key_id?: number;
       model?: string;
+      session_key?: string;
       status?: number | "failed";
       upstream_request_id?: string;
       before_id?: number;
@@ -602,6 +608,7 @@ export const api = (client: ApiClient) => ({
     if (filters?.downstream_key_id != null)
       query.set("downstream_key_id", String(filters.downstream_key_id));
     if (filters?.model) query.set("model", filters.model);
+    if (filters?.session_key) query.set("session_key", filters.session_key);
     if (filters?.status != null) query.set("status", String(filters.status));
     if (filters?.upstream_request_id) query.set("upstream_request_id", filters.upstream_request_id);
     if (filters?.before_id != null) query.set("before_id", String(filters.before_id));
@@ -624,6 +631,30 @@ export const api = (client: ApiClient) => ({
       signal,
     );
   },
+  proxyLogBody: (logId: number, signal?: AbortSignal) =>
+    client.get<ProxyLogBodyResponse>(`/admin/proxy-logs/${logId}/body`, signal),
+  replayProxyLog: (logId: number) =>
+    client.post<ProxyLogReplayResult>(`/admin/proxy-logs/${logId}/replay`, {}),
+  bodyCaptureConfig: (signal?: AbortSignal) =>
+    client.get<BodyCaptureConfig>("/admin/proxy-logs/body-capture", signal),
+  sessions: (
+    filters?: { since?: string; until?: string; q?: string; limit?: number; offset?: number },
+    signal?: AbortSignal,
+  ) => {
+    const query = new URLSearchParams();
+    if (filters?.since) query.set("since", filters.since);
+    if (filters?.until) query.set("until", filters.until);
+    if (filters?.q) query.set("q", filters.q);
+    if (filters?.limit != null) query.set("limit", String(filters.limit));
+    if (filters?.offset != null) query.set("offset", String(filters.offset));
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return client.get<SessionListResponse>(`/admin/sessions${suffix}`, signal);
+  },
+  rateLimits: (channelId?: number, signal?: AbortSignal) =>
+    client.get<{ items: RateLimitSnapshot[] }>(
+      `/admin/rate-limits${channelId ? `?channel_id=${channelId}` : ""}`,
+      signal,
+    ),
   discoveredModels: (channelId?: number, signal?: AbortSignal) =>
     client.getList<DiscoveredModel>(
       `/admin/discovery/models${channelId ? `?channel_id=${channelId}` : ""}`,

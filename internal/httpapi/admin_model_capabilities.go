@@ -39,6 +39,7 @@ func (h *AdminHandler) upsertModelCapability(w http.ResponseWriter, r *http.Requ
 		InputModalities  []string `json:"input_modalities"`
 		OutputModalities []string `json:"output_modalities"`
 		MaxInputImages   *int     `json:"max_input_images"`
+		MaxOutputTokens  *int     `json:"max_output_tokens"`
 		SupportsStream   *bool    `json:"supports_stream"`
 		SupportsTools    *bool    `json:"supports_tools"`
 		SupportsJSONMode *bool    `json:"supports_json_mode"`
@@ -88,6 +89,13 @@ func (h *AdminHandler) upsertModelCapability(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		cap.MaxInputImages = *req.MaxInputImages
+	}
+	if req.MaxOutputTokens != nil {
+		if *req.MaxOutputTokens < 0 {
+			writeError(w, http.StatusBadRequest, "max_output_tokens must be >= 0")
+			return
+		}
+		cap.MaxOutputTokens = *req.MaxOutputTokens
 	}
 	if req.SupportsStream != nil {
 		cap.SupportsStream = *req.SupportsStream

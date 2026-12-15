@@ -69,6 +69,7 @@ type Capability struct {
 	InputModalities   []string `json:"input_modalities"`
 	OutputModalities  []string `json:"output_modalities"`
 	MaxInputImages    int      `json:"max_input_images"`
+	MaxOutputTokens   int      `json:"max_output_tokens"`
 	SupportsStream    bool     `json:"supports_stream"`
 	SupportsTools     bool     `json:"supports_tools"`
 	SupportsJSONMode  bool     `json:"supports_json_mode"`

@@ -200,6 +200,15 @@ type Service struct {
 	// attempt would put a capability read on the hot path.
 	capabilityMu    sync.Mutex
 	capabilityCache map[string]capabilityCacheEntry
+	// paramMu guards maxOutputTokens, the learned per-model max_tokens ceiling
+	// (from upstream "max_tokens must be at most N" rejections), and
+	// modelCooldowns, which cools only one (member, model) pair for failures
+	// that are scoped to the model rather than the whole channel.
+	paramMu         sync.Mutex
+	maxOutputTokens map[string]int
+	modelCooldowns  map[memberModel]time.Time
+	rateLimitMu     sync.Mutex
+	rateLimits      map[channelModel]RateLimitSnapshot
 }
 
 // channelModel scopes adaptive latency/error EWMA to one channel on one model,

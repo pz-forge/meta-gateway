@@ -76,6 +76,14 @@ export function ChannelDetail({
   const availability =
     summaryItem && summaryItem.total > 0 ? Math.round(summaryItem.availability * 100) : null;
   const probePoints = healthHistory.data?.items ?? [];
+  // Observed upstream rate-limit telemetry (observation only, not throttling).
+  const rateLimits = useQuery({
+    queryKey: ["channel-rate-limits", ch.id],
+    queryFn: ({ signal }) => service.rateLimits(ch.id, signal),
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  const rateLimitItems = rateLimits.data?.items ?? [];
 
   return (
     <>
@@ -183,6 +191,35 @@ export function ChannelDetail({
           </div>
         ) : null}
       </div>
+
+      {rateLimitItems.length > 0 ? (
+        <div className="channel-rate-limits">
+          <div className="channel-rate-limits-head">
+            <span className="label">{t("rateLimits.title")}</span>
+            <span className="muted small">{t("rateLimits.hint")}</span>
+          </div>
+          <div className="channel-rate-limits-list">
+            {rateLimitItems.map((item) => (
+              <div key={`${item.channel_id}-${item.model}`} className="channel-rate-limit-row">
+                <code>{item.model}</code>
+                <span>
+                  {t("rateLimits.col.remainingRequests")}: {item.remaining_requests ?? "—"}
+                </span>
+                <span>
+                  {t("rateLimits.col.resetRequests")}: {item.reset_requests ?? "—"}
+                </span>
+                <span>
+                  {t("rateLimits.col.remainingTokens")}: {item.remaining_tokens ?? "—"}
+                </span>
+                <span>
+                  {t("rateLimits.col.resetTokens")}: {item.reset_tokens ?? "—"}
+                </span>
+                <span className="muted small">{formatDate(item.observed_at)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {(() => {
         const models = (ch.models_csv || "")
