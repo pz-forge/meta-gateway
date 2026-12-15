@@ -12,7 +12,8 @@ services:
     image: zichuanlan/meta-gateway:${IMAGE_TAG:-latest}
     init: true
     ports:
-      - "4100:4100"
+      # Deployment picks the host port; production here runs behind 4000.
+      - "4000:4100"
     environment:
       HTTP_ADDR: ":4100"
       DATA_DIR: /data
