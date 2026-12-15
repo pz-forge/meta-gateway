@@ -224,6 +224,10 @@ type Channel struct {
 	// MaxRequestBodyBytes skips this channel for requests whose body is larger
 	// than the limit. 0 = no limit.
 	MaxRequestBodyBytes int64 `json:"max_request_body_bytes,omitempty"`
+	// TimeoutPolicy is a JSON object overriding the attempt timeouts, optionally
+	// per model glob: {"default": {...}, "models": {"claude-opus-*": {...}}} with
+	// first_byte_seconds / idle_seconds / total_seconds. Empty = inherit.
+	TimeoutPolicy string `json:"timeout_policy,omitempty"`
 	// MaxConcurrent is the hard per-channel concurrency ceiling (FIFO wait
 	// queue at the proxy; 0 = unlimited).
 	MaxConcurrent int `json:"max_concurrent,omitempty"`

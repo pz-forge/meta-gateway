@@ -1203,6 +1203,9 @@ export const en: Dict = {
   "channels.maxRequestBodyBytes": "Max request body size (bytes)",
   "channels.maxRequestBodyBytesHint":
     "Skip this channel when the request body is larger than this; 0 or empty = no limit. Useful for leaving large-context / multimodal requests to other channels.",
+  "channels.timeoutPolicy": "Timeout policy",
+  "channels.timeoutPolicyHint":
+    'JSON object: {"default":{...},"models":{"claude-opus-*":{...}}}. Each entry may set first_byte_seconds (stream first byte, default 30s), idle_seconds (max silence between stream chunks, default 120s) and total_seconds (non-stream budget, overrides non_stream_timeout_seconds). Model patterns are globs, longest match wins; omitted fields inherit. Raise it for slow first-token reasoning models.',
   "channels.endpointMap": "Custom endpoint and field mapping",
   "channels.endpointMapSummaryNone": "Not configured (plain passthrough)",
   "channels.endpointMapSummaryActive": "Configured: {parts}",

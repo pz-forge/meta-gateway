@@ -1,0 +1,14 @@
+-- Per-channel timeout policy (uni-api's timeout_policy): a JSON object that
+-- overrides the attempt timeouts, optionally per model glob:
+--   {
+--     "default": {"first_byte_seconds": 90, "idle_seconds": 300, "total_seconds": 600},
+--     "models": {"claude-opus-*": {"first_byte_seconds": 180, "idle_seconds": 600}}
+--   }
+--   first_byte_seconds  stream: how long to wait for the first upstream byte
+--                       (process default 30s)
+--   idle_seconds        stream: max silence between two chunks (default 2m)
+--   total_seconds       overall attempt budget for non-stream / aggregated
+--                       attempts; overrides channels.non_stream_timeout_seconds
+--   Zero/omitted fields inherit the next layer (model rule → default rule →
+--   non_stream_timeout_seconds → process default).
+ALTER TABLE channels ADD COLUMN timeout_policy TEXT NOT NULL DEFAULT '';

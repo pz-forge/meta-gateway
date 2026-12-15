@@ -123,6 +123,9 @@ export function EditChannelDialog({
     exclude_request_rules?: string;
     /** Skip this channel when the request body exceeds this many bytes (0 = off). */
     max_request_body_bytes?: number;
+    /** JSON object of per-model / default attempt timeouts
+     *  (first_byte_seconds / idle_seconds / total_seconds). */
+    timeout_policy?: string;
     proxy_url?: string;
     max_concurrent?: number;
     non_stream_timeout_seconds?: number;
@@ -178,6 +181,7 @@ export function EditChannelDialog({
   const [excludeRequestTypes, setExcludeRequestTypes] = useState(value.exclude_request_types ?? "");
   const [excludeRequestRules, setExcludeRequestRules] = useState(value.exclude_request_rules ?? "");
   const [maxRequestBodyBytes, setMaxRequestBodyBytes] = useState(value.max_request_body_bytes ?? 0);
+  const [timeoutPolicy, setTimeoutPolicy] = useState(value.timeout_policy ?? "");
   const [proxyUrl, setProxyUrl] = useState(value.proxy_url ?? "");
   const [maxConcurrent, setMaxConcurrent] = useState(value.max_concurrent ?? 0);
   const [nonStreamTimeout, setNonStreamTimeout] = useState(value.non_stream_timeout_seconds ?? 0);
@@ -313,6 +317,7 @@ export function EditChannelDialog({
       ? t("channels.excludeRequestRules")
       : "",
     maxRequestBodyBytes > 0 ? t("channels.maxRequestBodyBytes") : "",
+    timeoutPolicy.trim() && timeoutPolicy.trim() !== "{}" ? t("channels.timeoutPolicy") : "",
     endpointMapParts.length > 0 ? t("channels.endpointMap") : "",
     userCredential?.has_secret || userCredential?.has_cookie || userCredential?.id
       ? t("channels.advUserCredential")
@@ -446,6 +451,7 @@ export function EditChannelDialog({
                   exclude_request_types: excludeRequestTypes,
                   exclude_request_rules: excludeRequestRules,
                   max_request_body_bytes: maxRequestBodyBytes,
+                  timeout_policy: timeoutPolicy,
                   proxy_url: proxyUrl,
                   max_concurrent: maxConcurrent,
                   non_stream_timeout_seconds: nonStreamTimeout,
@@ -1111,6 +1117,16 @@ export function EditChannelDialog({
                     value={maxRequestBodyBytes}
                     disabled={pending}
                     onChange={(e) => setMaxRequestBodyBytes(Number(e.target.value) || 0)}
+                  />
+                </Field>
+                <Field label={t("channels.timeoutPolicy")} hint={t("channels.timeoutPolicyHint")}>
+                  <textarea
+                    className="input mono"
+                    rows={2}
+                    value={timeoutPolicy}
+                    placeholder='{"default":{"first_byte_seconds":90},"models":{"claude-opus-*":{"idle_seconds":600}}}'
+                    disabled={pending}
+                    onChange={(e) => setTimeoutPolicy(e.target.value)}
                   />
                 </Field>
                 {showEndpointMapSection ? (

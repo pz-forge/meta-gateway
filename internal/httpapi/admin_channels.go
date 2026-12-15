@@ -251,6 +251,7 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		ExcludeRequestTypes     *string `json:"exclude_request_types"`
 		ExcludeRequestRules     *string `json:"exclude_request_rules"`
 		MaxRequestBodyBytes     *int64  `json:"max_request_body_bytes"`
+		TimeoutPolicy           *string `json:"timeout_policy"`
 		MaxConcurrent           *int    `json:"max_concurrent"`
 		NonStreamTimeoutSeconds *int    `json:"non_stream_timeout_seconds"`
 		StreamPolicy            *string `json:"stream_policy"`
@@ -375,6 +376,19 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ch.MaxRequestBodyBytes = *patch.MaxRequestBodyBytes
+	}
+	// timeout_policy: JSON object of per-model / default attempt timeouts;
+	// empty or {} clears it.
+	if patch.TimeoutPolicy != nil {
+		trimmed := strings.TrimSpace(*patch.TimeoutPolicy)
+		if trimmed == "" || trimmed == "{}" {
+			ch.TimeoutPolicy = ""
+		} else if err := proxy.ValidateTimeoutPolicy(trimmed); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		} else {
+			ch.TimeoutPolicy = trimmed
+		}
 	}
 	// Hard concurrency ceiling: non-negative; 0 = unlimited. A missing field
 	// preserves the existing ceiling; an explicit zero clears it.
@@ -650,6 +664,13 @@ func (h *AdminHandler) validateChannel(ch *domain.Channel) error {
 	}
 	if ch.MaxRequestBodyBytes < 0 {
 		return errors.New("max_request_body_bytes must be >= 0")
+	}
+	if ch.TimeoutPolicy == "{}" {
+		ch.TimeoutPolicy = ""
+	} else if ch.TimeoutPolicy != "" {
+		if err := proxy.ValidateTimeoutPolicy(ch.TimeoutPolicy); err != nil {
+			return err
+		}
 	}
 	if ch.ProxyURL != "" && h.validateProxyURL != nil {
 		if err := h.validateProxyURL(ch.ProxyURL); err != nil {

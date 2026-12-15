@@ -234,6 +234,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	for id := range s.requestContentExcludes(&req) {
 		excludedChannels[id] = struct{}{}
 	}
+	// Prompt-size estimate for the context-window guard below; 0 for non-JSON
+	// bodies, which disables the guard.
+	estimatedPromptTokens := EstimatePromptTokens(req.Body)
+	// Local skips (context-window, payload filters) do not consume an attempt,
+	// so the route hook is guarded by a flag rather than by attempt == 0.
+	routeHookRan := false
 	// Route-level retry overrides: the first selection decision carries the
 	// model's policy (nil = follow the global setting). The override can tune
 	// the retry count only after the global failover and request-safety gates
@@ -264,7 +270,8 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// routed. Evaluated on the first round only — re-running it on a failover
 		// round could silently move the client onto a different model than the
 		// one already chosen for its request.
-		if attempt == 0 {
+		if !routeHookRan {
+			routeHookRan = true
 			if interceptor := s.hookEnabled(); interceptor != nil {
 				if rejected := s.applyRouteHook(ctx, &req, interceptor); rejected != nil {
 					return rejected, nil
@@ -328,6 +335,35 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// Same value the upstream sees; the log keeps it so an alias shared by
 		// several real models stays attributable after the fact.
 		req.UpstreamModel = effectiveModel
+		// Timeouts for this attempt: the channel's timeout_policy layered over
+		// non_stream_timeout_seconds and the process defaults (per-model globs,
+		// most specific match wins).
+		timeouts := ResolveAttemptTimeouts(&candidate.Channel, effectiveModel, req.Model)
+		// Context-window guard: a prompt that clearly does not fit the model's
+		// declared window would only come back as an upstream 400. Skip that
+		// member before an attempt is spent; the fallback walk then lands on a
+		// channel with a larger window. Not counted as a retry.
+		if !req.Probe && estimatedPromptTokens > 0 {
+			if window := s.modelContextWindow(effectiveModel, req.Model); window > 0 && int64(estimatedPromptTokens) > window {
+				excludedMembers[candidate.Member.ID] = struct{}{}
+				constraint.PreferChannel = candidate.Channel.ID
+				if last != nil && last.Body != nil {
+					_ = last.Body.Close()
+				}
+				last = preserve(&relay.Result{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("%w: estimated %d tokens (prompt + max output) exceed %s window %d on channel %d", ErrContextWindowExceeded, estimatedPromptTokens, effectiveModel, window, candidate.Channel.ID)})
+				lastMeta = &AttemptMeta{
+					ChannelID:     candidate.Channel.ID,
+					ChannelName:   candidate.Channel.Name,
+					MemberID:      candidate.Member.ID,
+					Priority:      candidate.Member.Priority,
+					Weight:        candidate.Member.Weight,
+					UpstreamModel: effectiveModel,
+				}
+				log.Printf("proxy: channel=%d model=%s skipped: estimated %d tokens exceeds context window %d", candidate.Channel.ID, effectiveModel, estimatedPromptTokens, window)
+				attempt--
+				continue
+			}
+		}
 		// Channel-scoped rules are evaluated only once the candidate is known;
 		// applying them before selection would incorrectly affect every channel.
 		requestBody, guardReject, guardExcludeChannel := channelPromptGuards(promptGuardRules, candidate.Channel.ID, req.Model, req.Body)
@@ -542,6 +578,9 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					if seconds := candidate.Channel.NonStreamTimeoutSeconds; seconds > 0 {
 						timeout = time.Duration(seconds) * time.Second
 					}
+					if timeouts.Total > 0 {
+						timeout = timeouts.Total
+					}
 					fwdCtx, attemptCancel = context.WithTimeout(ctx, timeout)
 				}
 				// Per-channel outbound proxy: an override on the channel routes this
@@ -639,7 +678,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				}
 				streamInterrupted := false
 				if req.Stream && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
-					first, silent, peekErr := peekStreamStartWithTimeout(result.Body, streamFirstByteTimeout)
+					first, silent, peekErr := peekStreamStartWithTimeout(result.Body, timeouts.FirstByte)
 					switch {
 					case peekErr != nil:
 						// Upstream answered 200 and then died before emitting any
@@ -672,7 +711,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 							ReadCloser: result.Body,
 							prefix:     bytes.NewReader(first),
 						}
-						result.Body = &idleTimeoutBody{ReadCloser: result.Body, timeout: streamIdleTimeout}
+						result.Body = &idleTimeoutBody{ReadCloser: result.Body, timeout: timeouts.Idle}
 						// First-byte latency measured from relay start to the first
 						// upstream byte (the peek above consumed it).
 						result.FirstByteMs = int(s.now().Sub(forwardStarted).Milliseconds())

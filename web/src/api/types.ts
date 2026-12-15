@@ -73,6 +73,8 @@ export interface Channel {
   exclude_request_rules?: string;
   /** Skip this channel when the request body exceeds this many bytes (0 = off). */
   max_request_body_bytes?: number;
+  /** JSON object of per-model / default attempt timeouts (first_byte/idle/total seconds). */
+  timeout_policy?: string;
   max_concurrent?: number;
   non_stream_timeout_seconds?: number;
   stream_policy?: "" | "force_stream" | "force_non_stream";

@@ -1119,6 +1119,9 @@ export const zh: Dict = {
   "channels.maxRequestBodyBytes": "请求体大小上限（字节）",
   "channels.maxRequestBodyBytesHint":
     "请求体超过这个字节数时跳过这个渠道，0 或留空表示不限。适合把超大上下文/多模态请求留给别的渠道。",
+  "channels.timeoutPolicy": "超时策略",
+  "channels.timeoutPolicyHint":
+    'JSON 对象：{"default":{...},"models":{"claude-opus-*":{...}}}，每项可写 first_byte_seconds（流式首字，默认 30s）、idle_seconds（流式两段间隔，默认 120s）、total_seconds（非流式总预算，覆盖渠道的 non_stream_timeout_seconds）。模型按通配匹配、最长模式优先；未写的字段逐层继承。思考模型首字慢就把它调大。',
   "channels.endpointMap": "自定义端点与字段映射",
   "channels.endpointMapSummaryNone": "未配置（完全透传）",
   "channels.endpointMapSummaryActive": "已配置：{parts}",

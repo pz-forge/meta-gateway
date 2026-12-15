@@ -28,6 +28,10 @@ var (
 	// ErrPayloadFiltered marks a request rejected by a channel payload rule's
 	// filter action; the relay surfaces it as 403 with the rule reason.
 	ErrPayloadFiltered = errors.New("proxy: request filtered by payload rule")
+	// ErrContextWindowExceeded marks a request whose estimated prompt + max
+	// output tokens exceed the context window of every remaining candidate; the
+	// relay surfaces it as 400 instead of wasting an upstream round-trip.
+	ErrContextWindowExceeded = errors.New("proxy: request exceeds model context window")
 	// ErrGuardRejected marks a request refused by a sensitive-prompt guard
 	// rule; the relay surfaces it as 400 with the policy message.
 	ErrGuardRejected = errors.New("proxy: request rejected by prompt guard")
