@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 10 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 15 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -28,6 +28,16 @@
 | `17cfb48` | `payload_rules` 的 `value` 支持 `{"json": ...}` 原始 JSON 形式，可整段写入对象/数组；顺带修掉数值比较类型不一致时的 panic |
 | `7754625` | **按模型的超时策略 `timeout_policy`**：渠道级 JSON，`{"default":{...},"models":{"claude-opus-*":{...}}}`，每项可写 `first_byte_seconds`（流式首字，默认 30s）、`idle_seconds`（流式两段间隔，默认 120s）、`total_seconds`（非流式预算，覆盖 `non_stream_timeout_seconds`）；通配匹配、最长模式优先，未写字段逐层继承（参考 uni-api 的 `timeout_policy`） |
 | `7754625` | **上下文窗口感知路由**：按请求体估算 prompt + max output tokens，若超过目标模型元数据里声明的 `ContextWindow`，就在花掉一次尝试之前跳过该 member，交给现有的 `fallback_models` / 路由兜底落到窗口更大的模型；不消耗重试次数。元数据没写窗口（=0）时不拦（参考 LiteLLM 的 `context_window_fallbacks`、Claude Code Router 的 `longContext`） |
+
+### 路由与计费
+
+| 提交 | 内容 |
+| :--- | :--- |
+| `9b69882` | **自动 Prompt 缓存注入 `auto_prompt_cache`**：渠道级 JSON，原生 Anthropic 渠道自动在 system 末块、最后一个 tool、最后一条 user 消息写 `cache_control: {type:"ephemeral"}`；`min_bytes` 以下不注入（参考 LiteLLM 的 `cache_control_injection_points`、Portkey 自动缓存） |
+| `9b69882` | **成本感知路由 `routing_mode = cost`**：按 member 计费层价格（规则 → 模型元数据，1 分钟缓存）× 请求估算 token 算成本，权重 = `权重 × 最便宜/该 member`；无价格的 member 保留一半权重，全部无价格退回加权随机（参考 Portkey cost routing、LiteLLM lowest-cost router） |
+| `9b69882` | **无 usage 的 2xx 不再免费**：上游 2xx 却没有任何 usage 块时，用 prompt 估算 + 写出字节数计费并标 `estimated`（此前只有流中断才估算） |
+| `9b69882` | **能力感知路由**：请求带 `image`/`audio`/`video`/`file` 时，若模型的**人工/目录**能力行明确缺该模态就跳过该 member；分类器/发现行忽略，未标注的视觉模型不受影响（参考 bifrost model capabilities） |
+| `9b69882` | **gzip/deflate 请求体**：压缩请求体按解压后大小套用 `max_request_body_bytes`，转发前去掉 `Content-Encoding`；未知编码 400 |
 
 ### 探测与自动化
 
@@ -65,6 +75,7 @@
 | `max_request_body_bytes` | 请求体超过这个大小就跳过该渠道 | `65536` |
 | `post_body_overrides` | 每条走该渠道的请求都注入的字段 | `{"stream_options.include_usage": true}` |
 | `timeout_policy` | 按模型/默认覆盖超时（首字、空闲、总预算） | `{"default":{"first_byte_seconds":90},"models":{"claude-opus-*":{"idle_seconds":600}}}` |
+| `auto_prompt_cache` | 仅 Anthropic：自动写 prompt cache 断点 | `{"enabled":true,"min_bytes":2048,"targets":["system","tools","message"]}` |
 | `payload_rules`（上游已有） | 按条件改写/删除/拦截请求体 | 见官方文档站 |
 
 `payload_rules` 与 `post_body_overrides` 的分工：前者**按条件**改写，后者**无条件**注入。两者都在转发前生效，`post_body_overrides` 先跑，`payload_rules` 可以再覆盖它。
@@ -84,7 +95,7 @@ curl -s http://127.0.0.1:4000/healthz
 # {"commit":"3380c18c912b…","status":"ok","version":"v4.8.6"}
 ```
 
-GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6`（以及滚动的 `4.8`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
+GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0`（以及滚动的 `4.9`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
 
 ```bash
 IMAGE_TAG=4.8.5 sudo -E docker compose up -d --no-deps meta-gateway
@@ -154,7 +165,7 @@ git merge upstream/vX.Y.Z          # 冲突大概率集中在 internal/store/*.s
 
 合并时最常撞的两处：
 
-- **迁移编号冲突** —— 本 fork 占了 `145`~`149`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`、`148_channel_request_filters`、`149_channel_timeout_policy`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `151`）。
+- **迁移编号冲突** —— 本 fork 占了 `145`~`150`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`、`148_channel_request_filters`、`149_channel_timeout_policy`、`150_channel_prompt_cache`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `152`）。
 - **`docker-compose.yml`** —— 端口 `4000:4100`、`image:` 指向 `ghcr.io/pz-forge/meta-gateway`、`UPDATE_CHECK_REPO` 指向本 fork，这三处是本 fork 改的，冲突时保留本 fork 的版本。
 
 改完照常验证，再发版：
@@ -195,7 +206,7 @@ Actions 跑完（约 10 分钟：先等 CI 绿，再构建多架构镜像、建 
 
 上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
-每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）。
+每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）。
 
 ---
 

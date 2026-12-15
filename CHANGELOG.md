@@ -4,6 +4,20 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.9.0] - 2026-12-15
+
+### Added
+
+- **自动 Prompt 缓存注入 `auto_prompt_cache`**（参考 LiteLLM 的 `cache_control_injection_points`、Portkey 的自动缓存）：渠道级 JSON，`{"enabled":true,"min_bytes":2048,"targets":["system","tools","message"]}`。只对原生 Anthropic 协议生效：自动在 system 末块（字符串会被包成 text block）、最后一个 tool、最后一条 user 消息上写 `cache_control: {type: "ephemeral"}`，长 system prompt 与多轮 agent 不必每轮按全价付输入 token；`min_bytes` 以下的请求不注入（缓存写入加价不划算），已有断点不重复写。
+- **成本感知路由 `routing_mode = cost`**（参考 Portkey 的 cost routing、LiteLLM 的 lowest-cost router）：按每个 member 的计费层价格（渠道/成员计费规则 → 模型元数据，带 1 分钟缓存）× 请求 prompt/output 估算 token 折算成本，权重取 `权重 × (最便宜 / 该 member)`，越便宜分到越多流量；没有价格记录的 member 保留一半权重避免饿死；全部没有价格时退回加权随机。
+- **无 usage 的 2xx 不再免费**：上游返回 2xx 但没有 usage 块（剥离 usage 的代理、丢了末尾 usage chunk 的流）时，按请求 prompt 估算 + 实际写出字节数计费，计入 usage 日志并标记 `estimated`；此前只有「流中断」才走估算。
+- **能力感知路由**（参考 bifrost 的 model capabilities）：请求带 `image`/`audio`/`video`/`file` 输入时，若某个模型的人工/目录能力行明确没有该模态（`input_modalities`），在花掉一次尝试之前跳过该 member，交给路由兜底；分类器/发现写入的行一律忽略，未标注的视觉模型不会被误杀；全部候选都被跳过时返回 400。
+- **压缩请求体**：代理接口接受 `Content-Encoding: gzip` / `deflate` 的请求体，按解压后大小套用 `max_request_body_bytes`，转发前去掉 `Content-Encoding`；未知编码直接 400 并说明。
+
+### Changed
+
+- 迁移 150：`channels.auto_prompt_cache`（`store_test` 的 `wantMigrations` = 152）。
+
 ## [v4.8.6] - 2026-12-15
 
 ### Added
