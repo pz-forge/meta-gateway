@@ -1,299 +1,186 @@
-<div align="center">
+# Meta Gateway · 个人维护分支
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/marketing/hero-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/marketing/hero-light.png">
-  <img src="docs/marketing/hero-light.png" alt="Meta Gateway — 多通道 AI 中继网关" width="100%">
-</picture>
+> 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 8 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
-<p>
-  <a href="https://github.com/ZiChuanLan/meta-gateway/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/ZiChuanLan/meta-gateway/ci.yml?branch=master&style=flat-square&labelColor=2F3646"></a>
-  <a href="https://zichuanlan.github.io/meta-gateway/"><img alt="Docs" src="https://img.shields.io/github/deployments/ZiChuanLan/meta-gateway/github-pages?style=flat-square&label=docs&labelColor=2F3646"></a>
-  <a href="https://hub.docker.com/r/zichuanlan/meta-gateway"><img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/zichuanlan/meta-gateway?style=flat-square&labelColor=2F3646&color=2496ED"></a>
-  <a href="https://github.com/ZiChuanLan/meta-gateway/releases"><img alt="Stable release" src="https://img.shields.io/github/v/release/ZiChuanLan/meta-gateway?style=flat-square&label=stable&labelColor=2F3646&color=4F6BF0"></a>
-  <a href="https://github.com/ZiChuanLan/meta-gateway/releases"><img alt="Beta release" src="https://img.shields.io/github/v/release/ZiChuanLan/meta-gateway?style=flat-square&label=beta&include_prereleases&labelColor=2F3646&color=E8B93E"></a>
-  <a href="https://github.com/ZiChuanLan/meta-gateway/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/ZiChuanLan/meta-gateway?style=flat-square&labelColor=2F3646&color=E8B93E"></a>
-  <a href="https://github.com/ZiChuanLan/meta-gateway/blob/master/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ZiChuanLan/meta-gateway?style=flat-square&labelColor=2F3646&color=3DA639"></a>
-  <a href="https://linux.do"><img alt="linux.do" src="https://img.shields.io/badge/linux.do-Community-F97316?style=flat-square&labelColor=2F3646"></a>
-</p>
-
-<p>
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.26%2B-4F6BF0?style=flat-square&logo=go&logoColor=white&labelColor=2F3646">
-  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-embedded-4F6BF0?style=flat-square&logo=sqlite&logoColor=white&labelColor=2F3646">
-  <img alt="Platform" src="https://img.shields.io/badge/Platform-amd64%20%7C%20arm64-4F6BF0?style=flat-square&logo=linux&logoColor=white&labelColor=2F3646">
-  <img alt="Protocol" src="https://img.shields.io/badge/Protocol-OpenAI%20%2F%20Anthropic%20%2F%20Gemini-4F6BF0?style=flat-square&labelColor=2F3646">
-  <a href="https://github.com/ZiChuanLan/meta-gateway/issues"><img alt="Issues" src="https://img.shields.io/github/issues/ZiChuanLan/meta-gateway?style=flat-square&logo=github&logoColor=white&label=Issues&labelColor=2F3646&color=4F6BF0"></a>
-</p>
-
-<p>
-  <a href="https://zichuanlan.github.io/meta-gateway/"><strong>📖 完整文档</strong></a> ·
-  <a href="https://zichuanlan.github.io/meta-gateway/guide/quickstart-docker">快速开始</a> ·
-  <a href="https://zichuanlan.github.io/meta-gateway/reference/env-vars">配置全表</a> ·
-  <a href="https://zichuanlan.github.io/meta-gateway/reference/admin-api">API 全表</a>
-</p>
-
-</div>
-
-> [!TIP]
-> **在线体验** · <https://mg.015201314.xyz> — 用户名 `admin`，登录密码 `123456`
->
-> 公开演示环境，请勿存放生产敏感密钥。控制台内置 **经典 / 现代** 双外观与明暗主题，登录后即可切换体验。
+上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
 ---
 
-## 它是什么
+## 这个 fork 做了什么
 
-下游工具越接越多（Cursor、Claude Code、Cherry Studio、Open WebUI），而上游分散在各类站点（New API、One API、官方接口与各路代理）。各站模型命名各异、额度分散、容易单点故障。
+所有改动都在 `master` 上，按主题分在几条分支里（分支只用于保留各自的 PR 历史，部署一律用 `master`）。
 
-**Meta Gateway** 是自托管的多通道聚合中枢：所有上游统一挂载，下游只需配置**一个接口地址、一个访问令牌**。
+### 路由与故障转移
 
-架构上坚持**透明 pass-through** —— 不改写请求语义、不注入提示词、不伪造响应。
-
-| 痛点 | 做法 |
+| 提交 | 内容 |
 | :--- | :--- |
-| **密钥繁多易混乱** | 统一中继代理，单一下游令牌即可穿透访问全站上游模型 |
-| **渠道故障易中断** | 失败自动进入冷却并秒级转移备用通道，恢复后无感回归 |
-| **模型命名不统一** | 跨渠道识别与一键别名归一，对外屏蔽上游命名碎片化 |
-| **协议不兼容** | OpenAI / Anthropic / Gemini 原生格式自动双向互译 |
-| **上游不是标准 OpenAI 形态** | 渠道级端点覆盖与请求/响应字段映射，支持任意路径透传 |
-| **额度浪费需打卡** | 内置定时签到引擎，原生支持 Session Cookie 与保活 |
-| **上游只能靠猜** | 站点探针读站点自己的公开状态页（零 token），公告与价格变动同步到总览 |
-| **业务隔离需求** | 模型路由分组，为不同客户端精准分配专属通道集 |
+| `eebff7f` | **路由级 `fallback_models`**：某个模型在上游全部耗尽（限额/下线/持续失败）时，按配置的链自动降级到备用模型，而不是直接把错误抛给下游 |
+| `5378d0f` | **`fallback_from` 观测**：attempt 日志记录这次请求是从哪个模型降级过来的，命中率可在日志页直接看 |
+| `a3ada51` | **降级时重新应用下游 key 白名单**：修掉"主模型被 key 授权、降级模型没被授权也能通"的越权漏洞 |
 
-> 完整的功能说明、每条规则的边界与踩坑记录都在[文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只做门面。
+### 探测与自动化
 
----
-
-## 界面预览
-
-<img src="docs/marketing/feature-appearance.png" alt="经典与现代两种外观同框" width="100%">
-
-**经典 Classic** 紧凑信息密度，适合长时间盯盘运维 ｜ **现代 Modern** 卡片式工作台，层次更舒展
-
-| 数据总览 | 上游连接 |
-| :---: | :---: |
-| [![数据总览：区间请求、成本、Token 用量与成功率](docs/screenshots/dashboard.png)](docs/screenshots/dashboard.png) | [![上游连接：渠道、模型数、延迟与健康度](docs/screenshots/channels.png)](docs/screenshots/channels.png) |
-| <sub>区间请求 / 成本 / Token / 成功率一行读完；下面是渠道健康矩阵、上游站点消息与最近请求流</sub> | <sub>每个站点的渠道、模型数、延迟与健康度；右侧是这条连接的实时画像与探测结果</sub> |
-| **模型路由** | **模型工作台** |
-| [![模型路由：成员优先级、权重与别名归一](docs/screenshots/models.png)](docs/screenshots/models.png) | [![模型工作台：图像生成与编辑、文字流式对话](docs/screenshots/workbench.png)](docs/screenshots/workbench.png) |
-| <sub>成员优先级与权重负载、别名归一；一键挂载能提供该模型的渠道，重命名后仍搜得到</sub> | <sub>图像生成与编辑、文字流式对话，都走真实转发链路（这张图就是网关自己生成的）</sub> |
-| **令牌管理** | **日志观测** |
-| [![令牌管理：额度、分组绑定与调用统计](docs/screenshots/keys.png)](docs/screenshots/keys.png) | [![日志观测：延迟分布、失败率与代理审计](docs/screenshots/logs.png)](docs/screenshots/logs.png) |
-| <sub>独立额度（token / 金额）、路由分组绑定与调用统计</sub> | <sub>延迟分布、失败率与代理审计，可核到真实上游地址与上游凭据</sub> |
-| **运行参数** | **资产交换** |
-| [![运行参数：路由与转发、健康与自动化、数据与运维](docs/screenshots/settings.png)](docs/screenshots/settings.png) | [![资产交换：拓扑快照、加密导入导出与 WebDAV 备份](docs/screenshots/exchange.png)](docs/screenshots/exchange.png) |
-| <sub>路由与转发、健康与自动化、数据与运维三段，改完即时生效</sub> | <sub>拓扑快照、加密导入导出与 WebDAV 备份，可作为站点间迁移的中间格式</sub> |
-
-> 截图均为 1440×960 视口（2× 像素密度），来自一份演示数据（虚构站点、模型与流量），不是真实部署；点击任意图片可打开原始文件。
-
----
-
-## 快速开始
-
-```yaml
-# docker-compose.yml
-services:
-  meta-gateway:
-    image: zichuanlan/meta-gateway:${IMAGE_TAG:-latest}   # latest = 正式版；beta = 预发布
-    container_name: meta-gateway
-    restart: unless-stopped
-    ports:
-      - "4100:4100"
-    volumes:
-      - ./data:/data
-    environment:
-      ADMIN_TOKEN: ${ADMIN_TOKEN:?ADMIN_TOKEN required}
-      MASTER_KEY: ${MASTER_KEY:?MASTER_KEY 32-char required}
-      METRICS_TOKEN: ${METRICS_TOKEN:-mg-metrics-secret}
-```
-
-```bash
-export ADMIN_TOKEN=$(openssl rand -hex 16)
-export MASTER_KEY=$(openssl rand -hex 16)   # 32 字符加密主密钥
-docker compose up -d
-curl --fail http://127.0.0.1:4100/readyz
-```
-
-访问 `http://localhost:4100/console/`，输入 `ADMIN_TOKEN` 进入控制台。
-
-<img src="docs/screenshots/login.png" alt="控制台登录页" width="100%">
-
-管理员与团队成员共用同一个登录入口，按账号角色隔离权限；支持暗色 / 明亮双主题，另有独立的移动端布局。
-
-> [!IMPORTANT]
-> **`MASTER_KEY` 必须随数据库一起备份、一起迁移。** 换一个 `MASTER_KEY` 打开同一个库，所有已存凭据都解不开。
-
-### AI 一键部署
-
-在用 Cursor / Claude Code / Windsurf / ChatGPT 这类助手？把下面整段发给它，它自己检测宿主机环境、生成高强度密钥、写 compose 并拉起容器。
-
-<details>
-<summary>展开提示词，复制</summary>
-
-```markdown
-请帮我在当前服务器/本机部署 Meta Gateway（高性能 AI 统一中继网关）。
-项目仓库：https://github.com/ZiChuanLan/meta-gateway
-
-部署要求：
-1. 采用 Docker Compose 方式部署，使用官方镜像 `zichuanlan/meta-gateway:latest`；
-2. 宿主机服务端口映射为 4100（即 `4100:4100`）；
-3. 数据持久化挂载至当前目录下的 `./data` 目录（映射容器内 `/data`）；
-4. 环境变量要求：
-   - 自动生成一个高强度的 `ADMIN_TOKEN` 作为后台控制台登录密码；
-   - 自动生成一个 32 位的强随机字符串作为 AES 密钥 `MASTER_KEY`（必须 ≥ 32 字符）；
-   - 开启自动重启策略 `restart: unless-stopped`；
-5. 生成完整的 `docker-compose.yml` 文件后，自动执行 `docker compose up -d` 命令拉起容器；
-6. 检查容器运行状态，并在控制台清晰输出：
-   - 控制台 WebUI 访问地址（`http://<IP或localhost>:4100/console`）；
-   - API 中继调用地址（`http://<IP或localhost>:4100/v1`）；
-   - 随机生成的 ADMIN_TOKEN 密码与 MASTER_KEY 明文记录。
-```
-
-</details>
-
-部署完成后自己核对三件事：`curl --fail http://127.0.0.1:4100/readyz` 成功、**`MASTER_KEY` 已单独记录**、`./data` 属主可写（容器以 UID/GID `10001` 运行）。详见[AI 一键部署](https://zichuanlan.github.io/meta-gateway/guide/ai-deploy-prompt)。
-
-单行 `docker run`、源码构建、从 v3 升级到 V4 —— 见[文档站 / 入门](https://zichuanlan.github.io/meta-gateway/guide/)。
-
----
-
-## 接入
-
-把 API Base URL 指向网关，API Key 填管理后台颁发的**下游令牌**：
-
-```bash
-curl http://localhost:4100/v1/chat/completions \
-  -H "Authorization: Bearer <你的下游令牌>" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"Hello!"}]}'
-```
-
-| 客户端类别 | Base URL | 传输协议 |
-| :--- | :--- | :--- |
-| Cursor / VS Code / Cherry Studio | `http://<网关>:4100/v1` | OpenAI 兼容 |
-| Claude Code 等原生客户端 | `http://<网关>:4100/v1` | Anthropic Messages |
-| Open WebUI / LibreChat | `http://<网关>:4100/v1` | OpenAI 兼容 |
-
----
-
-## 文档
-
-| 章节 | 内容 |
+| 提交 | 内容 |
 | :--- | :--- |
-| [入门](https://zichuanlan.github.io/meta-gateway/guide/) | 定位、**核心概念**（站点/渠道/路由/令牌四层）、部署与升级 |
-| [接入](https://zichuanlan.github.io/meta-gateway/clients/) | 下游协议、作用域与配额、流式与 SSE 语义、图像接口 |
-| [上游](https://zichuanlan.github.io/meta-gateway/upstream/) | 站点与渠道、基础 URL 与端点规则、协议映射、站点探针 |
-| [路由](https://zichuanlan.github.io/meta-gateway/routing/) | 选型算法、会话粘性、故障转移、冷却熔断、模型归一 |
-| [计费](https://zichuanlan.github.io/meta-gateway/billing/) | 两层单价链、阶梯价与时段价、配额与用量账单 |
-| [团队](https://zichuanlan.github.io/meta-gateway/team/) | 个人／团队模式、成员、团队码、第三方登录 |
-| [控制台](https://zichuanlan.github.io/meta-gateway/console/) | 信息架构、主题包、交互约定 |
-| [运维](https://zichuanlan.github.io/meta-gateway/operations/) | 架构、部署与反代、备份恢复、保留策略、**故障排查** |
-| [插件](https://zichuanlan.github.io/meta-gateway/plugins/) | sidecar 协议、安装、配置与拦截钩子 |
-| [参考](https://zichuanlan.github.io/meta-gateway/reference/) | **由代码生成**的配置、接口、错误码与数据结构全表 |
+| `3c2cb32` | **渠道级 `probe_disabled`**：给单个渠道关掉**全部自动探测**（健康巡检、自动恢复探测、定时模型探测），但正常转发照旧。用于把自动测活当违规、会封号的上游。手动点「立即探测」仍然执行 |
+| `a58d558` | **额度耗尽的渠道不再被自动恢复探测"复活"** + 告警去重：之前一批额度用完的渠道会被探测唤醒、再次失败、再次告警，无限循环 |
+| `5d1fc15` | **渠道删除后停止遗留的健康巡检循环** + 告警投递失败写日志（此前静默丢弃，出问题查不到） |
 
-参考层由 `tools/docsgen` 从代码生成，CI 会校验生成结果与代码一致 —— 代码改了而文档没跟上，构建就红。
+### 通知
 
----
+| 提交 | 内容 |
+| :--- | :--- |
+| `1543067` | 告警正文带上**渠道名与失败详情**，不必再回控制台对着 ID 查 |
 
-## 常见问题
+### 部署
 
-<details>
-<summary><strong>Q: 它和普通的反向代理或 Nginx 有什么本质区别？</strong></summary>
+| 提交 | 内容 |
+| :--- | :--- |
+| `1c231b4` | `docker-compose.yml` 的宿主端口改为 `4000:4100`，与生产一致 |
 
-Nginx 是纯传输层转发，无法理解 AI 模型的语义。Meta Gateway 运行在应用协议层：它能够**解析 OpenAI / Claude / Gemini 的请求与流式包**，完成多协议互译、识别每个 Token 的用量进行精确扣费、在流式发生中断时秒级触发备用通道故障转移，并具备跨站模型聚合与自动探活机制。
-</details>
+### 关于探测的默认值
 
-<details>
-<summary><strong>Q: 节点出现网络抖动时，会不会直接把正常渠道误禁用？</strong></summary>
-
-不会。网关设有渐进式弹性防护机制：偶尔超时会先进入**平滑冷却期**并在后台执行静默健康探活，只有当连续失败触发阈值且探活全军覆没时才会触发通道保护。
-</details>
-
-<details>
-<summary><strong>Q: 数据与凭证安全如何保证？</strong></summary>
-
-1. 所有上游 API Key 在入库前均由 `MASTER_KEY` 执行 AES-GCM 高强度加密，仅在出站转发前在内存中瞬时解密；
-2. 控制台 `ADMIN_TOKEN` 仅保留在浏览器当前会话内存中，不存 Cookie、不入 URL；
-3. 出站流量全局搭载 SSRF 防护墙，严格拦截环回私网与非法重定向。
-</details>
-
-<details>
-<summary><strong>Q: 模型的价格、上下文窗口和模态是从哪来的？会覆盖我手工填的值吗？</strong></summary>
-
-优先级是**人工校正 > 外部目录同步 > 内置推断**。同步写入遵循「只填空位」：已有的值不会被覆盖，把字段清空即代表「要求下次同步重填」。人工改过的模型能力会被标记为 `manual` 并**永久冻结**。
-</details>
-
-<details>
-<summary><strong>Q: 经典控制台和现代工作空间有什么区别？我只想换个明暗呢？</strong></summary>
-
-两套是完整界面包，切换后布局、过场与控件风格整体变化。**明暗与配色是彼此独立的两个维度**——可以只切明暗、只换配色，也可以整套换包，互不干扰。偏好存在浏览器本地。
-</details>
+这个 fork 的代码没有改探测的默认节奏，但生产实例在**运行设置**里关掉了定时模型探测（`probe_cron` 为空、`probe_auto_disable=0`）—— 那是库里的数据，不是这里的代码，重新部署不会带回来。
 
 ---
 
-## Star History
+## 构建与部署
 
-<div align="center">
+### 镜像
 
-<a href="https://star-history.com/#ZiChuanLan/meta-gateway&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ZiChuanLan/meta-gateway&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ZiChuanLan/meta-gateway&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ZiChuanLan/meta-gateway&type=Date" width="100%">
-  </picture>
-</a>
-
-</div>
-
----
-
-## 贡献
-
-欢迎提 Issue 与 Pull Request。报问题时附上**网关版本、相关配置片段与日志**会省很多来回。
+Docker Hub 上的 `zichuanlan/meta-gateway` 是**上游官方镜像，不含本 fork 的补丁**。要跑这些补丁必须本地构建：
 
 ```bash
-# 后端：构建 → 静态检查 → 单测（gofmt -l 应无输出）
+cd /opt/meta-gateway
+git pull                                   # 从本仓库取最新
+sudo VERSION=4.8.3-local COMMIT=$(git rev-parse --short HEAD) \
+  docker compose build meta-gateway
+sudo docker compose up -d --no-deps meta-gateway
+```
+
+`--no-deps` 是有意的：只重建网关本身，不连带重启 `compose-updater` 侧车。漏了它，侧车会跟着一起重建，正在跑的一键更新任务就断了。
+
+`VERSION` / `COMMIT` 会通过 `-ldflags` 编译进二进制，`GET /healthz` 会原样返回，用来确认跑的到底是哪个版本：
+
+```bash
+curl -s http://127.0.0.1:4000/healthz
+# {"commit":"1c231b4","status":"ok","version":"4.8.3-local"}
+```
+
+注意 `commit` 是**构建那一刻**的 `HEAD`，不是当前 `git rev-parse HEAD`。拉了新代码但没重建，`/healthz` 还会报旧 commit —— 这正好可以用来判断"我到底有没有真的重新构建过"。
+
+**构建很慢。** 两阶段构建，第一段是 `node:24-alpine` 里跑 `npm ci && npm run build` 生成前端产物，第二段才编译 Go。1GB 内存的机器上大约 12 分钟，前端改一行也要全量重建。建议放后台：
+
+```bash
+sudo VERSION=4.8.3-local COMMIT=$(git rev-parse --short HEAD) \
+  docker compose build meta-gateway > /tmp/build.log 2>&1 &
+```
+
+### 端口
+
+`docker-compose.yml` 里固定 `4000:4100`（宿主 4000 → 容器 4100）。容器内 `HTTP_ADDR=:4100`，健康检查也打 4100，改宿主机端口只影响外部访问。
+
+### 必填环境变量
+
+`.env` 不入库（在 `.gitignore` 里），首次部署从 `.env.example` 抄一份：
+
+```bash
+ADMIN_TOKEN=$(openssl rand -hex 16)      # 控制台登录密码
+MASTER_KEY=$(openssl rand -hex 16)       # 32 字符，加密上游凭据
+METRICS_TOKEN=$(openssl rand -hex 16)    # /metrics 抓取令牌
+```
+
+> **`MASTER_KEY` 必须和数据库一起备份、一起迁移。** 换一个 `MASTER_KEY` 打开同一个库，所有已存的上游 API Key 都解不开，只能逐个重填。
+
+---
+
+## 升级与同步上游
+
+`origin` 指向本 fork，`upstream` 指向上游官方：
+
+```bash
+git remote -v
+# origin    https://github.com/pz-forge/meta-gateway.git
+# upstream  https://github.com/ZiChuanLan/meta-gateway.git
+```
+
+吃掉一个新版本：
+
+```bash
+git fetch upstream --tags
+git checkout -b sync/vX.Y.Z
+git merge upstream/vX.Y.Z          # 冲突大概率集中在 internal/store/*.sql 与 store_test.go
+```
+
+合并时最常撞的两处：
+
+- **迁移编号冲突** —— 本 fork 占了 `145`~`147`（`145_route_fallback_models`、`146_proxy_log_fallback_from`、`147_channel_probe_disabled`）。上游如果也用了这几个号，把本 fork 的往后挪，并同步改 `internal/store/store_test.go` 里的 `wantMigrations` 常量（当前是 `149`）。
+- **`docker-compose.yml`** —— 端口那行是本 fork 改的，冲突时保留 `4000:4100`。
+
+改完照常验证，再重建：
+
+```bash
 go build ./... && go vet ./... && go test ./...
-gofmt -l .
-
-# 前端（在 web/ 目录下）
-npm run lint && npm run typecheck && npm test -- --run && npm run build
-
-# 文档站（在 docs/ 目录下）
-go run ./tools/docsgen && npm ci && npm run build
+(cd web && npm run typecheck && npm test -- --run)
 ```
 
-提交前请确认这几条（CI 会逐条卡住）：
+### 关于面板上的「一键更新」
 
-- **`gofmt` 干净** —— 流水线里有 `test -z "$(gofmt -l .)"`，格式化不通过会直接失败；
-- 后端 `go vet ./...` 与 `go test ./...` 全绿（CI 另跑一遍 `go test -race ./...`，本地跑需要 cgo 与 gcc）；
-- 前端 `lint` / `typecheck` / `test` / `build` 四项全绿；
-- 新增数据库迁移时，同步更新 `store_test.go` 里的迁移数量断言；
-- 改了代码里任何被 `docs/reference` 覆盖的事实（环境变量、端点、错误码、迁移、连接类型、供应商 profile），跑一遍 `go run ./tools/docsgen` 并提交结果。
+那个按钮执行的是 `docker compose pull` + `up -d`，也就是**拉 Docker Hub 的上游官方镜像**。在这个 fork 上点它会把容器换回不带补丁的官方版 —— 不是坏了，是补丁没了。要么别点，要么先确认那是你想要的。升级本 fork 只有一条路：`git pull` 之后重新 build。
 
-涉及界面改动的 PR，请顺手贴一张改前 / 改后截图（本项目同时维护**经典 / 现代**两套界面包，两边都要看一眼）。
+---
 
-更细的约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+## 回滚
+
+每次重建前打一个 tag，出问题直接切回去：
+
+```bash
+sudo docker tag zichuanlan/meta-gateway:latest \
+  zichuanlan/meta-gateway:rollback-$(date +%Y%m%d-%H%M)
+```
+
+回滚就是把 `IMAGE_TAG` 指到那个 tag 再 `up -d`。注意**迁移不会回退**：库里的 `schema_migrations` 记着已经加过的列，回滚镜像后新列还在，只是旧代码不读它 —— 通常无害，但要心里有数。
+
+现有的锚点（都是重建前的快照，按加补丁的顺序）：
+
+| Tag | 说明 |
+| :--- | :--- |
+| `zichuanlan/meta-gateway:rollback-pre-patches` | 上游 4.8.3 原样，一条补丁都没有 |
+| `zichuanlan/meta-gateway:rollback-28d4210` | 更早的一次构建（`bf9f8becb25d`） |
+| `zichuanlan/meta-gateway:rollback-pre-fallback` | 加 `fallback_models` 之前 |
+| `zichuanlan/meta-gateway:rollback-pre-fallback-from` | 加 `fallback_from` 之前 |
+| `zichuanlan/meta-gateway:rollback-pre-fb-allowlist` | 修白名单漏洞之前 |
+| `meta-gateway:rollback-pre-probe-disabled` | 加渠道级探测开关之前（`fad569557ebb`，**没有仓库前缀**，用 `IMAGE_TAG` 引用前先 `docker tag` 补上） |
+
+用 `IMG=$(sudo docker images --format '{{.Repository}}:{{.Tag}}' | grep meta-gateway)` 先看一眼手上到底有哪些，别照着记忆猜名字。
+
+---
+
+## 排障常用
+
+```bash
+curl -s http://127.0.0.1:4000/healthz          # 版本 / commit
+curl -s http://127.0.0.1:4000/readyz           # 就绪（含 DB）
+sudo docker logs --tail 100 meta-gateway-meta-gateway-1
+
+# 库在哪（容器卷）
+sudo sqlite3 /var/lib/docker/volumes/meta-gateway_meta-gateway-data/_data/meta-gateway.db
+
+# 迁移到哪一条了
+sudo sqlite3 <db> 'select * from schema_migrations order by rowid desc limit 3;'
+# 表结构（别猜列名）
+sudo sqlite3 <db> "select * from pragma_table_info('channels');"
+```
+
+数据库是 `sudo` 才能读的（`0600`，属主是容器内的 `10001`）。迁移文件名是主键，所以 `schema_migrations` 的行数等于 `internal/store/*.sql` 的文件数。
 
 ---
 
 ## 许可
 
-以 **MIT License** 发布 —— 可自由商用、修改与再分发，只需保留原始版权声明。详见 [LICENSE](LICENSE)。
+上游以 **MIT License** 发布，本 fork 沿用同一许可，原始版权声明保留在 [LICENSE](LICENSE)。
 
-仓库本身不附带任何上游密钥或用户数据；实例内的凭证均由 `MASTER_KEY` 加密后存放在本地 SQLite 中。
+仓库里不含任何上游密钥、服务器地址或用户数据；实例内的凭据由 `MASTER_KEY` 加密后存放在本地 SQLite。
 
-致谢：
-[LinuxDo](https://linux.do)、Metapi、Axonhub、allapihub、cc-switch、CPA、newapi、sub2api
-
----
-
-<div align="center">
-
-<p>
-  <a href="https://github.com/ZiChuanLan/meta-gateway/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/ZiChuanLan/meta-gateway?style=social"></a>
-</p>
-
-<sub><b>Meta Gateway</b> — 让分散的 AI 算力与模型，汇聚于极致优雅的统一入口 · <a href="#top">返回顶部</a></sub>
-
-</div>
+上游项目：[ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) · [文档站](https://zichuanlan.github.io/meta-gateway/)
