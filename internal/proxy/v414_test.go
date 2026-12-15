@@ -60,12 +60,12 @@ func TestCatalogEstimateFallback(t *testing.T) {
 	service.SetCatalogPriceEstimate(true)
 	expired := quote
 	expired.ScopeKey = "catalog:est-model-expired"
-	expired.Model = "est-model-expired"
+	expired.Model = "est-expired-only"
 	expired.ExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
 	if _, err := db.SavePriceQuote(expired); err != nil {
 		t.Fatal(err)
 	}
-	cost, status, _ = service.billingDecision(Request{Model: "est-model-expired"}, tokens)
+	cost, status, _ = service.billingDecision(Request{Model: "est-expired-only"}, tokens)
 	if status != "unpriced" || cost != 0 {
 		t.Fatalf("expired quote fallback = (%v, %q), want (0, unpriced)", cost, status)
 	}

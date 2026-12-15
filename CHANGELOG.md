@@ -4,6 +4,22 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.15.0] - 2026-12-16
+
+### Added
+
+- **目录参考价变体匹配 + 未匹配清单**：`LatestCatalogReferenceQuote` 在精确匹配失败后增加回退链——大小写不敏感、去 provider 前缀（`vendor/model`）、目录模型名作为带分隔符的前后缀/子串匹配变体（如 `deepseek-v4.1-flash-fuli`、`慢-deepseek-v4.1-flash`、`glm-5.3-flash-img` 都能命中 `deepseek-v4.1-flash` / `glm-5.3-flash`），按最长命中优先；billing evidence 新增 `reference_model` 与 `match_kind`（`exact`/`case_insensitive`/`provider_prefix`/`variant`）。新增 `GET /admin/model-pricing/unmatched?days=7&limit=10` 列出近 N 天仍匹配不到目录参考价的 Top 模型；控制台 Dashboard 新增「未匹配参考价的模型（近 7 天）」卡片。
+- **4xx 错误摘要兜底**：非 retryable 的 4xx（此前 `error_brief` 留空，例如 403 免费额度用完、400 未知模型）现在会记录摘要——有意义的分类（`account_error` / `model_not_found` / `modality_rejected` / `content_blocked`）优先，其余从 `error_detail` 提取 JSON `error.message` 或正文，去除 HTML 标签和控制字符、压缩空白并截断到 120 字；`error_detail` 保持不变。
+- **推理/慢模型响应头超时对齐**：新增第三个 outbound client（`OUTBOUND_SLOW_HEADER_TIMEOUT_SECONDS`，默认 180s，范围 1..3600），对带 `reasoning_effort`/`reasoning`/`thinking`/`enable_thinking` 的推理请求，以及渠道 `timeout_policy` 的 `first_byte`/`total` 超过当前响应头超时的请求自动选用，避免历史 60s `http2: timeout awaiting response headers` 提前掐断；普通聊天流量继续走默认 60s client，图片端点仍走 300s image client。runtime settings 调整 header timeout 或 `SetOutboundLimits` 热更新时会同步重建该 client 并更新阈值。
+- **缓存命中写入请求日志**：响应缓存命中回放时除 `usage_records(billing_status=cached)` 外，还会补写一条 `proxy_logs`（`cache_hit=1`、`status=200`、`channel_id=0`、`completion_outcome=ok`、latency/first_byte/total 为 0，`session_key` 对齐），让命中在日志列表、会话面板和错误统计里可见；新增迁移 `154_proxy_log_cache_hit.sql` 与日志列表 `cache_hit=1` 筛选；日志详情行显示「缓存」标签，日志页新增「仅缓存命中」勾选；`GET /admin/sessions` 的 `channel_ids` 会忽略 0（缓存行无渠道）。
+- **渠道超时诊断卡 + timeout_policy 模板**：新增 `GET /admin/channels/{id}/diagnostics?days=7`（默认 7 天，最多 90 天），按渠道 × 模型聚合请求数、错误数、响应头超时（`transport` + `timeout awaiting response headers`）、首字超时（`stream_interrupted` + `first byte timeout`）、流中断、空响应，以及流式首字 p50/p95 与非流式 p95；控制台渠道详情新增「近 7 天超时诊断」卡片，检测到超时时提供一键「套用 90s/300s 超时模板」按钮（纯观测与便捷配置，不主动限流）。
+
+### Changed
+
+- 新增迁移 `154_proxy_log_cache_hit.sql`，`schema_migrations` 最新为 `154_proxy_log_cache_hit.sql`（`store_test` 期望迁移数 156）。
+- `docker-compose.yml` 透传 `OUTBOUND_SLOW_HEADER_TIMEOUT_SECONDS`（默认 180）。
+- 文档同步重新生成：`docs/reference/env-vars.md`、`docs/reference/admin-api.md`、`docs/reference/database-schema.md`。
+
 ## [v4.14.0] - 2026-12-16
 
 ### Added

@@ -1,6 +1,6 @@
 import { Activity, Pencil, RefreshCw, UserCheck } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { AccountProbeResult, ChannelPingResult, ChannelOverview, Site } from "../../api/types";
 import { Button, formatDate } from "../../components/ui";
@@ -43,6 +43,8 @@ export function ChannelDetail({
   const { t, status } = useI18n();
   const { client } = useSession();
   const service = api(client!);
+  const queryClient = useQueryClient();
+  const TIMEOUT_TEMPLATE = '{"default":{"first_byte_seconds":90,"idle_seconds":300}}';
   const ch = overview.channel;
   const displayBase = ch.base_url || site?.base_url || "";
   const caps = capabilityFlags(overview);
@@ -84,6 +86,23 @@ export function ChannelDetail({
     retry: false,
   });
   const rateLimitItems = rateLimits.data?.items ?? [];
+  // Recent timeout/error diagnostics grouped by channel × model (observation only).
+  const diagnostics = useQuery({
+    queryKey: ["channel-diagnostics", ch.id],
+    queryFn: ({ signal }) => service.channelDiagnostics(ch.id, 7, signal),
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  const diagModels = diagnostics.data?.models ?? [];
+  const diagTotals = diagnostics.data?.totals;
+  const diagHasTimeouts =
+    (diagTotals?.header_timeouts ?? 0) + (diagTotals?.first_byte_timeouts ?? 0) > 0;
+  const applyTemplate = useMutation({
+    mutationFn: () => service.updateChannel(ch.id, { timeout_policy: TIMEOUT_TEMPLATE }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["channel-overviews"] });
+    },
+  });
 
   return (
     <>
@@ -218,6 +237,63 @@ export function ChannelDetail({
               </div>
             ))}
           </div>
+        </div>
+      ) : null}
+
+      {diagnostics.data ? (
+        <div className="channel-rate-limits">
+          <div className="channel-rate-limits-head">
+            <span className="label">{t("channels.diagnosticsTitle")}</span>
+            {diagHasTimeouts ? (
+              <Button
+                variant="secondary"
+                disabled={applyTemplate.isPending}
+                onClick={() => applyTemplate.mutate()}
+              >
+                {applyTemplate.isPending
+                  ? t("channels.diagApplying")
+                  : applyTemplate.isSuccess
+                    ? t("channels.diagTemplateDone")
+                    : t("channels.diagApplyTemplate")}
+              </Button>
+            ) : null}
+          </div>
+          <div className="muted small">{t("channels.diagnosticsHint")}</div>
+          {diagModels.length === 0 ? (
+            <div className="muted small">{t("channels.diagnosticsEmpty")}</div>
+          ) : (
+            <div className="channel-rate-limits-list">
+              {diagModels.slice(0, 10).map((item) => (
+                <div key={item.model} className="channel-rate-limit-row">
+                  <code>{item.model}</code>
+                  <span>
+                    {t("channels.diagRequests")}: {item.requests}
+                  </span>
+                  <span>
+                    {t("channels.diagHeaderTimeout")}: {item.header_timeouts}
+                  </span>
+                  <span>
+                    {t("channels.diagFirstByteTimeout")}: {item.first_byte_timeouts}
+                  </span>
+                  <span>
+                    {t("channels.diagStreamInterrupted")}: {item.stream_interruptions}
+                  </span>
+                  <span>
+                    {t("channels.diagEmpty")}: {item.empty_responses}
+                  </span>
+                  <span>
+                    {t("channels.diagFirstByteP50")}: {item.first_byte_p50_ms || "—"}ms
+                  </span>
+                  <span>
+                    {t("channels.diagFirstByteP95")}: {item.first_byte_p95_ms || "—"}ms
+                  </span>
+                  <span>
+                    {t("channels.diagNonStreamP95")}: {item.non_stream_p95_ms || "—"}ms
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ) : null}
 

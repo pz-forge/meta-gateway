@@ -96,6 +96,13 @@ type Service struct {
 	// working (production, 2026-10-07: two image edits at 60.06s, 502).
 	// nil = use relay for everything (the historical behaviour).
 	slowRelay Relay
+	// reasoningRelay has a longer response-header ceiling for reasoning
+	// requests and for channels whose timeout policy already allows a longer
+	// first-byte or total wait than the default header timeout. nil = use relay.
+	reasoningRelay Relay
+	// slowHeaderThreshold is the default response-header timeout configured by
+	// the router; request timeouts above it select reasoningRelay.
+	slowHeaderThreshold atomic.Int64
 	// nativeResponsesMiss records the channels that answered 404/405 for
 	// /v1/responses, so the native probe is paid once instead of per request.
 	nativeResponsesMu   sync.Mutex
@@ -387,6 +394,46 @@ type AttemptMeta struct {
 // longer response-header timeout than chat. nil keeps the single client.
 func (s *Service) SetImageRelay(upstream Relay) { s.slowRelay = upstream }
 
+// SetReasoningRelay installs the long-response-header client used for
+// reasoning requests and channels with long timeout policies. nil = use relay.
+func (s *Service) SetReasoningRelay(upstream Relay) { s.reasoningRelay = upstream }
+
+// SetSlowHeaderThreshold records the default outbound response-header timeout.
+// Request timeouts larger than this select the long-header client.
+func (s *Service) SetSlowHeaderThreshold(d time.Duration) {
+	if d <= 0 {
+		d = 60 * time.Second
+	}
+	s.slowHeaderThreshold.Store(int64(d))
+}
+
+const defaultSlowHeaderThreshold = 60 * time.Second
+
+// relayForAttempt picks the upstream client for one attempt. Image endpoints
+// keep their dedicated client; reasoning requests and channels whose resolved
+// first-byte/total timeout exceeds the default header timeout use the long
+// response-header client so reasoning models are not cut off at 60s.
+func (s *Service) relayForAttempt(req Request, timeouts AttemptTimeouts) Relay {
+	if imageRelay := s.upstreamFor(req.OpenAIPath); imageRelay != s.relay {
+		return imageRelay
+	}
+	if s.reasoningRelay != nil && s.needsSlowHeader(req, timeouts) {
+		return s.reasoningRelay
+	}
+	return s.relay
+}
+
+func (s *Service) needsSlowHeader(req Request, timeouts AttemptTimeouts) bool {
+	if isReasoningRequest(req.Body) {
+		return true
+	}
+	threshold := time.Duration(s.slowHeaderThreshold.Load())
+	if threshold <= 0 {
+		threshold = defaultSlowHeaderThreshold
+	}
+	return timeouts.FirstByte > threshold || timeouts.Total > threshold
+}
+
 // responsesNativeMissTTL is how long a channel stays marked as lacking a native
 // /v1/responses surface. Short enough that an upstream which adds one is noticed
 // without operator action, long enough that the probe is a one-off rather than a
@@ -455,6 +502,7 @@ func New(selector Selector, upstream Relay, db *store.DB, enc *crypto.Encrypter,
 	service.crossChannelFailoverEnabled.Store(true)
 	service.faultProtectionEnabled.Store(true)
 	service.cooldownNs.Store(int64(cooldown))
+	service.slowHeaderThreshold.Store(int64(defaultSlowHeaderThreshold))
 	service.gate = NewChannelGate()
 	return service
 }

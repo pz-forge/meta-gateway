@@ -88,6 +88,10 @@ type Config struct {
 	// OutboundImageHeaderTimeout is the response-header ceiling for the image
 	// endpoints, which are slower by nature and never retried.
 	OutboundImageHeaderTimeout time.Duration `env:"OUTBOUND_IMAGE_HEADER_TIMEOUT_SECONDS"`
+	// OutboundSlowHeaderTimeout is the response-header ceiling for reasoning
+	// requests and for channels whose timeout policy already allows a longer
+	// first byte / total wait than the default outbound header timeout.
+	OutboundSlowHeaderTimeout time.Duration `env:"OUTBOUND_SLOW_HEADER_TIMEOUT_SECONDS"`
 	// OutboundMaxIdleConns is the total outbound idle connection ceiling.
 	OutboundMaxIdleConns int `env:"OUTBOUND_MAX_IDLE_CONNS"`
 	// OutboundMaxIdleConnsPerHost is the per-upstream-host idle connection ceiling.
@@ -364,6 +368,13 @@ func Load() (*Config, error) {
 	// the chat timeout. Without a separate ceiling those requests fail with
 	// "timeout awaiting response headers" while the upstream is still working.
 	imageHeaderTimeout, err := envDurationSeconds("OUTBOUND_IMAGE_HEADER_TIMEOUT_SECONDS", 300, 1, 3600)
+	if err != nil {
+		return nil, err
+	}
+	// Reasoning models can think for well over a minute before sending response
+	// headers, and the default header timeout would cut the request with
+	// "timeout awaiting response headers" before the stream even starts.
+	slowHeaderTimeout, err := envDurationSeconds("OUTBOUND_SLOW_HEADER_TIMEOUT_SECONDS", 180, 1, 3600)
 	if err != nil {
 		return nil, err
 	}
@@ -729,6 +740,7 @@ func Load() (*Config, error) {
 		OutboundTLSHandshakeTimeout:   tlsTimeout,
 		OutboundResponseHeaderTimeout: headerTimeout,
 		OutboundImageHeaderTimeout:    imageHeaderTimeout,
+		OutboundSlowHeaderTimeout:     slowHeaderTimeout,
 		OutboundMaxIdleConns:          outboundMaxIdle,
 		OutboundMaxIdleConnsPerHost:   outboundMaxIdlePerHost,
 		SQLiteMaxOpenConns:            sqliteMaxConns,

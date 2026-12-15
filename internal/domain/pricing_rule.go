@@ -142,4 +142,7 @@ type PriceQuoteSnapshot struct {
 	Tiers    []PriceTier   `json:"tiers,omitempty"`
 	Windows  []PriceWindow `json:"windows,omitempty"`
 	Timezone string        `json:"timezone,omitempty"`
+	// MatchKind is filled by variant catalog matching (exact, case_insensitive,
+	// provider_prefix, variant) and is not persisted in the stored quote.
+	MatchKind string `json:"match_kind,omitempty"`
 }

@@ -7,7 +7,7 @@
 鉴权：`Authorization: Bearer <session_token>`，由 `POST /admin/session` 换取。`/admin/session` 本身与少数公开入口除外。
 除特别说明外，请求与响应都是 JSON；请求体上限由 `MAX_ADMIN_BODY_BYTES` 约束。
 
-共 **263** 条注册、**211** 个路径、Delete、Get、Patch、Post、Put 方法。
+共 **265** 条注册、**213** 个路径、Delete、Get、Patch、Post、Put 方法。
 
 ## /admin/(root) · 1 条
 
@@ -83,7 +83,7 @@
 | `Put` | `/admin/billing-rule` | saveBillingRule |
 | `Post` | `/admin/billing-rule/copy-quote` | copyBillingQuote |
 
-## /admin/channels · 17 条
+## /admin/channels · 18 条
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
@@ -101,6 +101,7 @@
 | `Post` | `/admin/channels/{id}/account/probe` | probeAccount |
 | `Post` | `/admin/channels/{id}/account/sync-keys` | syncKeys |
 | `Get` | `/admin/channels/{id}/account/token-groups` | tokenGroups |
+| `Get` | `/admin/channels/{id}/diagnostics` | channelDiagnostics |
 | `Post` | `/admin/channels/{id}/duplicate` | duplicateChannel |
 | `Post` | `/admin/channels/{id}/model-alias` | setChannelModelAlias |
 | `Post` | `/admin/channels/{id}/ping` | pingChannel |
@@ -305,12 +306,13 @@
 | `Delete` | `/admin/model-metadata/{name}` | deleteModelMetadata |
 | `Put` | `/admin/model-metadata/{name}` | upsertModelMetadata |
 
-## /admin/model-pricing · 2 条
+## /admin/model-pricing · 3 条
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
 | `Get` | `/admin/model-pricing` | modelPricing |
 | `Get` | `/admin/model-pricing/batch` | modelPricingBatch |
+| `Get` | `/admin/model-pricing/unmatched` | unmatchedCatalogModels |
 
 ## /admin/models · 12 条
 

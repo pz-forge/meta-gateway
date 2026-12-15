@@ -76,7 +76,7 @@ func (s *ProxyLogStore) ListSessions(f SessionFilter) ([]SessionSummary, int, er
 	pl AS (
 		SELECT r.session_key,
 		       SUM(CASE WHEN p.status >= 400 THEN 1 ELSE 0 END) AS error_count,
-		       GROUP_CONCAT(DISTINCT p.channel_id) AS channel_ids,
+		       GROUP_CONCAT(DISTINCT CASE WHEN p.channel_id > 0 THEN p.channel_id END) AS channel_ids,
 		       GROUP_CONCAT(DISTINCT p.model) AS models
 		FROM req r JOIN proxy_logs p ON p.request_id = r.request_id
 		GROUP BY r.session_key

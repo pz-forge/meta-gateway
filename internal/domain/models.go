@@ -774,6 +774,10 @@ type ProxyLog struct {
 	// headers plus response delivery/streaming). latency_ms keeps its
 	// historical time-to-headers meaning; total_ms is 0 on older rows.
 	TotalMs int `json:"total_ms,omitempty"`
+	// CacheHit marks a response replayed from the exact-response cache. The row
+	// has no upstream channel or latency, and is written alongside the cached
+	// usage record so the request is still visible in logs and sessions.
+	CacheHit bool `json:"cache_hit,omitempty"`
 	// ClientFamily is the coarse client classification from the User-Agent.
 	ClientFamily string `json:"client_family,omitempty"`
 	// ClientUA is the caller's raw User-Agent (truncated), the evidence the

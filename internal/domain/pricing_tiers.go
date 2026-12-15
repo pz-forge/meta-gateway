@@ -282,6 +282,9 @@ type PriceLayer struct {
 	Timezone     string
 	CachePresent bool
 	CacheWrite   *float64
+	// ReferenceModel and MatchKind are set only on catalog reference estimates.
+	ReferenceModel string
+	MatchKind      string
 }
 
 // Priced reports whether this layer carries any price at all.

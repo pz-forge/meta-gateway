@@ -282,6 +282,44 @@ func (h *AdminHandler) modelPricing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, view)
 }
 
+type unmatchedCatalogResponse struct {
+	Days  int                           `json:"days"`
+	Items []store.CatalogUnmatchedModel `json:"items"`
+}
+
+// unmatchedCatalogModels lists the busiest recent proxy-log models that still
+// have no usable catalog reference quote after exact and variant matching.
+func (h *AdminHandler) unmatchedCatalogModels(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	days := 7
+	if raw := strings.TrimSpace(query.Get("days")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			days = v
+		}
+	}
+	if days > 90 {
+		days = 90
+	}
+	limit := 10
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	items, err := h.db.UnmatchedCatalogModels(days, limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if items == nil {
+		items = []store.CatalogUnmatchedModel{}
+	}
+	writeJSON(w, 200, unmatchedCatalogResponse{Days: days, Items: items})
+}
+
 func (h *AdminHandler) modelPricingBatch(w http.ResponseWriter, r *http.Request) {
 	models, input, ok := batchModelPricingParams(w, r)
 	if !ok {

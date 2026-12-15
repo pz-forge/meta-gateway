@@ -589,4 +589,23 @@ func (h *RelayHandler) recordCachedUsage(req proxy.Request, status int) {
 	if err := h.db.RecordRelayUsage(rec, req.DownstreamKeyID); err != nil {
 		log.Printf("httpapi: record cached usage request_id=%s: %v", req.RequestID, err)
 	}
+	// Also write a proxy log row so the replay is visible in the request log,
+	// error statistics and session list instead of vanishing from them.
+	if h.db.ProxyLog != nil {
+		entry := &domain.ProxyLog{
+			RequestID:         req.RequestID,
+			Model:             req.Model,
+			Status:            status,
+			Attempt:           1,
+			Path:              req.OpenAIPath,
+			Stream:            req.Stream,
+			SessionKey:        req.SessionKey,
+			DownstreamKeyID:   req.DownstreamKeyID,
+			CompletionOutcome: "ok",
+			CacheHit:          true,
+		}
+		if _, err := h.db.ProxyLog.Insert(entry); err != nil {
+			log.Printf("httpapi: record cached proxy log request_id=%s: %v", req.RequestID, err)
+		}
+	}
 }

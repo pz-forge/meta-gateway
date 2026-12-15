@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -211,9 +212,38 @@ func (db *DB) PriceQuotes(model string) ([]domain.PriceQuoteSnapshot, error) {
 // not expired. It powers the estimated-cost fallback when no explicit billing
 // rule exists, and returns nil when the catalog has nothing usable.
 func (db *DB) LatestCatalogReferenceQuote(model string) (*domain.PriceQuoteSnapshot, error) {
+	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil, nil
 	}
+	if q, err := db.usableCatalogReferenceQuote(model); err != nil || q != nil {
+		if q != nil {
+			q.Model = model
+			q.MatchKind = "exact"
+		}
+		return q, err
+	}
+	names, err := db.catalogReferenceModels()
+	if err != nil {
+		return nil, err
+	}
+	for _, match := range rankCatalogReferenceModels(model, names) {
+		q, err := db.usableCatalogReferenceQuote(match.model)
+		if err != nil {
+			return nil, err
+		}
+		if q != nil {
+			q.Model = match.model
+			q.MatchKind = match.kind
+			return q, nil
+		}
+	}
+	return nil, nil
+}
+
+// usableCatalogReferenceQuote is the exact-model lookup behind
+// LatestCatalogReferenceQuote.
+func (db *DB) usableCatalogReferenceQuote(model string) (*domain.PriceQuoteSnapshot, error) {
 	rows, err := db.Query("SELECT id,payload FROM price_quotes WHERE model=? AND purpose='reference' ORDER BY observed_at DESC, id DESC LIMIT 32", model)
 	if err != nil {
 		return nil, err
@@ -248,6 +278,176 @@ func (db *DB) LatestCatalogReferenceQuote(model string) (*domain.PriceQuoteSnaps
 		return &q, nil
 	}
 	return nil, rows.Err()
+}
+
+func (db *DB) catalogReferenceModels() ([]string, error) {
+	rows, err := db.Query("SELECT DISTINCT model FROM price_quotes WHERE purpose='reference' AND model <> '' ORDER BY model")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
+type catalogReferenceMatch struct {
+	model string
+	kind  string
+	score int
+}
+
+// rankCatalogReferenceModels maps a requested upstream model name onto catalog
+// reference models. Beyond an exact match it tolerates:
+//   - a different letter case
+//   - a provider prefix (vendor/model)
+//   - variant suffixes or prefixes separated by punctuation, e.g.
+//     deepseek-v4.1-flash-fuli or 慢-deepseek-v4.1-flash matching
+//     deepseek-v4.1-flash
+//
+// The longest matching catalog name wins so a specific catalog entry is never
+// shadowed by a shorter prefix of it.
+func rankCatalogReferenceModels(model string, names []string) []catalogReferenceMatch {
+	trimmed := strings.TrimSpace(model)
+	lower := strings.ToLower(trimmed)
+	stripped := stripProviderPrefix(lower)
+	var out []catalogReferenceMatch
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		n := strings.ToLower(strings.TrimSpace(name))
+		if n == "" || name == trimmed {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		switch {
+		case n == lower:
+			out = append(out, catalogReferenceMatch{model: name, kind: "case_insensitive", score: 1000 + len(n)})
+		case stripProviderPrefix(n) == stripped:
+			out = append(out, catalogReferenceMatch{model: name, kind: "provider_prefix", score: 900 + len(n)})
+		case modelTokenBoundaryMatch(lower, n):
+			out = append(out, catalogReferenceMatch{model: name, kind: "variant", score: 800 + len(n)})
+		case modelTokenBoundaryMatch(n, lower):
+			out = append(out, catalogReferenceMatch{model: name, kind: "variant", score: 700 - (len(n) - len(lower))})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].score != out[j].score {
+			return out[i].score > out[j].score
+		}
+		return out[i].model < out[j].model
+	})
+	return out
+}
+
+func stripProviderPrefix(name string) string {
+	if i := strings.LastIndex(name, "/"); i >= 0 && i+1 < len(name) {
+		return name[i+1:]
+	}
+	return name
+}
+
+// modelTokenBoundaryMatch reports whether needle appears in haystack at token
+// boundaries (the characters on either side are not ASCII letters or digits).
+func modelTokenBoundaryMatch(haystack, needle string) bool {
+	h := []rune(strings.ToLower(haystack))
+	n := []rune(strings.ToLower(needle))
+	if len(n) < 4 || len(h) < len(n) {
+		return false
+	}
+	for i := 0; i+len(n) <= len(h); i++ {
+		match := true
+		for j := range n {
+			if h[i+j] != n[j] {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		beforeOK := i == 0 || !isModelTokenRune(h[i-1])
+		afterOK := i+len(n) == len(h) || !isModelTokenRune(h[i+len(n)])
+		if beforeOK && afterOK {
+			return true
+		}
+	}
+	return false
+}
+
+func isModelTokenRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+}
+
+// CatalogUnmatchedModel describes an upstream model seen recently whose name
+// has no usable reference quote in the catalog even after variant matching.
+type CatalogUnmatchedModel struct {
+	Model    string `json:"model"`
+	Requests int64  `json:"requests"`
+	LastSeen string `json:"last_seen,omitempty"`
+}
+
+// UnmatchedCatalogModels aggregates recent proxy log models and returns the
+// busiest ones that still cannot be matched to a catalog reference quote.
+func (db *DB) UnmatchedCatalogModels(days, limit int) ([]CatalogUnmatchedModel, error) {
+	if days <= 0 {
+		days = 7
+	}
+	if days > 90 {
+		days = 90
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	rows, err := db.Query(`SELECT model, COUNT(*) AS c, MAX(created_at) AS last_seen FROM proxy_logs
+		WHERE created_at >= datetime('now', ?) AND model <> ''
+		GROUP BY model ORDER BY c DESC, model LIMIT 200`, fmt.Sprintf("-%d days", days))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type row struct {
+		model    string
+		requests int64
+		lastSeen string
+	}
+	var candidates []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.model, &r.requests, &r.lastSeen); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]CatalogUnmatchedModel, 0, limit)
+	for _, c := range candidates {
+		quote, err := db.LatestCatalogReferenceQuote(c.model)
+		if err != nil {
+			return nil, err
+		}
+		if quote != nil {
+			continue
+		}
+		out = append(out, CatalogUnmatchedModel{Model: c.model, Requests: c.requests, LastSeen: c.lastSeen})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 // ResolveBillingLayer is shared by the relay and the public price preview.

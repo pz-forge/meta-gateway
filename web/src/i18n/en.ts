@@ -1242,6 +1242,26 @@ export const en: Dict = {
   "channels.timeoutPolicyHint":
     'JSON object: {"default":{...},"models":{"claude-opus-*":{...}}}. Each entry may set first_byte_seconds (stream first byte, default 30s), idle_seconds (max silence between stream chunks, default 120s) and total_seconds (non-stream budget, overrides non_stream_timeout_seconds). Model patterns are globs, longest match wins; omitted fields inherit. Raise it for slow first-token reasoning models.',
   "channels.timeoutPolicyTemplate": "Fill reasoning-channel template (90s first byte / 300s idle)",
+  "channels.diagnosticsTitle": "7-day timeout diagnostics",
+  "channels.diagnosticsHint":
+    "Grouped by channel × model; observation only. Apply the template when timeouts cluster on one model.",
+  "channels.diagnosticsEmpty": "No requests for this channel in the last 7 days",
+  "channels.diagRequests": "Requests",
+  "channels.diagHeaderTimeout": "Header timeouts",
+  "channels.diagFirstByteTimeout": "First-byte timeouts",
+  "channels.diagStreamInterrupted": "Stream interrupted",
+  "channels.diagEmpty": "Empty responses",
+  "channels.diagFirstByteP50": "First-byte P50",
+  "channels.diagFirstByteP95": "First-byte P95",
+  "channels.diagNonStreamP95": "Non-stream P95",
+  "channels.diagApplyTemplate": "Apply 90s/300s timeout template",
+  "channels.diagApplying": "Applying…",
+  "channels.diagTemplateDone": "90s/300s template applied",
+  "pricingUnmatched.title": "Models without a catalog reference price (7 days)",
+  "pricingUnmatched.lede":
+    "Ordered by request volume; these upstream models still have no matching catalog reference quote. Adding them improves estimates.",
+  "pricingUnmatched.empty": "All recent models matched a catalog reference price",
+  "pricingUnmatched.requests": "Requests",
   "channels.endpointMap": "Custom endpoint and field mapping",
   "channels.endpointMapSummaryNone": "Not configured (plain passthrough)",
   "channels.endpointMapSummaryActive": "Configured: {parts}",
@@ -2143,6 +2163,10 @@ export const en: Dict = {
   "logsPage.failoverTruncated":
     "More attempts than the display cap; middle hops omitted. The raw per-attempt rows are still kept, keyed by request id.",
   "logsPage.slowOnly": "Slow only (≥5s)",
+  "logsPage.cacheOnly": "Cache hits only",
+  "logsPage.cacheHitBadge": "Cache",
+  "logsPage.cacheHitHint":
+    "Response replayed from the exact-response cache without calling upstream",
   "logsPage.timeWindow": "Time range",
   "logsPage.memberDescription": "Your requests, token usage, costs and client details.",
   "logsPage.histogram": "Latency distribution",

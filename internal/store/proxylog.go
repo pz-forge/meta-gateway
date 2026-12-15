@@ -26,11 +26,13 @@ type ProxyLogFilter struct {
 	// DownstreamKeyID selects one client token. Rows written before the
 	// column existed (or rejected before authentication) carry 0 and are
 	// never matched by a key filter.
-	DownstreamKeyID   *int64
-	Model             string
-	SessionKey        string
-	Status            *int
-	FailedOnly        bool
+	DownstreamKeyID *int64
+	Model           string
+	SessionKey      string
+	Status          *int
+	FailedOnly      bool
+	// CacheHitOnly selects rows replayed from the exact-response cache.
+	CacheHitOnly      bool
 	UpstreamRequestID string
 	BeforeID          *int64
 	Limit             int
@@ -73,7 +75,11 @@ func (s *ProxyLogStore) Insert(log *domain.ProxyLog) (int64, error) {
 	if log.Stream {
 		stream = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, route_id, model, status, latency_ms, attempt, key_retries, error_brief, error_detail, downstream_key_id, prompt_tokens, completion_tokens, total_tokens, cache_read_tokens, cache_creation_tokens, stream, path, session_key, reasoning_effort, key_fingerprint, upstream_request_id, mapped_reasoning_effort, upstream_model, upstream_url, upstream_key_id, member_id, request_kind, completion_outcome, fallback_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	cacheHit := 0
+	if log.CacheHit {
+		cacheHit = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, route_id, model, status, latency_ms, attempt, key_retries, error_brief, error_detail, downstream_key_id, prompt_tokens, completion_tokens, total_tokens, cache_read_tokens, cache_creation_tokens, stream, path, session_key, reasoning_effort, key_fingerprint, upstream_request_id, mapped_reasoning_effort, upstream_model, upstream_url, upstream_key_id, member_id, request_kind, completion_outcome, fallback_from, cache_hit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		log.RequestID, log.ChannelID, log.RouteID, log.Model, log.Status, log.LatencyMs, log.Attempt, log.KeyRetries, log.ErrorBrief, log.ErrorDetail,
 		log.DownstreamKeyID, log.PromptTokens, log.CompletionTokens, log.TotalTokens, log.CacheReadTokens, log.CacheCreationTokens, stream, log.Path, log.SessionKey, log.ReasoningEffort, log.KeyFingerprint, log.UpstreamRequestID, log.MappedReasoningEffort, log.UpstreamModel, log.UpstreamURL, log.UpstreamKeyID, log.MemberID, requestKind(log.RequestKind), func() string {
 			if log.CompletionOutcome != "" {
@@ -83,7 +89,7 @@ func (s *ProxyLogStore) Insert(log *domain.ProxyLog) (int64, error) {
 				return "pending"
 			}
 			return ""
-		}(), log.FallbackFrom)
+		}(), log.FallbackFrom, cacheHit)
 	if err != nil {
 		return 0, fmt.Errorf("proxylog insert: %w", err)
 	}
@@ -415,6 +421,9 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 	} else if f.FailedOnly {
 		where = append(where, "pl.status >= 400", "COALESCE(pl.completion_outcome, '') NOT IN ('canceled', 'pending')")
 	}
+	if f.CacheHitOnly {
+		where = append(where, "pl.cache_hit = 1")
+	}
 	if f.BeforeID != nil {
 		where = append(where, "pl.id < ?")
 		args = append(args, *f.BeforeID)
@@ -465,7 +474,7 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 
 	query := `SELECT pl.id, pl.request_id, pl.channel_id, pl.route_id, COALESCE(rt.model_pattern, ''), pl.model, pl.status, pl.latency_ms, pl.attempt, pl.key_retries, pl.error_brief, pl.error_detail,
 		pl.downstream_key_id, pl.prompt_tokens, pl.completion_tokens, pl.total_tokens,
-		pl.cache_read_tokens, pl.cache_creation_tokens, pl.first_byte_ms, pl.total_ms, pl.client_family, COALESCE(pl.client_ua, ''), pl.reasoning_effort, pl.mapped_reasoning_effort, pl.tokens_per_second, pl.stream, pl.path, pl.session_key, pl.upstream_request_id, COALESCE(pl.upstream_model, ''), COALESCE(pl.upstream_url, ''), COALESCE(pl.key_fingerprint, ''), pl.upstream_key_id, pl.member_id, pl.request_kind, pl.completion_outcome, COALESCE(pl.fallback_from, ''), COALESCE(NULLIF(CASE WHEN json_valid(kc.meta_json) THEN json_extract(kc.meta_json, '$.name') END, ''), ''), pl.created_at
+		pl.cache_read_tokens, pl.cache_creation_tokens, pl.first_byte_ms, pl.total_ms, pl.cache_hit, pl.client_family, COALESCE(pl.client_ua, ''), pl.reasoning_effort, pl.mapped_reasoning_effort, pl.tokens_per_second, pl.stream, pl.path, pl.session_key, pl.upstream_request_id, COALESCE(pl.upstream_model, ''), COALESCE(pl.upstream_url, ''), COALESCE(pl.key_fingerprint, ''), pl.upstream_key_id, pl.member_id, pl.request_kind, pl.completion_outcome, COALESCE(pl.fallback_from, ''), COALESCE(NULLIF(CASE WHEN json_valid(kc.meta_json) THEN json_extract(kc.meta_json, '$.name') END, ''), ''), pl.created_at
 FROM ` + from + `
 WHERE ` + strings.Join(where, " AND ") + `
 ORDER BY pl.id DESC
@@ -480,15 +489,16 @@ LIMIT ?`
 	var result []domain.ProxyLog
 	for rows.Next() {
 		var r domain.ProxyLog
-		var stream int
+		var stream, cacheHit int
 		if err := rows.Scan(
 			&r.ID, &r.RequestID, &r.ChannelID, &r.RouteID, &r.RoutePattern, &r.Model, &r.Status, &r.LatencyMs, &r.Attempt, &r.KeyRetries, &r.ErrorBrief, &r.ErrorDetail,
 			&r.DownstreamKeyID, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens,
-			&r.CacheReadTokens, &r.CacheCreationTokens, &r.FirstByteMs, &r.TotalMs, &r.ClientFamily, &r.ClientUA, &r.ReasoningEffort, &r.MappedReasoningEffort, &r.TokensPerSecond, &stream, &r.Path, &r.SessionKey, &r.UpstreamRequestID, &r.UpstreamModel, &r.UpstreamURL, &r.KeyFingerprint, &r.UpstreamKeyID, &r.MemberID, &r.RequestKind, &r.CompletionOutcome, &r.FallbackFrom, &r.UpstreamKeyName, scanTime(&r.CreatedAt),
+			&r.CacheReadTokens, &r.CacheCreationTokens, &r.FirstByteMs, &r.TotalMs, &cacheHit, &r.ClientFamily, &r.ClientUA, &r.ReasoningEffort, &r.MappedReasoningEffort, &r.TokensPerSecond, &stream, &r.Path, &r.SessionKey, &r.UpstreamRequestID, &r.UpstreamModel, &r.UpstreamURL, &r.KeyFingerprint, &r.UpstreamKeyID, &r.MemberID, &r.RequestKind, &r.CompletionOutcome, &r.FallbackFrom, &r.UpstreamKeyName, scanTime(&r.CreatedAt),
 		); err != nil {
 			return nil, fmt.Errorf("proxylog scan: %w", err)
 		}
 		r.Stream = stream != 0
+		r.CacheHit = cacheHit != 0
 		result = append(result, r)
 	}
 	if err := rows.Err(); err != nil {

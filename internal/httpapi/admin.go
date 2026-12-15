@@ -277,6 +277,8 @@ func (h *AdminHandler) Register(r chi.Router) {
 	r.Get("/error-rules", h.listErrorRules)
 	r.Get("/model-pricing", h.modelPricing)
 	r.Get("/model-pricing/batch", h.modelPricingBatch)
+	r.Get("/model-pricing/unmatched", h.unmatchedCatalogModels)
+	r.Get("/channels/{id}/diagnostics", h.channelDiagnostics)
 	r.Get("/billing-rule", h.billingRule)
 	r.Put("/billing-rule", h.saveBillingRule)
 	r.Post("/billing-rule/copy-quote", h.copyBillingQuote)
@@ -382,6 +384,8 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cacheHitRaw := strings.ToLower(strings.TrimSpace(query.Get("cache_hit")))
+	cacheHitOnly := cacheHitRaw == "1" || cacheHitRaw == "true"
 	logs, err := h.db.ProxyLog.ListFilter(store.ProxyLogFilter{
 		SiteID:            siteID,
 		ChannelID:         channelID,
@@ -390,6 +394,7 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 		SessionKey:        sessionKey,
 		Status:            status,
 		FailedOnly:        failedOnly,
+		CacheHitOnly:      cacheHitOnly,
 		UpstreamRequestID: upstreamRequestID,
 		BeforeID:          beforeID,
 		Since:             since,

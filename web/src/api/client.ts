@@ -15,7 +15,9 @@ import type {
   CatalogStatus,
   CatalogSyncState,
   Channel,
+  ChannelDiagnosticsResponse,
   ChannelOverview,
+  UnmatchedCatalogResponse,
   ConnectionCreateResponse,
   CheckinLog,
   CreatedDownstreamKey,
@@ -591,6 +593,8 @@ export const api = (client: ApiClient) => ({
       model?: string;
       session_key?: string;
       status?: number | "failed";
+      /** Restrict to rows replayed from the exact-response cache. */
+      cache_hit?: boolean;
       upstream_request_id?: string;
       before_id?: number;
       limit?: number;
@@ -610,6 +614,7 @@ export const api = (client: ApiClient) => ({
     if (filters?.model) query.set("model", filters.model);
     if (filters?.session_key) query.set("session_key", filters.session_key);
     if (filters?.status != null) query.set("status", String(filters.status));
+    if (filters?.cache_hit) query.set("cache_hit", "1");
     if (filters?.upstream_request_id) query.set("upstream_request_id", filters.upstream_request_id);
     if (filters?.before_id != null) query.set("before_id", String(filters.before_id));
     if (filters?.since) query.set("since", filters.since);
@@ -676,6 +681,16 @@ export const api = (client: ApiClient) => ({
   // feed the console card; the clear call flushes after an upstream/price change.
   responseCacheStats: (signal?: AbortSignal) =>
     client.get<ResponseCacheStats>("/admin/response-cache/stats", signal),
+  channelDiagnostics: (channelId: number, days = 7, signal?: AbortSignal) =>
+    client.get<ChannelDiagnosticsResponse>(
+      `/admin/channels/${channelId}/diagnostics?days=${days}`,
+      signal,
+    ),
+  unmatchedCatalogModels: (days = 7, limit = 10, signal?: AbortSignal) =>
+    client.get<UnmatchedCatalogResponse>(
+      `/admin/model-pricing/unmatched?days=${days}&limit=${limit}`,
+      signal,
+    ),
   clearResponseCache: () =>
     client.post<{ enabled: boolean; cleared: number }>("/admin/response-cache/clear", {}),
   missingModels: (signal?: AbortSignal) =>

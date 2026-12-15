@@ -179,10 +179,7 @@ func (s *Service) recordAttempt(req Request, candidate domain.RoutingCandidate, 
 	} else if status == 0 {
 		status = http.StatusOK
 	}
-	errorBrief := ""
-	if result.Err != nil || isRetryableStatus(result.StatusCode) || category == "refresh_retry" {
-		errorBrief = category
-	}
+	errorBrief := errorBriefForAttempt(result, status, category)
 	logID, err := s.db.ProxyLog.Insert(&domain.ProxyLog{
 		RequestID: req.RequestID,
 		ChannelID: candidate.Channel.ID,
@@ -405,6 +402,12 @@ func (s *Service) billingDecision(req Request, tokens usage.Tokens) (float64, st
 	if estimatedCatalog {
 		evidenceMap["estimated"] = true
 		evidenceMap["estimate_source"] = "catalog_reference"
+		if layer.ReferenceModel != "" {
+			evidenceMap["reference_model"] = layer.ReferenceModel
+		}
+		if layer.MatchKind != "" {
+			evidenceMap["match_kind"] = layer.MatchKind
+		}
 	}
 	evidence, _ := json.Marshal(evidenceMap)
 	return cost, status, string(evidence)
@@ -434,15 +437,17 @@ func (s *Service) catalogReferenceLayer(req Request) (domain.PriceLayer, bool) {
 		prompt := *quote.Values.Input / 1000
 		completion := *quote.Values.Output / 1000
 		layer := domain.PriceLayer{
-			Prompt:       prompt,
-			Completion:   completion,
-			State:        "estimated",
-			Mode:         "token",
-			Owner:        quote.ScopeKey,
-			Source:       "catalog_reference",
-			QuoteID:      quote.ID,
-			Timezone:     "UTC",
-			CachePresent: true,
+			Prompt:         prompt,
+			Completion:     completion,
+			State:          "estimated",
+			Mode:           "token",
+			Owner:          quote.ScopeKey,
+			Source:         "catalog_reference",
+			QuoteID:        quote.ID,
+			Timezone:       "UTC",
+			CachePresent:   true,
+			ReferenceModel: quote.Model,
+			MatchKind:      quote.MatchKind,
 		}
 		if quote.Values.CacheRead != nil {
 			layer.Cache = *quote.Values.CacheRead / 1000

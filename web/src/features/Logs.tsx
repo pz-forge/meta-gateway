@@ -817,6 +817,7 @@ export function LogsView({
   const channelId = caps.upstream ? positiveId(params.get("channel_id")) : undefined;
   const modelParam = params.get("model")?.trim() || "";
   const failedOnly = params.get("status") === "failed";
+  const cacheOnly = params.get("cache") === "1";
   const upstreamIdParam = caps.upstream ? params.get("upstream_request_id")?.trim() || "" : "";
   const keyIdParam = positiveId(params.get("downstream_key_id"));
   const [modelDraft, setModelDraft] = useState(modelParam);
@@ -847,7 +848,8 @@ export function LogsView({
     upstreamIdDraft ||
     queryDraft ||
     failedOnly ||
-    slowOnly,
+    slowOnly ||
+    cacheOnly,
   );
   const range = useUrlTimeRange(params, setParams);
   const sample = histogramSample(Boolean(range.since || range.until));
@@ -858,6 +860,7 @@ export function LogsView({
       downstream_key_id: keyIdParam,
       model: modelParam || undefined,
       status: failedOnly ? ("failed" as const) : undefined,
+      cache_hit: cacheOnly || undefined,
       upstream_request_id: upstreamIdParam || undefined,
       q: queryParam || undefined,
       since: range.since,
@@ -868,6 +871,7 @@ export function LogsView({
       channelId,
       keyIdParam,
       failedOnly,
+      cacheOnly,
       modelParam,
       upstreamIdParam,
       queryParam,
@@ -956,6 +960,7 @@ export function LogsView({
       downstream_key_id: null,
       model: null,
       status: null,
+      cache: null,
       upstream_request_id: null,
       q: null,
     });
@@ -1357,6 +1362,14 @@ export function LogsView({
                 />
                 <span>{t("logsPage.slowOnly")}</span>
               </label>
+              <label className="check marginless">
+                <input
+                  type="checkbox"
+                  checked={cacheOnly}
+                  onChange={(e) => setFilter({ cache: e.target.checked ? "1" : null })}
+                />
+                <span>{t("logsPage.cacheOnly")}</span>
+              </label>
             </div>
           </div>
 
@@ -1538,6 +1551,11 @@ export function LogsView({
                             <StatusBadge
                               value={log.status >= 400 ? "failed" : String(log.status)}
                             />
+                            {log.cache_hit ? (
+                              <span className="badge" title={t("logsPage.cacheHitHint")}>
+                                {t("logsPage.cacheHitBadge")}
+                              </span>
+                            ) : null}
                             {log.error_brief ? (
                               <span className="log-error-label" title={log.error_brief}>
                                 {errorLabel(log.error_brief)}

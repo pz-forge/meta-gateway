@@ -454,6 +454,8 @@ export interface ProxyLog {
   first_byte_ms?: number;
   /** Full client-visible duration (headers + delivery/streaming). */
   total_ms?: number;
+  /** True when the response was replayed from the exact-response cache. */
+  cache_hit?: boolean;
   client_family?: string;
   /** The caller's raw User-Agent, the evidence behind client_family. */
   client_ua?: string;
@@ -520,6 +522,47 @@ export interface ProxyLog {
   /** True when the request made more attempts than the chain cap, and the
    * middle hops were dropped (both ends are always kept). */
   attempts_truncated?: boolean;
+}
+
+/** Per-model timeout/error diagnostics for one channel over a recent window. */
+export interface ChannelModelDiagnostics {
+  channel_id: number;
+  model: string;
+  requests: number;
+  errors: number;
+  header_timeouts: number;
+  first_byte_timeouts: number;
+  stream_interruptions: number;
+  empty_responses: number;
+  first_byte_p50_ms: number;
+  first_byte_p95_ms: number;
+  non_stream_p95_ms: number;
+  last_error_brief?: string;
+}
+
+export interface ChannelDiagnosticsResponse {
+  channel_id: number;
+  days: number;
+  models: ChannelModelDiagnostics[];
+  totals: {
+    requests: number;
+    errors: number;
+    header_timeouts: number;
+    first_byte_timeouts: number;
+    stream_interruptions: number;
+    empty_responses: number;
+  };
+}
+
+export interface UnmatchedCatalogItem {
+  model: string;
+  requests: number;
+  last_seen?: string;
+}
+
+export interface UnmatchedCatalogResponse {
+  days: number;
+  items: UnmatchedCatalogItem[];
 }
 
 /**

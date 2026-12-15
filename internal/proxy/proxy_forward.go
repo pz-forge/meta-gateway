@@ -677,7 +677,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					nativeAttempted = false
 					result = &relay.Result{StatusCode: http.StatusNotFound}
 				} else {
-					result = s.upstreamFor(req.OpenAIPath).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
+					result = s.relayForAttempt(req, timeouts).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
 				}
 				if responsesPassthroughFallback && !responsesFallbackTried &&
 					result != nil && result.Err == nil &&
@@ -719,7 +719,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 							// The pivoted replay is the endpoint that answers the client from
 							// here on: log and echo THAT url, not the /responses one that 404'd.
 							req.UpstreamURLActual = adapters.SafeURL(chatURL)
-							result = s.upstreamFor(req.OpenAIPath).ForwardWithHeaders(fwdCtx, req.Method, chatURL, headers, translated)
+							result = s.relayForAttempt(req, timeouts).ForwardWithHeaders(fwdCtx, req.Method, chatURL, headers, translated)
 							if result != nil && len(droppedTools) > 0 {
 								if result.Header == nil {
 									result.Header = http.Header{}
@@ -749,7 +749,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						}
 						requestBody = adaptedBody
 						log.Printf("proxy: adapted request params (request_id=%s channel=%d model=%s actions=%s)", req.RequestID, candidate.Channel.ID, effectiveModel, strings.Join(actions, ","))
-						result = s.upstreamFor(req.OpenAIPath).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
+						result = s.relayForAttempt(req, timeouts).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
 					}
 				}
 				// Observed-only upstream rate-limit telemetry (x-ratelimit-*,

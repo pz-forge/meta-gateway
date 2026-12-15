@@ -67,13 +67,16 @@ type Dependencies struct {
 	// OutboundImageClient is the client for the image endpoints (longer
 	// response-header ceiling). nil = reuse OutboundClient.
 	OutboundImageClient *http.Client
-	Logger              *slog.Logger
-	Metrics             *observability.Registry
-	State               *atomic.Bool
-	BackupService       *backup.Service
-	WebDAVService       *webdavsync.Service
-	RuntimeController   *runtimeconfig.Controller
-	SetAuditRetention   func(days, rows int)
+	// OutboundSlowClient is the client used for reasoning requests and for
+	// channels whose timeout policy exceeds the default header ceiling.
+	OutboundSlowClient *http.Client
+	Logger             *slog.Logger
+	Metrics            *observability.Registry
+	State              *atomic.Bool
+	BackupService      *backup.Service
+	WebDAVService      *webdavsync.Service
+	RuntimeController  *runtimeconfig.Controller
+	SetAuditRetention  func(days, rows int)
 }
 
 // compressedAdminTypes is the content-type allowlist for admin response
@@ -130,7 +133,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	// relays keep one client whose transport is rebuilt when they change. The
 	// pool sizes ride along, which is why they are set here and not in
 	// NewClient's caller.
-	var liveOutbound, liveImage *outbound.LiveClient
+	var liveOutbound, liveImage, liveSlow *outbound.LiveClient
 	if outboundClient == nil {
 		live := outbound.NewLiveClient(outboundPolicy, outbound.ClientOptions{
 			ResponseHeaderTimeout: cfg.OutboundResponseHeaderTimeout,
@@ -155,6 +158,22 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		})
 		liveImage = live
 		imageClient = live.Client
+	}
+	// A third client with a longer response-header ceiling for reasoning
+	// requests (which may think for over a minute before sending headers) and
+	// for channels whose timeout policy already allows a longer first-byte or
+	// total wait. The relay handler picks it per request; the default client is
+	// untouched so ordinary chat traffic keeps the short ceiling.
+	slowClient := dependencies.OutboundSlowClient
+	if slowClient == nil {
+		live := outbound.NewLiveClient(outboundPolicy, outbound.ClientOptions{
+			ResponseHeaderTimeout: cfg.OutboundSlowHeaderTimeout,
+			TLSHandshakeTimeout:   cfg.OutboundTLSHandshakeTimeout,
+			MaxIdleConns:          cfg.OutboundMaxIdleConns,
+			MaxIdleConnsPerHost:   cfg.OutboundMaxIdleConnsPerHost,
+		})
+		liveSlow = live
+		slowClient = live.Client
 	}
 	registry := dependencies.Registry
 	if registry == nil {
@@ -327,6 +346,8 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	proxyService := proxy.New(selector, relay.NewWithClient(outboundClient), db, enc, cfg.RetryTimes, cfg.Cooldown)
 	proxyService.SetMetrics(metrics)
 	proxyService.SetImageRelay(relay.NewWithClient(imageClient))
+	proxyService.SetReasoningRelay(relay.NewWithClient(slowClient))
+	proxyService.SetSlowHeaderThreshold(cfg.OutboundResponseHeaderTimeout)
 	// Seed the deployment default; the runtime settings (images_failover_enabled
 	// and its warned images_failover_include_ambiguous tier) can override it
 	// later without a restart, so this is not the last word.
@@ -723,6 +744,19 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 						MaxIdleConnsPerHost:   limits.MaxIdleConnsPerHost,
 					})
 				}
+				if liveSlow != nil {
+					slowTimeout := cfg.OutboundSlowHeaderTimeout
+					if limits.HeaderTimeout > slowTimeout {
+						slowTimeout = limits.HeaderTimeout
+					}
+					liveSlow.Rebuild(outbound.ClientOptions{
+						ResponseHeaderTimeout: slowTimeout,
+						TLSHandshakeTimeout:   limits.TLSTimeout,
+						MaxIdleConns:          limits.MaxIdleConns,
+						MaxIdleConnsPerHost:   limits.MaxIdleConnsPerHost,
+					})
+				}
+				proxyService.SetSlowHeaderThreshold(limits.HeaderTimeout)
 			},
 			// Request-body ceilings hot reload. The handler reads them per request,
 			// so nothing is rebuilt: the next call accepts (or refuses) the bigger
