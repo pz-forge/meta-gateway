@@ -52,7 +52,9 @@ function JobRows({ runs }: { runs: JobRun[] }) {
             {run.error ? <div className="error-text">{run.error}</div> : null}
           </td>
           <td>{t("common.ms", { n: run.duration_ms })}</td>
-          <td title={new Date(run.started_at).toLocaleString()}>{relativeTime(run.started_at, t)}</td>
+          <td title={new Date(run.started_at).toLocaleString()}>
+            {relativeTime(run.started_at, t)}
+          </td>
         </tr>
       ))}
     </DataTable>

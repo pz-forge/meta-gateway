@@ -106,10 +106,7 @@ const KNOWN_JOBS = [
   "backup_create",
 ] as const;
 
-export function jobLabel(
-  job: string,
-  t: (key: string) => string,
-): string {
+export function jobLabel(job: string, t: (key: string) => string): string {
   if ((KNOWN_JOBS as readonly string[]).includes(job)) {
     return t(`ops.jobs.name.${job}`);
   }
