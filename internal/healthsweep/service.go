@@ -99,7 +99,35 @@ type Service struct {
 
 	mu     sync.RWMutex
 	status map[int64]ChannelHealth
+
+	// jobMu guards the aggregated job_runs batch for the whole sweep. Instead of
+	// recording one job_runs row per channel probe (which floods the table with
+	// thousands of rows per day), probes are folded into a single round summary
+	// and flushed on a timer.
+	jobMu    sync.Mutex
+	jobBatch *sweepJobBatch
 }
+
+// sweepJobFlushInterval is how often the aggregated health_sweep round is
+// recorded. It is independent from the per-channel probe interval.
+const sweepJobFlushInterval = 5 * time.Minute
+
+// sweepProbeFailure describes one non-operational probe inside a round.
+type sweepProbeFailure struct {
+	ChannelID int64  `json:"channel_id"`
+	State     string `json:"state"`
+	Error     string `json:"error,omitempty"`
+}
+
+// sweepJobBatch accumulates probe outcomes for the current health_sweep round.
+type sweepJobBatch struct {
+	startedAt time.Time
+	probed    int
+	states    map[string]int
+	failures  []sweepProbeFailure
+}
+
+const maxSweepFailures = 20
 
 // SetConfig hot-applies a new sweep policy while the service runs. Loops pick
 // it up at the next round; disabling stops spawning (existing loops drain on
@@ -194,9 +222,10 @@ func (s *Service) Start() {
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
-	s.wg.Add(1)
+	s.wg.Add(2)
 	s.lifecycleMu.Unlock()
 	go s.supervisor(ctx)
+	go s.jobFlusher(ctx)
 }
 
 // Stop cancels the loops and waits for in-flight probes to finish.
@@ -371,14 +400,8 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 			if !s.channelStillEnabled(channelID) {
 				return
 			}
-			probeStarted := time.Now()
 			s.probeOnceContext(ctx, channelID)
-			if s.db != nil {
-				_ = s.db.RecordJobRun("health_sweep", probeStarted, time.Since(probeStarted), nil, map[string]any{
-					"channel_id": channelID,
-					"state":      s.currentState(channelID),
-				})
-			}
+			s.addJobProbeRun(channelID, s.currentHealth(channelID))
 			if s.currentState(channelID) == StateOperational {
 				if healthyStreak < 1<<20 {
 					healthyStreak++
@@ -391,9 +414,80 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 }
 
 func (s *Service) currentState(channelID int64) string {
+	return s.currentHealth(channelID).State
+}
+
+func (s *Service) currentHealth(channelID int64) ChannelHealth {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.status[channelID].State
+	return s.status[channelID]
+}
+
+// jobFlusher folds the per-channel probe outcomes into one job_runs row per
+// sweep round, then flushes it on a timer. It also drains any in-flight batch
+// when the service stops.
+func (s *Service) jobFlusher(ctx context.Context) {
+	defer s.wg.Done()
+	ticker := time.NewTicker(sweepJobFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.flushJobBatch()
+			return
+		case <-ticker.C:
+			s.flushJobBatch()
+		}
+	}
+}
+
+// addJobProbeRun folds a single probe outcome into the current sweep round.
+func (s *Service) addJobProbeRun(channelID int64, health ChannelHealth) {
+	if s.db == nil {
+		return
+	}
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	if s.jobBatch == nil {
+		s.jobBatch = &sweepJobBatch{startedAt: time.Now(), states: make(map[string]int)}
+	}
+	b := s.jobBatch
+	b.probed++
+	b.states[health.State]++
+	if health.State != StateOperational {
+		if len(b.failures) < maxSweepFailures {
+			b.failures = append(b.failures, sweepProbeFailure{ChannelID: channelID, State: health.State, Error: health.Error})
+		}
+	}
+}
+
+// flushJobBatch records the accumulated sweep round as a single job_runs row.
+func (s *Service) flushJobBatch() {
+	if s.db == nil {
+		return
+	}
+	s.jobMu.Lock()
+	b := s.jobBatch
+	s.jobBatch = nil
+	s.jobMu.Unlock()
+	if b == nil || b.probed == 0 {
+		return
+	}
+	summary := map[string]any{
+		"probed":      b.probed,
+		"operational": b.states[StateOperational],
+		"degraded":    b.states[StateDegraded],
+		"error":       b.states[StateError],
+		"unknown":     b.states[StateUnknown],
+	}
+	if len(b.failures) > 0 {
+		summary["failures"] = b.failures
+	}
+	var runErr error
+	if failed := b.states[StateError]; failed > 0 {
+		runErr = fmt.Errorf("%d of %d probes failed", failed, b.probed)
+	}
+	_ = s.db.RecordJobRun("health_sweep", b.startedAt, time.Since(b.startedAt), runErr, summary)
 }
 
 // channelStillEnabled reports whether the channel still exists, is enabled, and

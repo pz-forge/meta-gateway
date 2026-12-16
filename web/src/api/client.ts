@@ -67,6 +67,7 @@ import type {
   ModelReplacementPreview,
   ErrorPassRule,
   DBGCResult,
+  JobRunsResponse,
   AlertRule,
   AlertEvent,
   PromptGuardRule,
@@ -458,6 +459,14 @@ export const api = (client: ApiClient) => ({
   lastDBGC: (signal?: AbortSignal) =>
     client.get<{ result: DBGCResult | null; ran_at?: string }>("/admin/db/gc", signal),
   runDBGC: () => client.post<DBGCResult>("/admin/db/gc", {}),
+  jobs: (opts?: { job?: string; status?: string; limit?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (opts?.job) params.set("job", opts.job);
+    if (opts?.status) params.set("status", opts.status);
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return client.get<JobRunsResponse>(`/admin/jobs${qs ? `?${qs}` : ""}`, signal);
+  },
   globalSearch: (q: string, signal?: AbortSignal) =>
     client.get<SearchHits>(`/admin/search?q=${encodeURIComponent(q)}`, signal),
   routeOverviews: (signal?: AbortSignal) =>

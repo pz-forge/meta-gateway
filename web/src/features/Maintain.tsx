@@ -3,14 +3,14 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { Page, Tabs } from "../components/ui";
-import { BackupsPanel, RuntimeSettingsPanel } from "./ops";
+import { BackupsPanel, JobsPanel, RuntimeSettingsPanel } from "./ops";
 import { AppearancePanel } from "./AppearancePanel";
 import { useOperatingMode } from "../hooks/useOperatingMode";
 import { modeHiddenNav } from "../lib/topBar";
 import { useSession } from "../session";
 import { useUnsavedChanges } from "../lib/unsavedChanges";
 
-type SystemTab = "runtime" | "appearance" | "backups" | "operator";
+type SystemTab = "runtime" | "appearance" | "backups" | "jobs" | "operator";
 
 /**
  * Settings: runtime parameters, appearance, and backups. The multi-user area
@@ -34,6 +34,7 @@ export function Maintain() {
       { value: "runtime", label: t("ops.tab.runtime") },
       { value: "appearance", label: t("appearance.title") },
       { value: "backups", label: t("ops.tab.backups") },
+      { value: "jobs", label: t("ops.tab.jobs") },
       ...(role === null || role === "owner"
         ? [{ value: "operator" as const, label: t("operator.title") }]
         : []),
@@ -89,6 +90,7 @@ export function Maintain() {
           <AppearancePanel modeHiddenNav={modeHiddenNav(operatingMode.data?.mode)} />
         ) : null}
         {active === "backups" ? <BackupsPanel /> : null}
+        {active === "jobs" ? <JobsPanel /> : null}
         {active === "operator" ? <OperatorClaimPanel /> : null}
       </div>
     </Page>

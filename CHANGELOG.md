@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.25.0] - 2026-12-16
+
+### Added
+
+- **健康探测任务记录按轮聚合**：健康 sweep 不再每渠道每探测写一条 `job_runs`（此前稳态约 2200 行/天，且失败探测的 status 仍为 ok）。现在每 5 分钟聚合一条 `health_sweep` 摘要（`probed` / `operational` / `degraded` / `error` / `unknown` 与最多 20 条 `failures`），有 error 探测时该轮 status 记为 failed。
+- **`/admin/jobs` 过滤与 discovery 失败明细**：`GET /admin/jobs` 新增 `?job=`、`?status=` 过滤（recent 走 SQL 过滤，latest 按 job/status 二次筛选）；`discovery_refresh` 的 job_runs 摘要新增 `failures`（最多 10 条 `{channel_id, error}`），并对每个失败渠道输出日志，便于定位是哪条渠道拖慢全量发现。
+- **控制台「后台任务」页签**：维护页新增后台任务页签，展示各任务最近一次运行与最近运行记录（状态/耗时/摘要），可按任务与状态筛选、每 30 秒自动刷新。
+- **GC 上次结果持久化回退**：`GET /admin/db/gc` 在内存结果为空的窗口（如重启后首次 GC 前）回退到 `job_runs` 中最近一条 `db_gc` 的摘要，控制台不再显示「尚未运行」。
+- **维护卡片统计补全**：GC 卡片删除总数改为按 `store.GCResult` 全部删除计数字段求和（补齐 `expired_price_quotes`、`stale_site_announcements`、`channel_health_false_failures`、`site_probe_*`、`route_request_outcomes`、`decision_snapshots_compressed/slimmed`、`model_change_flapping_ignored` 等）。
+- **渠道详情展示 `last_probe_verdict`**：前端类型补全 `last_probe_verdict`，渠道详情展示「探测结论」（慢探测），去掉对 `last_probe_error === 'probe_slow'` 的隐藏特判。
+
 ## [v4.24.0] - 2026-12-16
 
 ### Added

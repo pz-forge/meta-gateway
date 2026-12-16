@@ -48,7 +48,8 @@ export function ChannelDetail({
   const ch = overview.channel;
   const displayBase = ch.base_url || site?.base_url || "";
   const caps = capabilityFlags(overview);
-  const probeError = overview.last_probe_error === "probe_slow" ? "" : overview.last_probe_error;
+  const probeError = overview.last_probe_error ?? "";
+  const probeVerdict = overview.last_probe_verdict ?? "";
   const finance = useQuery({
     queryKey: ["finance"],
     queryFn: ({ signal }) => service.finance(signal),
@@ -207,6 +208,12 @@ export function ChannelDetail({
             <span className="truncate" title={probeError || overview.last_error}>
               {status(probeError ?? overview.last_error ?? "")}
             </span>
+          </div>
+        ) : null}
+        {probeVerdict ? (
+          <div className="detail-meta-error">
+            <span className="label">{t("channels.probeVerdict")}</span>
+            <span className="truncate">{t(`channels.probeVerdict.${probeVerdict}`)}</span>
           </div>
         ) : null}
       </div>

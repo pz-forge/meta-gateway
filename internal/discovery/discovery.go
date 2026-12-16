@@ -436,10 +436,33 @@ func (s *Service) RefreshAll(ctx context.Context) (*RefreshSummary, error) {
 			"skipped": summary.SkippedCount,
 			"total":   len(summary.Items),
 		}
+		failures := make([]refreshFailureDetail, 0)
+		for _, item := range summary.Items {
+			if item.Error == "" {
+				continue
+			}
+			log.Printf("discovery: channel %d refresh failed: %s", item.ChannelID, item.Error)
+			if len(failures) < maxRefreshFailureDetails {
+				failures = append(failures, refreshFailureDetail{ChannelID: item.ChannelID, Error: item.Error})
+			}
+		}
+		if len(failures) > 0 {
+			payload.(map[string]any)["failures"] = failures
+		}
 	}
 	_ = s.db.RecordJobRun("discovery_refresh", started, time.Since(started), err, payload)
 	return summary, err
 }
+
+// refreshFailureDetail is a compact per-channel failure entry recorded in the
+// discovery_refresh job_runs summary so operators can see which channel failed
+// without re-running the whole sweep.
+type refreshFailureDetail struct {
+	ChannelID int64  `json:"channel_id"`
+	Error     string `json:"error"`
+}
+
+const maxRefreshFailureDetails = 10
 
 func (s *Service) refreshAll(ctx context.Context) (*RefreshSummary, error) {
 	channels, err := s.db.Channel.ListProbeable()

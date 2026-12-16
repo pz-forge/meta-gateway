@@ -61,15 +61,45 @@ func (s *DB) RecordJobRun(job string, started time.Time, duration time.Duration,
 	return nil
 }
 
+// JobRunFilter narrows job run queries. Empty fields mean "no filter".
+type JobRunFilter struct {
+	Job    string
+	Status string
+	Limit  int
+}
+
 // RecentJobRuns returns the newest job run rows across all jobs.
 func (s *DB) RecentJobRuns(limit int) ([]JobRun, error) {
+	return s.RecentJobRunsFiltered(JobRunFilter{Limit: limit})
+}
+
+// RecentJobRunsFiltered returns the newest job run rows matching the optional
+// job/status filters. limit defaults to 50 and is capped at 500.
+func (s *DB) RecentJobRunsFiltered(filter JobRunFilter) ([]JobRun, error) {
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 500 {
 		limit = 500
 	}
-	rows, err := s.Query(`SELECT id, job, started_at, duration_ms, status, error, summary_json FROM job_runs ORDER BY id DESC LIMIT ?`, limit)
+	where := make([]string, 0, 2)
+	args := make([]any, 0, 3)
+	if job := strings.TrimSpace(filter.Job); job != "" {
+		where = append(where, "job = ?")
+		args = append(args, job)
+	}
+	if status := strings.TrimSpace(filter.Status); status != "" {
+		where = append(where, "status = ?")
+		args = append(args, status)
+	}
+	query := `SELECT id, job, started_at, duration_ms, status, error, summary_json FROM job_runs`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("recent job runs: %w", err)
 	}
@@ -85,6 +115,24 @@ func (s *DB) LatestJobRuns() ([]JobRun, error) {
 	}
 	defer rows.Close()
 	return scanJobRuns(rows)
+}
+
+// LatestJobRun returns the newest run for a single job, or nil when the job has
+// never recorded a run.
+func (s *DB) LatestJobRun(job string) (*JobRun, error) {
+	rows, err := s.Query(`SELECT id, job, started_at, duration_ms, status, error, summary_json FROM job_runs WHERE job = ? ORDER BY id DESC LIMIT 1`, job)
+	if err != nil {
+		return nil, fmt.Errorf("latest job run: %w", err)
+	}
+	defer rows.Close()
+	runs, err := scanJobRuns(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	return &runs[0], nil
 }
 
 func scanJobRuns(rows interface {

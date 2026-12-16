@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -62,13 +63,26 @@ func (h *AdminHandler) runDBGC(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// lastDBGC returns the most recent pass result (null when none ran yet).
+// lastDBGC returns the most recent pass result (null when none ran yet). When
+// the in-memory result is empty (e.g. right after a restart), it falls back to
+// the most recent db_gc job_runs row so the console still shows the last pass.
 func (h *AdminHandler) lastDBGC(w http.ResponseWriter, r *http.Request) {
 	if h.gcService == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"result": nil})
 		return
 	}
 	res, at := h.gcService.Last()
+	if res == nil && h.db != nil {
+		if run, err := h.db.LatestJobRun("db_gc"); err == nil && run != nil && run.Summary != "" {
+			var parsed store.GCResult
+			if json.Unmarshal([]byte(run.Summary), &parsed) == nil {
+				res = &parsed
+				if ts, err := time.Parse("2006-01-02 15:04:05", run.StartedAt); err == nil {
+					at = ts.UTC()
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": res, "ran_at": at})
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/lan/meta-gateway/internal/store"
@@ -47,8 +48,9 @@ func jobRunToView(run store.JobRun) jobRunView {
 }
 
 func (h *JobsHandler) list(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	limit := 50
-	if raw := r.URL.Query().Get("limit"); raw != "" {
+	if raw := q.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 500 {
 			writeError(w, 400, "limit must be between 1 and 500")
@@ -56,18 +58,26 @@ func (h *JobsHandler) list(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
+	jobFilter := strings.TrimSpace(q.Get("job"))
+	statusFilter := strings.TrimSpace(q.Get("status"))
 	latest, err := h.db.LatestJobRuns()
 	if err != nil {
 		writeError(w, 500, "failed to list latest job runs")
 		return
 	}
-	recent, err := h.db.RecentJobRuns(limit)
+	recent, err := h.db.RecentJobRunsFiltered(store.JobRunFilter{Job: jobFilter, Status: statusFilter, Limit: limit})
 	if err != nil {
 		writeError(w, 500, "failed to list recent job runs")
 		return
 	}
 	latestViews := make([]jobRunView, 0, len(latest))
 	for _, run := range latest {
+		if jobFilter != "" && run.Job != jobFilter {
+			continue
+		}
+		if statusFilter != "" && run.Status != statusFilter {
+			continue
+		}
 		latestViews = append(latestViews, jobRunToView(run))
 	}
 	recentViews := make([]jobRunView, 0, len(recent))

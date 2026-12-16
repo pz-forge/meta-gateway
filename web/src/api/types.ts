@@ -151,6 +151,7 @@ export interface ChannelOverview {
   last_probe_at?: string;
   last_probe_ok?: boolean;
   last_probe_error?: string;
+  last_probe_verdict?: string;
   last_ping_at?: string;
   last_ping_ok?: boolean;
   last_ping_error?: string;
@@ -1344,14 +1345,39 @@ export interface DBGCResult {
   usage_records: number;
   balance_history: number;
   decision_snapshots: number;
+  decision_snapshots_compressed: number;
+  decision_snapshots_slimmed: number;
+  model_change_flapping_ignored: number;
+  expired_price_quotes: number;
+  stale_site_announcements: number;
   channel_health_history: number;
+  channel_health_false_failures: number;
   channel_model_blocks: number;
   redemption_codes: number;
   error_passthrough_rules: number;
+  site_probe_heartbeats: number;
+  route_request_outcomes: number;
+  site_probe_runs: number;
+  site_probe_samples: number;
   freelist_pages: number;
   page_size: number;
   vacuum_freed_bytes: number;
   vacuumed: boolean;
+}
+
+export interface JobRun {
+  id: number;
+  job: string;
+  started_at: string;
+  duration_ms: number;
+  status: string;
+  error?: string;
+  summary?: Record<string, unknown>;
+}
+
+export interface JobRunsResponse {
+  latest: JobRun[];
+  recent: JobRun[];
 }
 
 export interface PromptGuardRule {
