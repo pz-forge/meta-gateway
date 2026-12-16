@@ -4,6 +4,16 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.26.0] - 2026-12-16
+
+### Changed
+
+- **探测失败退避降频**：健康 sweep 的探测间隔不再只按连续健康递增，连续失败也对称退避（基础 → 2× → 封顶 `MaxIntervalSeconds`）。此前失败会清零健康计数、永远回到基础间隔，导致坏渠道反而比健康渠道被探测得更频繁；现在坏渠道最多按封顶间隔探测一次，恢复成功后立即回到基础频率。`effectiveInterval` 改为接受带符号 streak（正=连续健康，负=连续失败，取绝对值映射到同一降频曲线）。
+
+### Removed
+
+- **清理旧版逐渠道探测记录**：迁移 163 删除 v4.24 遗留的 `job_runs` 中逐渠道 `health_sweep` 行（summary 含 `channel_id` 且不含 `probed`），历史只保留 v4.25 起按轮聚合的格式。原始探测历史仍保留在 `channel_health_history`。
+
 ## [v4.25.0] - 2026-12-16
 
 ### Added

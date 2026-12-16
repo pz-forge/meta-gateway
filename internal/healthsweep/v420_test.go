@@ -16,6 +16,11 @@ func TestEffectiveIntervalAdaptive(t *testing.T) {
 		{"double at streak 5", base, 5, 600},
 		{"cap at streak 6", base, 6, 900},
 		{"cap stays", base, 50, 900},
+		// Negative streak (consecutive failures) backs off identically.
+		{"fail base at -2", base, -2, 300},
+		{"fail double at -3", base, -3, 600},
+		{"fail cap at -6", base, -6, 900},
+		{"fail cap stays", base, -40, 900},
 		{"disabled cap", Config{IntervalSeconds: 300, MaxIntervalSeconds: 0}, 10, 300},
 		{"cap equal to base", Config{IntervalSeconds: 300, MaxIntervalSeconds: 300}, 10, 300},
 		{"small cap clamps double", Config{IntervalSeconds: 300, MaxIntervalSeconds: 450}, 3, 450},

@@ -182,16 +182,21 @@ func sanitizeConfig(cfg Config) Config {
 	return cfg
 }
 
-// effectiveInterval returns the probe interval for a channel given how many
-// consecutive probes have been operational: the base interval for the first
-// few, then 2x after 3 healthy probes, and the configured cap after 6. A
-// failure resets the streak and snaps the interval back to the base.
-func effectiveInterval(cfg Config, healthyStreak int) int {
+// effectiveInterval returns the probe interval for a channel given its probe
+// streak. A positive streak counts consecutive operational probes, a negative
+// one counts consecutive failures: both back off identically (base -> 2x base
+// -> cap) so a dead channel is not probed more often than a healthy one.
+// Keeping the failure side symmetric also stops a broken upstream from being
+// hit at the fastest cadence indefinitely.
+func effectiveInterval(cfg Config, streak int) int {
+	if streak < 0 {
+		streak = -streak
+	}
 	base := cfg.IntervalSeconds
-	if cfg.MaxIntervalSeconds <= base || healthyStreak < 3 {
+	if cfg.MaxIntervalSeconds <= base || streak < 3 {
 		return base
 	}
-	if healthyStreak >= 6 {
+	if streak >= 6 {
 		return cfg.MaxIntervalSeconds
 	}
 	d := base * 2
@@ -376,7 +381,7 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 		delete(s.status, channelID)
 		s.mu.Unlock()
 	}()
-	healthyStreak := 0
+	probeStreak := 0
 	for {
 		cfg := s.loadCfg()
 		if !cfg.Enabled {
@@ -385,7 +390,7 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 		if !s.channelStillEnabled(channelID) {
 			return // channel deleted or disabled since the loop was spawned
 		}
-		delay := time.Duration(effectiveInterval(cfg, healthyStreak))*time.Second +
+		delay := time.Duration(effectiveInterval(cfg, probeStreak))*time.Second +
 			time.Duration(rand.IntN(cfg.JitterSeconds+1))*time.Second
 		timer := time.NewTimer(delay)
 		select {
@@ -403,11 +408,19 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 			s.probeOnceContext(ctx, channelID)
 			s.addJobProbeRun(channelID, s.currentHealth(channelID))
 			if s.currentState(channelID) == StateOperational {
-				if healthyStreak < 1<<20 {
-					healthyStreak++
+				if probeStreak < 0 {
+					probeStreak = 0
+				}
+				if probeStreak < 1<<20 {
+					probeStreak++
 				}
 			} else {
-				healthyStreak = 0
+				if probeStreak > 0 {
+					probeStreak = 0
+				}
+				if probeStreak > -(1 << 20) {
+					probeStreak--
+				}
 			}
 		}
 	}
