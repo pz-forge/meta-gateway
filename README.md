@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 59 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 62 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -82,6 +82,9 @@
 | v4.18.0 | **告警同值重复通知抑制**：`alert_rules.repeat_after_seconds`（迁移 157），内容不变时按更长间隔提醒，变化仍按冷却；规则编辑器可配 |
 | v4.18.0 | **告警事件接口筛选 + 面板消息**：`/admin/alert-rules/events?rule_id=` 过滤，「最近告警」展示完整 message + 规则下拉筛选 |
 | v4.18.0 | **0-token 未计价用量归零**：无 token 的 unpriced 记录统一结算为 settled/0 成本（zero_tokens），回填与新写入均生效 |
+| v4.19.0 | **健康历史瘦身 + 清历史假失败**：迁移 158 删除未使用的 `idx_health_history_kind` 索引；GC 清理 `channel_disabled`/`channel_not_found` 假失败行（`channel_health_false_failures`），`Recent` 同步过滤 |
+| v4.19.0 | **探活日志降噪**：访问日志跳过成功的 `/healthz`、`/readyz` 探测（非 2xx 仍记录，metrics 不变） |
+| v4.19.0 | **告警面板补全**：未发送事件显示 `delivery_error` 原因，规则行显示重复间隔徽标 |
 
 ### 探测与自动化
 
@@ -139,7 +142,7 @@ curl -s http://127.0.0.1:4000/healthz
 # {"commit":"3380c18c912b…","status":"ok","version":"v4.8.6"}
 ```
 
-GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0` / `4.13.0` / `4.14.0` / `4.15.0` / `4.16.0` / `4.17.0` / `4.18.0`（以及滚动的 `4.18`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
+GHCR 上现在有 `4.8.4` / `4.8.5` / `4.8.6` / `4.9.0` / `4.9.1` / `4.10.0` / `4.11.0` / `4.12.0` / `4.13.0` / `4.14.0` / `4.15.0` / `4.16.0` / `4.17.0` / `4.18.0` / `4.19.0`（以及滚动的 `4.19`、`latest`、`beta`）。`IMAGE_TAG` 指到具体版本号就等于钉住版本：
 
 ```bash
 IMAGE_TAG=4.8.5 sudo -E docker compose up -d --no-deps meta-gateway
@@ -250,7 +253,7 @@ Actions 跑完（约 10 分钟：先等 CI 绿，再构建多架构镜像、建 
 
 上游的 `.github/workflows/release.yml` 只改了三处：登录从 Docker Hub 换成 GHCR（用 `GITHUB_TOKEN`，不需要任何 secret）、`images:` 换成 `ghcr.io/${{ github.repository }}`、权限加上 `packages: write`。CI 门禁、CHANGELOG 抽取、Release 创建和"Release 是否真的发出去了"的校验都原样保留。
 
-每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）、`v4.13.0`（请求参数自适应 + 正文留存/重放 + 模型级冷却 + 会话用量视角 + 限流响应头留痕）、`v4.14.0`（目录参考价估算 + SSE 终止判定 + 响应缓存可观测升级/采样开关 + 多模态能力学习 + 推理首字超时放宽/总耗时）、`v4.15.0`（目录参考价变体匹配/未匹配清单 + 4xx 错误摘要兜底 + 推理响应头超时对齐 + 缓存命中写日志 + 渠道超时诊断卡）、`v4.16.0`（未匹配清单按上游模型聚合 + 历史用量回填/计费覆盖率卡 + 反测活拦截换渠道重试 + 启动清理僵死 pending + 并发合并与缓存命中分开统计）、`v4.17.0`（决策快照 gzip 压缩 + 用量估算自动回填 + probe_disabled 覆盖批量 discovery 刷新 + 客户端取消记 499 + 告警事件留痕 + 日志模型筛选支持上游模型）、`v4.18.0`（历史决策快照压缩回填 + 配置态探测竞态过滤 + 告警重复通知抑制 + 告警事件筛选/消息展示 + 0-token 用量归零）。
+每个版本的改动记在 [CHANGELOG.md](CHANGELOG.md)，`v*` tag 与 GitHub Release 一一对应。目前发布过：`v4.8.4`（一键更新改走 GHCR）、`v4.8.5`（请求内容预筛 + `post_body_overrides`）、`v4.8.6`（`timeout_policy` + 上下文窗口感知路由）、`v4.9.0`（自动 prompt 缓存 + `routing_mode=cost` + 无 usage 兜底计费 + 能力感知路由 + gzip 请求体）、`v4.9.1`（花费窗口告警 + 模态自动标注 + 精确响应缓存）、`v4.10.0`（账户级错误长冷却 + 并发相同请求合并 + 缓存/路由指标 + OpenAI `prompt_cache_key` 注入）、`v4.11.0`（响应缓存命中率卡片 + model_change 待处理项分诊）、`v4.12.0`（流式响应缓存 + model_not_found 文案扩展/text-only 自动学习 + 429 正文限流提示 + 取消不计失败）、`v4.13.0`（请求参数自适应 + 正文留存/重放 + 模型级冷却 + 会话用量视角 + 限流响应头留痕）、`v4.14.0`（目录参考价估算 + SSE 终止判定 + 响应缓存可观测升级/采样开关 + 多模态能力学习 + 推理首字超时放宽/总耗时）、`v4.15.0`（目录参考价变体匹配/未匹配清单 + 4xx 错误摘要兜底 + 推理响应头超时对齐 + 缓存命中写日志 + 渠道超时诊断卡）、`v4.16.0`（未匹配清单按上游模型聚合 + 历史用量回填/计费覆盖率卡 + 反测活拦截换渠道重试 + 启动清理僵死 pending + 并发合并与缓存命中分开统计）、`v4.17.0`（决策快照 gzip 压缩 + 用量估算自动回填 + probe_disabled 覆盖批量 discovery 刷新 + 客户端取消记 499 + 告警事件留痕 + 日志模型筛选支持上游模型）、`v4.18.0`（历史决策快照压缩回填 + 配置态探测竞态过滤 + 告警重复通知抑制 + 告警事件筛选/消息展示 + 0-token 用量归零）、`v4.19.0`（健康历史索引瘦身与假失败清理 + 探活日志降噪 + 告警面板补全）。
 
 ---
 

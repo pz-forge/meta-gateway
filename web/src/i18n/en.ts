@@ -3384,6 +3384,7 @@ export const en: Dict = {
   "ops.alertRules.sustained": "Sustained (s)",
   "ops.alertRules.cooldown": "Cooldown (s)",
   "ops.alertRules.repeatAfter": "Repeat interval (s)",
+  "ops.alertRules.repeatBadge": "repeat",
   "ops.alertRules.repeatAfterHint":
     "0 = notify again every cooldown. If > 0, an unchanged alert (same content as last event) waits this long before repeating; changed content still follows the cooldown.",
   "ops.guard.title": "Sensitive prompt guards",

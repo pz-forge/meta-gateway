@@ -4,6 +4,22 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.19.0] - 2026-12-16
+
+### Added
+
+- **告警面板补全**：「最近告警」中未发送的事件附上 `delivery_error` 原因（`delivery_failed` / `no_notifier`）；规则列表在 `repeat_after_seconds > 0` 时显示重复间隔徽标（如 `重复间隔 1h`）。
+
+### Fixed
+
+- **健康历史瘦身与脏数据清理**：迁移 `158_drop_health_history_kind.sql` 删除全仓库无查询使用的 `idx_health_history_kind` 索引（约 2.3MB，之后随行数增长释放更多）；GC 新增清理历史 `verdict IN ('channel_disabled','channel_not_found')` 假失败记录（`GCResult.channel_health_false_failures`，维护日志含 `health_false_failures=`）；`HealthHistory.Recent` 同时过滤这两类配置态 verdict，渠道诊断/历史曲线不再显示脏点。
+- **探活日志降噪**：访问日志中间件跳过成功的 `/healthz`、`/readyz` 探测请求（非 2xx 仍记录，`metrics.ObserveHTTP` 不受影响），消除每 10 秒一条的健康检查日志。
+
+### Changed
+
+- 新增迁移 `158_drop_health_history_kind.sql`，`schema_migrations` 最新为 `158_drop_health_history_kind.sql`（`store_test` 期望迁移数 160）。
+- 文档重新生成：`docs/reference/database-schema.md`。
+
 ## [v4.18.0] - 2026-12-16
 
 ### Added

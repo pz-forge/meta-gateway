@@ -3138,6 +3138,7 @@ export const zh: Dict = {
   "ops.alertRules.sustained": "持续（秒）",
   "ops.alertRules.cooldown": "冷却（秒）",
   "ops.alertRules.repeatAfter": "重复通知间隔（秒）",
+  "ops.alertRules.repeatBadge": "重复间隔",
   "ops.alertRules.repeatAfterHint":
     "0 = 每次冷却结束就重复通知；大于 0 时，告警内容与上次完全相同时要等这么久才再次通知，内容变化仍按冷却间隔。",
   "ops.guard.title": "敏感 prompt 保护",

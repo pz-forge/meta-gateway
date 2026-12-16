@@ -33,6 +33,9 @@ func requestTelemetry(logger *slog.Logger, metrics *observability.Registry) func
 			}
 			elapsed := time.Since(started)
 			metrics.ObserveHTTP(r.Method, route, status, elapsed)
+			if probeRouteLoggingSkip(route, status) {
+				return
+			}
 			requestID := chimw.GetReqID(r.Context())
 			if canonical := wrapped.Header().Get("X-Request-ID"); strings.HasPrefix(canonical, "team-") {
 				requestID = canonical
@@ -42,6 +45,16 @@ func requestTelemetry(logger *slog.Logger, metrics *observability.Registry) func
 				"status", status, "duration_ms", elapsed.Milliseconds(), "client_ip", ClientIP(r).String())
 		})
 	}
+}
+
+// probeRouteLoggingSkip suppresses per-request access logs for successful
+// container health checks (/healthz, /readyz) so they do not flood the log;
+// failures and non-2xx statuses are still recorded.
+func probeRouteLoggingSkip(route string, status int) bool {
+	if status >= 400 {
+		return false
+	}
+	return route == "/healthz" || route == "/readyz"
 }
 
 func recoverMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {

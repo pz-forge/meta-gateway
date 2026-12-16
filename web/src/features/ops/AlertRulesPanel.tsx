@@ -82,6 +82,12 @@ function AlertRulesPanel() {
               <code className="error-rule-cond">
                 {rule.sustained_seconds}s / {rule.cooldown_seconds}s
               </code>
+              {(rule.repeat_after_seconds ?? 0) > 0 ? (
+                <code className="error-rule-cond" title={t("ops.alertRules.repeatAfter")}>
+                  {t("ops.alertRules.repeatBadge")}{" "}
+                  {formatRepeatInterval(rule.repeat_after_seconds)}
+                </code>
+              ) : null}
               {!rule.enabled ? (
                 <span className="error-rule-off">{t("common.disabled")}</span>
               ) : null}
@@ -142,7 +148,9 @@ function AlertRulesPanel() {
                 <span className="muted small">{new Date(ev.fired_at).toLocaleString()}</span>
                 <span className="flex-spacer" />
                 <span className="muted small">
-                  {ev.delivered ? t("ops.alertRules.delivered") : t("ops.alertRules.notDelivered")}
+                  {ev.delivered
+                    ? t("ops.alertRules.delivered")
+                    : `${t("ops.alertRules.notDelivered")}${ev.delivery_error ? ` (${ev.delivery_error})` : ""}`}
                 </span>
               </div>
               {ev.message ? (
@@ -319,4 +327,12 @@ function AlertRuleEditor({
       />
     </Dialog>
   );
+}
+
+function formatRepeatInterval(seconds?: number): string {
+  const value = seconds ?? 0;
+  if (value <= 0) return "0";
+  if (value % 3600 === 0) return `${value / 3600}h`;
+  if (value % 60 === 0) return `${value / 60}m`;
+  return `${value}s`;
 }

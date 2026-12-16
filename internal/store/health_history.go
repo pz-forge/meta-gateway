@@ -53,7 +53,7 @@ func (s *HealthHistoryStore) Recent(channelID int64, limit int) ([]HealthPoint, 
 		limit = 100
 	}
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, ok, latency_ms, verdict, probed_at, kind FROM channel_health_history WHERE (? = 0 OR channel_id = ?) ORDER BY id DESC LIMIT ?`,
+		`SELECT id, channel_id, ok, latency_ms, verdict, probed_at, kind FROM channel_health_history WHERE (? = 0 OR channel_id = ?) AND verdict NOT IN ('channel_disabled', 'channel_not_found') ORDER BY id DESC LIMIT ?`,
 		channelID, channelID, limit,
 	)
 	if err != nil {

@@ -15,6 +15,7 @@ type GCResult struct {
 	DecisionSnaps           int64 `json:"decision_snapshots"`
 	DecisionSnapsCompressed int64 `json:"decision_snapshots_compressed"`
 	HealthHistory           int64 `json:"channel_health_history"`
+	HealthFalseFailures     int64 `json:"channel_health_false_failures"`
 	ModelBlocks             int64 `json:"channel_model_blocks"`
 	Redemptions             int64 `json:"redemption_codes"`
 	ErrorRules              int64 `json:"error_passthrough_rules"`
@@ -61,6 +62,10 @@ func (db *DB) GC() (*GCResult, error) {
 		{"balance_history", `DELETE FROM balance_history WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.BalanceHistory},
 		{"decision_snapshots", `DELETE FROM decision_snapshots WHERE route_id NOT IN (SELECT id FROM routes)`, &res.DecisionSnaps},
 		{"channel_health_history", `DELETE FROM channel_health_history WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.HealthHistory},
+		// Config-state verdicts recorded while a channel was disabled/deleted are
+		// not outages; older builds wrote them as failed probes. Drop the legacy
+		// rows so they stop showing up in per-channel history and diagnostics.
+		{"channel_health_false_failures", `DELETE FROM channel_health_history WHERE verdict IN ('channel_disabled', 'channel_not_found')`, &res.HealthFalseFailures},
 		{"channel_model_blocks", `DELETE FROM channel_model_blocks WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ModelBlocks},
 		{"redemption_codes", `DELETE FROM redemption_codes WHERE redeemed_by_key_id != 0 AND redeemed_by_key_id NOT IN (SELECT id FROM downstream_keys)`, &res.Redemptions},
 		{"error_passthrough_rules", `DELETE FROM error_passthrough_rules WHERE channel_id != 0 AND channel_id NOT IN (SELECT id FROM channels)`, &res.ErrorRules},
