@@ -182,6 +182,14 @@ func sanitizeConfig(cfg Config) Config {
 	return cfg
 }
 
+// probeForbiddenIntervalSeconds is the wait before re-probing a channel whose
+// /v1/models endpoint answered with an HTTP block/challenge page (403 Forbidden,
+// Cloudflare challenge, captcha, …). Such an upstream is actively refusing the
+// probe, not failing it: poking it on the normal backoff just keeps rattling a
+// door that is telling us to go away — noise for us and risk for the upstream
+// key. One hour keeps a recovered upstream discoverable without hammering it.
+const probeForbiddenIntervalSeconds = 3600
+
 // effectiveInterval returns the probe interval for a channel given its probe
 // streak. A positive streak counts consecutive operational probes, a negative
 // one counts consecutive failures: both back off identically (base -> 2x base
@@ -390,7 +398,15 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 		if !s.channelStillEnabled(channelID) {
 			return // channel deleted or disabled since the loop was spawned
 		}
-		delay := time.Duration(effectiveInterval(cfg, probeStreak))*time.Second +
+		baseSeconds := effectiveInterval(cfg, probeStreak)
+		// An upstream that answers /v1/models with a block/challenge page is
+		// refusing the probe, not failing it. Back off to a long interval so we
+		// stop rattling that door (noise for us, ban risk for the key) while a
+		// recovered upstream is still found within an hour.
+		if s.currentHealth(channelID).Error == domain.CategoryProbeForbidden {
+			baseSeconds = probeForbiddenIntervalSeconds
+		}
+		delay := time.Duration(baseSeconds)*time.Second +
 			time.Duration(rand.IntN(cfg.JitterSeconds+1))*time.Second
 		timer := time.NewTimer(delay)
 		select {
@@ -497,7 +513,12 @@ func (s *Service) flushJobBatch() {
 		summary["failures"] = b.failures
 	}
 	var runErr error
-	if failed := b.states[StateError]; failed > 0 {
+	failed := b.states[StateError]
+	// A single persistently broken channel must not mark every sweep round as
+	// "failed" forever — that paints the Jobs panel permanently red and drowns
+	// out real outages. Only flag the round when a majority of probes errored;
+	// partial failures stay visible in the summary's "failures" field.
+	if failed > 0 && failed*2 > b.probed {
 		runErr = fmt.Errorf("%d of %d probes failed", failed, b.probed)
 	}
 	_ = s.db.RecordJobRun("health_sweep", b.startedAt, time.Since(b.startedAt), runErr, summary)

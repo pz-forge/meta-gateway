@@ -22,3 +22,34 @@ func IsProbeBlockedText(text string) bool {
 	}
 	return false
 }
+
+// LooksLikeHTTPBlockPage reports whether a model-list response body is an HTTP
+// block/challenge page rather than a JSON model list. Many CDNs answer 200 with
+// an HTML body saying "403 Forbidden" / "401 Unauthorized" / a Cloudflare
+// "Just a moment …" challenge / a captcha / an "Attention Required" page. The
+// adapter's JSON parse then fails and would otherwise report a misleading
+// invalid_payload ("check base URL / key"), sending the operator off to re-type
+// the URL while the upstream is simply refusing the probe. Naming this lets the
+// console show what is actually happening and lets the sweeper back off instead
+// of re-probing a door that is actively refusing it.
+func LooksLikeHTTPBlockPage(body string) bool {
+	text := strings.ToLower(strings.TrimSpace(body))
+	if text == "" {
+		return false
+	}
+	// A JSON body is a real API answer (even an error object); only flag the
+	// non-JSON bodies that parseModelList could not have understood anyway.
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
+		return false
+	}
+	for _, marker := range []string{
+		"403 forbidden", "401 unauthorized", "access denied",
+		"cloudflare", "captcha", "attention required", "challenge",
+		"just a moment", "enable javascript",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}

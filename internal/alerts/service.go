@@ -353,7 +353,7 @@ func (s *Service) computeChannelError() float64 {
 		if err := rows.Scan(&f.id, &f.verdict); err != nil {
 			continue
 		}
-		if f.verdict != domain.CategoryProbeSlow {
+		if f.verdict != domain.CategoryProbeSlow && f.verdict != domain.CategoryProbeForbidden {
 			candidates = append(candidates, f)
 		}
 	}
@@ -439,8 +439,9 @@ func (s *Service) channelErrorDetail() string {
 	rows, err := s.db.Query(
 		`SELECT id, name, COALESCE(last_probe_error, ''), COALESCE(last_probe_at, '')
 		 FROM channels
-		 WHERE status = 'enabled' AND last_probe_error <> '' AND last_probe_error <> ?
-		 ORDER BY id`, domain.CategoryProbeSlow)
+		 WHERE status = 'enabled' AND last_probe_error <> ''
+		   AND last_probe_error <> ? AND last_probe_error <> ?
+		 ORDER BY id`, domain.CategoryProbeSlow, domain.CategoryProbeForbidden)
 	if err != nil {
 		return ""
 	}

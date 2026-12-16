@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/lan/meta-gateway/internal/domain"
 )
 
 const maxModelResponseBytes = 2 << 20
@@ -24,6 +26,10 @@ const (
 	ErrorStatus     ErrorKind = "upstream_status"
 	ErrorTooLarge   ErrorKind = "response_too_large"
 	ErrorPayload    ErrorKind = "invalid_payload"
+	// ErrorProbeForbidden marks a /v1/models response that is an HTTP
+	// block/challenge page (nginx 403, Cloudflare challenge, captcha) instead of
+	// a model list. The upstream is refusing the probe, not failing it.
+	ErrorProbeForbidden ErrorKind = "probe_forbidden"
 )
 
 // Error intentionally contains no URL, response body, or credential material.
@@ -115,6 +121,13 @@ func parseModelList(body []byte) ([]string, error) {
 		Models json.RawMessage `json:"models"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
+		// A non-JSON body that is an HTTP block/challenge page means the
+		// upstream is refusing the probe, not that its payload is malformed.
+		// Surface it as probe_forbidden so the console doesn't tell the
+		// operator to re-type a perfectly good URL.
+		if domain.LooksLikeHTTPBlockPage(string(body)) {
+			return nil, &Error{Kind: ErrorProbeForbidden}
+		}
 		return nil, &Error{Kind: ErrorPayload}
 	}
 	// `data` first: when an upstream carries both, the OpenAI one is the

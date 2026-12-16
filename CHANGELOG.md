@@ -4,6 +4,15 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.27.0] - 2026-12-16
+
+### Changed
+
+- **健康 sweep 整轮状态改为多数失败才判 failed**：健康探测每轮的 `job_runs` 状态不再「只要有一路 error 就整轮 failed」——单个长期坏渠道（例如某个上游持续 `probe_forbidden`）会让任务面板永久飘红、淹没真实故障。现在仅当失败探测数超过本轮探测总数的一半时才记 failed（`failed*2 > probed`），少量失败仍写进摘要的 `failures` 明细，控制台照常可见。
+- **探测被拦归类为 `probe_forbidden` 而非 `invalid_payload`**：上游 `/v1/models` 返回 HTTP 拦截页（nginx「403 Forbidden」、Cloudflare 挑战、验证码、Attention Required 等）时，新增 `domain.LooksLikeHTTPBlockPage` 识别，适配层返回 `probe_forbidden` 而非误导性的 `invalid_payload`（"检查 Base URL/密钥"）。控制台现在能一眼看懂"上游在拦探测"而非"配置错了"。
+- **`probe_forbidden` 不再触发 `channel_error` 告警**：`computeChannelError` / `channelErrorDetail` 与 `probe_slow` 一样排除 `probe_forbidden`，避免"上游在拦探测"被误报成"渠道连续失败"；`channel_availability` 告警保留（可用性为 0 是事实）。
+- **`probe_forbidden` 探测退避拉到 1 小时**：被拦截渠道的健康探测间隔固定为 1 小时（`probeForbiddenIntervalSeconds`），不再按常规退避每 15 分钟去敲一扇正在拒绝探测的门——既降噪，也降低持续触发上游反测活/封号的风险；上游恢复后 1 小时内即可重新发现。
+
 ## [v4.26.0] - 2026-12-16
 
 ### Changed

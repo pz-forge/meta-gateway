@@ -58,7 +58,8 @@ const (
 	CategoryAccountBanned         = "account_banned" // 403 on account probe
 	CategoryRateLimited           = "rate_limited"   // 429
 	CategoryUpstreamFailure       = "upstream_failure"
-	CategoryProbeSlow             = "probe_slow" // non-error verdict: latency above threshold
+	CategoryProbeSlow             = "probe_slow"      // non-error verdict: latency above threshold
+	CategoryProbeForbidden        = "probe_forbidden" // /v1/models answered with an HTTP block/challenge page (403/Cloudflare/captcha)
 )
 
 // Probe history kinds (channel_health_history.kind).
