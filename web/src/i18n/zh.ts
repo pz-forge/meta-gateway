@@ -2990,6 +2990,9 @@ export const zh: Dict = {
   "ops.runtime.healthSweepConcurrencyHint": "全部渠道同时最多进行 N 个探测请求。",
   "ops.runtime.healthSweepTimeout": "探测超时（秒）",
   "ops.runtime.healthSweepTimeoutHint": "单个探测最多耗时 N 秒，超过即评为「故障」。",
+  "ops.runtime.healthSweepMaxInterval": "最大探测间隔（秒）",
+  "ops.runtime.healthSweepMaxIntervalHint":
+    "连续 3 次健康后探测间隔翻倍、6 次后拉长到该上限；一旦失败立即回到基础间隔。0 关闭自适应降频。",
   "ops.runtime.recoveryProbe": "自动恢复被禁用的渠道",
   "ops.runtime.recoveryProbeHint":
     "定时探测自动禁用的渠道，上游恢复后自动重新启用。手动禁用的渠道不会被探测。",

@@ -453,6 +453,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		DegradedThresholdMs: cfg.HealthSweepDegradedMs,
 		Concurrency:         cfg.HealthSweepConcurrency,
 		TimeoutSeconds:      cfg.HealthSweepTimeoutSeconds,
+		MaxIntervalSeconds:  cfg.HealthSweepMaxIntervalSeconds,
 	})
 	healthSweep.Start()
 	RegisterStopper(healthSweep.Stop)
@@ -484,6 +485,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		BalanceHistoryDays:        cfg.BalanceHistoryRetentionDays,
 		DecisionSnapshotDays:      cfg.DecisionSnapshotRetentionDays,
 		HealthHistoryDays:         cfg.HealthHistoryRetentionDays,
+		HealthHistoryOKDays:       cfg.HealthHistoryOKRetentionDays,
 		ModelChangeDays:           cfg.ModelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays: cfg.ModelChangeAutoIgnoreDays,
 		SiteProbeDays:             cfg.SiteProbeRetentionDays,
@@ -620,7 +622,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	auditHandler.Register(adminGroup)
 	backupService := dependencies.BackupService
 	if backupService == nil {
-		backupService = backup.NewWithRetention(db, cfg.BackupDir, cfg.BackupRetentionCount)
+		backupService = backup.NewWithLimits(db, cfg.BackupDir, cfg.BackupRetentionCount, int64(cfg.BackupMaxTotalMB)*1024*1024)
 	}
 	// Core: audit + online backups are always available (not store-gated).
 	NewBackupHandler(backupService).Register(adminGroup)

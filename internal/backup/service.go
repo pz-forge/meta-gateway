@@ -30,7 +30,10 @@ type Service struct {
 	db     *store.DB
 	dir    string
 	retain int
-	mu     sync.Mutex
+	// maxTotalBytes caps the total on-disk size of verified backups; the oldest
+	// files are dropped until the directory fits. Zero disables the budget.
+	maxTotalBytes int64
+	mu            sync.Mutex
 }
 
 func New(db *store.DB, dir string) *Service {
@@ -38,9 +41,18 @@ func New(db *store.DB, dir string) *Service {
 }
 
 // NewWithRetention allows deployments and tests to choose a bounded number of
-// on-disk snapshots. A non-positive value disables automatic pruning.
+// on-disk snapshots. A non-positive value disables count-based pruning.
 func NewWithRetention(db *store.DB, dir string, retain int) *Service {
-	return &Service{db: db, dir: dir, retain: retain}
+	return NewWithLimits(db, dir, retain, 0)
+}
+
+// NewWithLimits also enforces a total byte budget for backup files (0 = off),
+// so pre-vacuum snapshots or a burst of updates cannot fill the disk.
+func NewWithLimits(db *store.DB, dir string, retain int, maxTotalBytes int64) *Service {
+	if maxTotalBytes < 0 {
+		maxTotalBytes = 0
+	}
+	return &Service{db: db, dir: dir, retain: retain, maxTotalBytes: maxTotalBytes}
 }
 
 func (s *Service) Create(ctx context.Context) (*store.BackupRecord, error) {
@@ -127,7 +139,7 @@ func (s *Service) Cleanup() (int, error) {
 }
 
 func (s *Service) cleanupLocked() (int, error) {
-	if s.retain <= 0 {
+	if s.retain <= 0 && s.maxTotalBytes <= 0 {
 		return 0, nil
 	}
 	entries, err := os.ReadDir(s.dir)
@@ -138,6 +150,7 @@ func (s *Service) cleanupLocked() (int, error) {
 		return 0, err
 	}
 	files := make(map[string]struct{}, len(entries))
+	sizes := make(map[string]int64, len(entries))
 	for _, entry := range entries {
 		if !safeName.MatchString(entry.Name()) {
 			continue
@@ -147,18 +160,45 @@ func (s *Service) cleanupLocked() (int, error) {
 			continue
 		}
 		files[entry.Name()] = struct{}{}
+		sizes[entry.Name()] = info.Size()
 	}
 	records, err := s.db.BackupRecord.ListSuccessful()
 	if err != nil {
 		return 0, err
 	}
-	keep := make(map[string]struct{}, s.retain)
-	for _, record := range records {
-		if len(keep) >= s.retain {
-			break
+	keep := make(map[string]struct{}, len(entries))
+	if s.retain > 0 {
+		for _, record := range records {
+			if len(keep) >= s.retain {
+				break
+			}
+			if _, exists := files[record.Name]; exists {
+				keep[record.Name] = struct{}{}
+			}
 		}
-		if _, exists := files[record.Name]; exists {
-			keep[record.Name] = struct{}{}
+	} else {
+		for _, record := range records {
+			if _, exists := files[record.Name]; exists {
+				keep[record.Name] = struct{}{}
+			}
+		}
+	}
+	if s.maxTotalBytes > 0 {
+		ordered := make([]string, 0, len(keep))
+		var total int64
+		for _, record := range records {
+			if _, retained := keep[record.Name]; retained {
+				ordered = append(ordered, record.Name)
+				total += sizes[record.Name]
+			}
+		}
+		// Always keep at least the newest verified snapshot even if a single
+		// file alone exceeds the budget.
+		for len(ordered) > 1 && total > s.maxTotalBytes {
+			oldest := ordered[len(ordered)-1]
+			ordered = ordered[:len(ordered)-1]
+			delete(keep, oldest)
+			total -= sizes[oldest]
 		}
 	}
 	var errs []error
@@ -189,7 +229,13 @@ func (s *Service) cleanupLocked() (int, error) {
 			errs = append(errs, fmt.Errorf("delete missing backup record %s: %w", record.Name, err))
 		}
 	}
-	failedSlots := s.retain - len(keep)
+	failedSlots := 0
+	if s.retain > 0 {
+		failedSlots = s.retain - len(keep)
+		if failedSlots < 0 {
+			failedSlots = 0
+		}
+	}
 	if _, err := s.db.BackupRecord.PruneNonSuccessful(failedSlots); err != nil {
 		errs = append(errs, fmt.Errorf("prune backup failure records: %w", err))
 	}

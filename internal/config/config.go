@@ -213,6 +213,10 @@ type Config struct {
 	AuditRetentionRows            int           `env:"AUDIT_RETENTION_ROWS"`
 	// HealthHistoryRetentionDays bounds channel_health_history rows (default 90).
 	HealthHistoryRetentionDays int `env:"HEALTH_HISTORY_RETENTION_DAYS"`
+	// HealthHistoryOKRetentionDays bounds successful probe rows separately
+	// (default 7, 0 disables). They dominate the table (~99% of rows) while
+	// only failures need the long window.
+	HealthHistoryOKRetentionDays int `env:"HEALTH_HISTORY_OK_RETENTION_DAYS"`
 	// BalanceHistoryRetentionDays and DecisionSnapshotRetentionDays control
 	// the other daily maintenance pruners. Zero disables each pruner.
 	BalanceHistoryRetentionDays   int `env:"BALANCE_HISTORY_RETENTION_DAYS"`
@@ -250,9 +254,12 @@ type Config struct {
 	// (siteprobe.DefaultCatalogURL).
 	SiteProbeCatalogURL  string `env:"SITE_PROBE_CATALOG_URL"`
 	BackupRetentionCount int    `env:"BACKUP_RETENTION_COUNT"`
-	BackupDir            string `env:"BACKUP_DIR"`
-	PluginsDir           string `env:"PLUGINS_DIR"`
-	PluginCatalogURL     string `env:"PLUGIN_CATALOG_URL"`
+	// BackupMaxTotalMB caps total on-disk backup size; oldest snapshots are
+	// dropped until the directory fits (0 disables the budget).
+	BackupMaxTotalMB int    `env:"BACKUP_MAX_TOTAL_MB"`
+	BackupDir        string `env:"BACKUP_DIR"`
+	PluginsDir       string `env:"PLUGINS_DIR"`
+	PluginCatalogURL string `env:"PLUGIN_CATALOG_URL"`
 	// PluginMarketURLs appends extra plugin market registry URLs
 	// (comma-separated; the built-in official registry is always included).
 	PluginMarketURLs []string `env:"PLUGIN_MARKET_URLS"`
@@ -282,6 +289,11 @@ type Config struct {
 	HealthSweepConcurrency int `env:"HEALTH_SWEEP_CONCURRENCY"`
 	// HealthSweepTimeoutSeconds bounds one probe.
 	HealthSweepTimeoutSeconds int `env:"HEALTH_SWEEP_TIMEOUT_SECONDS"`
+	// HealthSweepMaxIntervalSeconds caps the adaptive probe interval: once a
+	// channel has been healthy for several consecutive probes its interval
+	// stretches up to this value; failures snap it back to the base interval.
+	// 0 disables the adaptive backoff.
+	HealthSweepMaxIntervalSeconds int `env:"HEALTH_SWEEP_MAX_INTERVAL_SECONDS"`
 }
 
 func Load() (*Config, error) {
@@ -603,6 +615,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	healthHistoryOKDays, err := envInt("HEALTH_HISTORY_OK_RETENTION_DAYS", 7, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
 	balanceHistoryDays, err := envInt("BALANCE_HISTORY_RETENTION_DAYS", 90, 0, 36500)
 	if err != nil {
 		return nil, err
@@ -645,6 +661,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	backupRetentionCount, err := envInt("BACKUP_RETENTION_COUNT", 30, 0, 100000)
+	if err != nil {
+		return nil, err
+	}
+	backupMaxTotalMB, err := envInt("BACKUP_MAX_TOTAL_MB", 512, 0, 1000000)
 	if err != nil {
 		return nil, err
 	}
@@ -697,6 +717,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	healthSweepTimeout, err := envInt("HEALTH_SWEEP_TIMEOUT_SECONDS", 15, 1, 120)
+	if err != nil {
+		return nil, err
+	}
+	healthSweepMaxInterval, err := envInt("HEALTH_SWEEP_MAX_INTERVAL_SECONDS", 900, 0, 86400)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +809,8 @@ func Load() (*Config, error) {
 		ServerIdleTimeout: idleTimeout, ServerShutdownTimeout: shutdownTimeout,
 		ReadinessTimeout: readinessTimeout, AuditRetentionDays: auditDays,
 		AuditRetentionRows: auditRows, HealthHistoryRetentionDays: healthHistoryDays,
-		BalanceHistoryRetentionDays: balanceHistoryDays, DecisionSnapshotRetentionDays: decisionSnapshotDays,
+		HealthHistoryOKRetentionDays: healthHistoryOKDays,
+		BalanceHistoryRetentionDays:  balanceHistoryDays, DecisionSnapshotRetentionDays: decisionSnapshotDays,
 		ModelChangeRetentionDays:      modelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays:     modelChangeAutoIgnoreDays,
 		SiteProbeRetentionDays:        siteProbeRetentionDays,
@@ -796,6 +821,7 @@ func Load() (*Config, error) {
 		KeepaliveDefaultIdleDays:      keepaliveDefaultIdleDays,
 		SiteProbeCatalogURL:           siteProbeCatalogURL,
 		BackupRetentionCount:          backupRetentionCount,
+		BackupMaxTotalMB:              backupMaxTotalMB,
 		BackupDir:                     envStr("BACKUP_DIR", filepath.Join(dataDir, "backups")),
 		PluginsDir:                    envStr("PLUGINS_DIR", filepath.Join(dataDir, "plugins")),
 		PluginCatalogURL:              envStr("PLUGIN_CATALOG_URL", ""),
@@ -810,6 +836,7 @@ func Load() (*Config, error) {
 		HealthSweepDegradedMs:         healthSweepDegraded,
 		HealthSweepConcurrency:        healthSweepConcurrency,
 		HealthSweepTimeoutSeconds:     healthSweepTimeout,
+		HealthSweepMaxIntervalSeconds: healthSweepMaxInterval,
 	}, nil
 }
 

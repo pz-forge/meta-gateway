@@ -1468,6 +1468,7 @@ export interface RuntimeEditableSettings {
   health_sweep_degraded_ms: number;
   health_sweep_concurrency: number;
   health_sweep_timeout_seconds: number;
+  health_sweep_max_interval_seconds: number;
   channel_retry_times: number;
   /**
    * Replay image writes (images/edits, images/generations, variations) across

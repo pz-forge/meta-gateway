@@ -184,6 +184,7 @@ const RUNTIME_GROUPS: readonly RuntimeGroup[] = [
           "health_sweep_degraded_ms",
           "health_sweep_concurrency",
           "health_sweep_timeout_seconds",
+          "health_sweep_max_interval_seconds",
         ],
       },
       {
@@ -1448,6 +1449,24 @@ export function RuntimeSettingsPanel({
                     patch(
                       "health_sweep_timeout_seconds",
                       numberOr(e.target.value, draft.health_sweep_timeout_seconds),
+                    )
+                  }
+                />
+              </RuntimeRow>
+              <RuntimeRow
+                label={t("ops.runtime.healthSweepMaxInterval")}
+                hint={t("ops.runtime.healthSweepMaxIntervalHint")}
+                changed={isChanged("health_sweep_max_interval_seconds")}
+              >
+                <ValidatedNumberInput
+                  min={0}
+                  max={86400}
+                  disabled={busy || !draft.health_sweep_enabled}
+                  value={draft.health_sweep_max_interval_seconds}
+                  onChange={(e) =>
+                    patch(
+                      "health_sweep_max_interval_seconds",
+                      numberOr(e.target.value, draft.health_sweep_max_interval_seconds),
                     )
                   }
                 />

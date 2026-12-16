@@ -111,3 +111,14 @@ func (s *HealthHistoryStore) Prune(olderThan time.Time) (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// PruneOK removes successful probe rows older than the retention window while
+// leaving failures intact. Successful probes make up nearly all rows; dropping
+// old ones keeps the table small without losing the failure history.
+func (s *HealthHistoryStore) PruneOK(olderThan time.Time) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM channel_health_history WHERE ok = 1 AND probed_at < ?`, olderThan.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, fmt.Errorf("health history ok prune: %w", err)
+	}
+	return res.RowsAffected()
+}

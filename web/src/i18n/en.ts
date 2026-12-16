@@ -3228,6 +3228,9 @@ export const en: Dict = {
   "ops.runtime.healthSweepTimeout": "Probe timeout (s)",
   "ops.runtime.healthSweepTimeoutHint":
     "Max time one probe may take before the channel is graded error.",
+  "ops.runtime.healthSweepMaxInterval": "Max probe interval (s)",
+  "ops.runtime.healthSweepMaxIntervalHint":
+    "After 3 healthy probes the interval doubles, after 6 it stretches to this cap; a failure snaps it back to the base interval. 0 disables adaptive backoff.",
   "ops.runtime.recoveryProbe": "Auto-recover disabled channels",
   "ops.runtime.recoveryProbeHint":
     "Periodically probe auto-disabled channels and restore them once the upstream answers again. Manual disables are never probed.",

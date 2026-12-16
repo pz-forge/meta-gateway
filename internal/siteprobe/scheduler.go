@@ -38,6 +38,10 @@ type Scheduler struct {
 	stop      chan struct{}
 	done      chan struct{}
 	busy      sync.Mutex
+	// syncErrLogged is the last third-party snapshot error already logged, so a
+	// persistent failure (e.g. a 403 directory) warns once instead of every
+	// round; a different error or a recovery logs again. Guarded by busy.
+	syncErrLogged string
 }
 
 // NewScheduler builds the loop; Start begins firing. interval/jitter are the
@@ -149,9 +153,17 @@ func (s *Scheduler) runRound(ctx context.Context) (RoundResult, error) {
 	// directory monitors, and putting it after the site collection would lose it
 	// whenever a slow or dead site eats the round's context budget.
 	if count, synced, syncErr := s.service.SyncExternalIfDue(ctx, s.catalogURL, s.service.now()); syncErr != nil {
-		s.logger.Warn("site probe: third-party snapshot", "error", syncErr)
+		if msg := syncErr.Error(); msg != s.syncErrLogged {
+			s.syncErrLogged = msg
+			s.logger.Warn("site probe: third-party snapshot", "error", syncErr)
+		}
 	} else if synced {
-		s.logger.Info("site probe: third-party snapshot stored", "readings", count)
+		if s.syncErrLogged != "" {
+			s.syncErrLogged = ""
+			s.logger.Info("site probe: third-party snapshot recovered", "readings", count)
+		} else {
+			s.logger.Info("site probe: third-party snapshot stored", "readings", count)
+		}
 	}
 	ok, failed, err := s.service.CollectEnabledSites(ctx)
 	result := RoundResult{Collected: ok, Failed: failed}

@@ -39,6 +39,10 @@ type Config struct {
 	DegradedThresholdMs int
 	Concurrency         int
 	TimeoutSeconds      int
+	// MaxIntervalSeconds caps the adaptive probe interval for channels that
+	// have been healthy for several consecutive probes (0 disables the
+	// backoff; failures always reset the interval to IntervalSeconds).
+	MaxIntervalSeconds int
 }
 
 // DefaultConfig returns sane defaults (disabled sweep).
@@ -50,6 +54,7 @@ func DefaultConfig() Config {
 		DegradedThresholdMs: 2000,
 		Concurrency:         4,
 		TimeoutSeconds:      15,
+		MaxIntervalSeconds:  900,
 	}
 }
 
@@ -140,7 +145,32 @@ func sanitizeConfig(cfg Config) Config {
 	if cfg.TimeoutSeconds <= 0 {
 		cfg.TimeoutSeconds = 15
 	}
+	if cfg.MaxIntervalSeconds < 0 {
+		cfg.MaxIntervalSeconds = 0
+	}
+	if cfg.MaxIntervalSeconds > 0 && cfg.MaxIntervalSeconds < cfg.IntervalSeconds {
+		cfg.MaxIntervalSeconds = cfg.IntervalSeconds
+	}
 	return cfg
+}
+
+// effectiveInterval returns the probe interval for a channel given how many
+// consecutive probes have been operational: the base interval for the first
+// few, then 2x after 3 healthy probes, and the configured cap after 6. A
+// failure resets the streak and snaps the interval back to the base.
+func effectiveInterval(cfg Config, healthyStreak int) int {
+	base := cfg.IntervalSeconds
+	if cfg.MaxIntervalSeconds <= base || healthyStreak < 3 {
+		return base
+	}
+	if healthyStreak >= 6 {
+		return cfg.MaxIntervalSeconds
+	}
+	d := base * 2
+	if d > cfg.MaxIntervalSeconds {
+		d = cfg.MaxIntervalSeconds
+	}
+	return d
 }
 
 // New builds the sweep service. notifier may be nil (alerts disabled).
@@ -317,6 +347,7 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 		delete(s.status, channelID)
 		s.mu.Unlock()
 	}()
+	healthyStreak := 0
 	for {
 		cfg := s.loadCfg()
 		if !cfg.Enabled {
@@ -325,7 +356,7 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 		if !s.channelStillEnabled(channelID) {
 			return // channel deleted or disabled since the loop was spawned
 		}
-		delay := time.Duration(cfg.IntervalSeconds)*time.Second +
+		delay := time.Duration(effectiveInterval(cfg, healthyStreak))*time.Second +
 			time.Duration(rand.IntN(cfg.JitterSeconds+1))*time.Second
 		timer := time.NewTimer(delay)
 		select {
@@ -341,8 +372,21 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 				return
 			}
 			s.probeOnceContext(ctx, channelID)
+			if s.currentState(channelID) == StateOperational {
+				if healthyStreak < 1<<20 {
+					healthyStreak++
+				}
+			} else {
+				healthyStreak = 0
+			}
 		}
 	}
+}
+
+func (s *Service) currentState(channelID int64) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.status[channelID].State
 }
 
 // channelStillEnabled reports whether the channel still exists, is enabled, and

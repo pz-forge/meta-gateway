@@ -52,12 +52,13 @@ type RuntimeSettingsRow struct {
 	// HealthSweepEnabled/IntervalSeconds/JitterSeconds/DegradedMs/
 	// Concurrency/TimeoutSeconds: periodic channel health sweep (grades
 	// operational/degraded/error and alerts on transitions). -1 = env bootstrap.
-	HealthSweepEnabled         int
-	HealthSweepIntervalSeconds int
-	HealthSweepJitterSeconds   int
-	HealthSweepDegradedMs      int
-	HealthSweepConcurrency     int
-	HealthSweepTimeoutSeconds  int
+	HealthSweepEnabled            int
+	HealthSweepIntervalSeconds    int
+	HealthSweepJitterSeconds      int
+	HealthSweepDegradedMs         int
+	HealthSweepConcurrency        int
+	HealthSweepTimeoutSeconds     int
+	HealthSweepMaxIntervalSeconds int
 	// ChannelRetryTimes: how many times the same upstream key is re-sent after
 	// a retryable failure before moving to the next key/channel. -1 = env.
 	ChannelRetryTimes int
@@ -154,6 +155,7 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 		       alert_config_json, alert_sweep_interval_seconds, alert_daily_summary_interval_seconds,
 		       health_sweep_enabled, health_sweep_interval_seconds, health_sweep_jitter_seconds,
 		       health_sweep_degraded_ms, health_sweep_concurrency, health_sweep_timeout_seconds,
+		       health_sweep_max_interval_seconds,
 		       channel_retry_times,
 		       images_failover_enabled,
 		       images_failover_include_ambiguous,
@@ -188,6 +190,7 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 		alertConfigJSON                                                                    sql.NullString
 		alertSweep, alertDaily                                                             sql.NullInt64
 		hsEnabled, hsInterval, hsJitter, hsDegraded, hsConcurrency, hsTimeout              sql.NullInt64
+		hsMaxInterval                                                                      sql.NullInt64
 		channelRetry                                                                       sql.NullInt64
 		imagesFailover                                                                     sql.NullInt64
 		imagesFailoverAmbiguous                                                            sql.NullInt64
@@ -215,7 +218,7 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 		&recovery, &recoveryInterval, &faultProtection,
 		&stickyEnabled, &stickyTTL,
 		&alertConfigJSON, &alertSweep, &alertDaily,
-		&hsEnabled, &hsInterval, &hsJitter, &hsDegraded, &hsConcurrency, &hsTimeout,
+		&hsEnabled, &hsInterval, &hsJitter, &hsDegraded, &hsConcurrency, &hsTimeout, &hsMaxInterval,
 		&channelRetry, &imagesFailover, &imagesFailoverAmbiguous, &imagesFailoverUncertain, &keyPoolRotation, &updateCheck,
 		&defaultSyncMode,
 		&probeCron, &probePrompt, &probeMaxTokens, &probeConcurrency, &probeAutoDisable,
@@ -394,6 +397,11 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 	} else {
 		out.HealthSweepTimeoutSeconds = -1
 	}
+	if hsMaxInterval.Valid {
+		out.HealthSweepMaxIntervalSeconds = int(hsMaxInterval.Int64)
+	} else {
+		out.HealthSweepMaxIntervalSeconds = -1
+	}
 	if channelRetry.Valid {
 		out.ChannelRetryTimes = int(channelRetry.Int64)
 	} else {
@@ -548,6 +556,7 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 			alert_config_json, alert_sweep_interval_seconds, alert_daily_summary_interval_seconds,
 			health_sweep_enabled, health_sweep_interval_seconds, health_sweep_jitter_seconds,
 			health_sweep_degraded_ms, health_sweep_concurrency, health_sweep_timeout_seconds,
+			health_sweep_max_interval_seconds,
 			channel_retry_times,
 			images_failover_enabled,
 			images_failover_include_ambiguous,
@@ -580,7 +589,7 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 			?, ?,
 			?, ?, ?,
 			?, ?, ?,
-			?, ?, ?,
+			?, ?, ?, ?,
 			?,
 			?,
 			?,
@@ -636,6 +645,7 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 			health_sweep_degraded_ms = excluded.health_sweep_degraded_ms,
 			health_sweep_concurrency = excluded.health_sweep_concurrency,
 			health_sweep_timeout_seconds = excluded.health_sweep_timeout_seconds,
+			health_sweep_max_interval_seconds = excluded.health_sweep_max_interval_seconds,
 			channel_retry_times = excluded.channel_retry_times,
 			images_failover_enabled = excluded.images_failover_enabled,
 			images_failover_include_ambiguous = excluded.images_failover_include_ambiguous,
@@ -704,6 +714,7 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 		settings.HealthSweepDegradedMs,
 		settings.HealthSweepConcurrency,
 		settings.HealthSweepTimeoutSeconds,
+		settings.HealthSweepMaxIntervalSeconds,
 		settings.ChannelRetryTimes,
 		settings.ImagesFailoverEnabled,
 		settings.ImagesFailoverIncludeAmbiguous,

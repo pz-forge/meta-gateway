@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.20.0] - 2026-12-16
+
+### Added
+
+- **健康历史成功样本提前清理**：新配置 `HEALTH_HISTORY_OK_RETENTION_DAYS`（默认 7 天，0 关闭）；每日 sweep 删除早于该窗口的 `ok=1` 探针行（`HealthHistory.PruneOK`），失败记录仍按 `HEALTH_HISTORY_RETENTION_DAYS`（默认 90 天）保留，避免成功探针把表撑到几十 MB。
+- **健康探测自适应降频**：新配置/热设置 `health_sweep_max_interval_seconds`（默认 900s，0 关闭；迁移 `159_runtime_health_max_interval.sql`）；渠道连续 3 次探测健康后间隔翻倍（300→600s）、连续 6 次后拉到上限，任何非健康结果立即回到基础间隔。后台设置页新增「最大探测间隔（秒）」输入项。
+- **第三方快照同步退避与日志降噪**：外部目录同步失败后按 15 分钟 / 1 小时 / 6 小时退避重试（`ExternalSyncState.next_retry_at`），相同错误只 WARN 一次，恢复时写 INFO；`SyncExternalNow` 手动刷新不受退避限制。
+- **备份总量预算**：新配置 `BACKUP_MAX_TOTAL_MB`（默认 512MB，0 关闭）；清理时在数量保留之外按总字节预算删除最旧备份，至少保留最新一份。
+
+### Changed
+
+- **路由决策快照瘦身**：写入 `decision_snapshots` 时把候选投影为 `{channel:{id,name}, upstream_model, member_id, score, eligible, reasons}`，不再重复塞入完整 channel / member 结构（单条原始 70KB+ → 几 KB），控制台决策视图读取字段保持不变，旧快照兼容。
+- 新增迁移 `159_runtime_health_max_interval.sql`（`runtime_settings.health_sweep_max_interval_seconds`），`schema_migrations` 最新为 `159_runtime_health_max_interval.sql`（`store_test` 期望迁移数 161）。
+- 文档重新生成：`docs/reference/database-schema.md`、`docs/reference/env-vars.md`、`docs/reference/runtime-settings.md`。
+
 ## [v4.19.0] - 2026-12-16
 
 ### Added

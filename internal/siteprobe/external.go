@@ -247,6 +247,10 @@ func (s *Service) SyncExternalIfDue(ctx context.Context, catalogURL string, now 
 		s.externalMu.Unlock()
 		return 0, false, nil
 	}
+	if !s.externalNextAt.IsZero() && now.Before(s.externalNextAt) {
+		s.externalMu.Unlock()
+		return 0, false, nil
+	}
 	// Stamp before the fetch so two concurrent rounds cannot both pull it.
 	s.externalSyncedAt = now
 	s.externalMu.Unlock()

@@ -300,6 +300,8 @@ type Service struct {
 	// independently of the site cadence, and the state the console reads back.
 	externalMu       sync.Mutex
 	externalSyncedAt time.Time
+	externalFailures int
+	externalNextAt   time.Time
 	externalState    ExternalSyncState
 
 	// syncMu serializes the actual snapshot fetch: the scheduled round and an
@@ -317,6 +319,7 @@ type ExternalSyncState struct {
 	CatalogURL  string    `json:"catalog_url,omitempty"`
 	AttemptedAt time.Time `json:"attempted_at,omitempty"`
 	SyncedAt    time.Time `json:"synced_at,omitempty"`
+	NextRetryAt time.Time `json:"next_retry_at,omitempty"`
 	Readings    int       `json:"readings"`
 	Error       string    `json:"error,omitempty"`
 }
@@ -340,11 +343,32 @@ func (s *Service) recordExternalSync(catalogURL string, at time.Time, readings i
 	s.externalState.AttemptedAt = at
 	if cause != nil {
 		s.externalState.Error = cause.Error()
+		s.externalFailures++
+		next := at.Add(externalSyncFailureBackoff(s.externalFailures))
+		s.externalNextAt = next
+		s.externalState.NextRetryAt = next
 		return
 	}
 	s.externalState.Error = ""
 	s.externalState.SyncedAt = at
 	s.externalState.Readings = readings
+	s.externalState.NextRetryAt = time.Time{}
+	s.externalFailures = 0
+	s.externalNextAt = time.Time{}
+}
+
+// externalSyncFailureBackoff spreads retries of a failing third-party directory:
+// the first failure waits the normal interval, the second an hour, and from the
+// third on six hours. The manual refresh path ignores the gate.
+func externalSyncFailureBackoff(failures int) time.Duration {
+	switch {
+	case failures <= 1:
+		return externalSyncInterval
+	case failures == 2:
+		return time.Hour
+	default:
+		return 6 * time.Hour
+	}
 }
 
 // NewService builds the collector. The HTTP client is separate from the relay's

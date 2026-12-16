@@ -116,12 +116,13 @@ type Editable struct {
 	AlertDailySummaryIntervalSeconds int `json:"alert_daily_summary_interval_seconds"`
 	// HealthSweepEnabled turns on the periodic channel health sweep that grades
 	// every enabled channel operational/degraded/error and alerts on transitions.
-	HealthSweepEnabled         bool `json:"health_sweep_enabled"`
-	HealthSweepIntervalSeconds int  `json:"health_sweep_interval_seconds"`
-	HealthSweepJitterSeconds   int  `json:"health_sweep_jitter_seconds"`
-	HealthSweepDegradedMs      int  `json:"health_sweep_degraded_ms"`
-	HealthSweepConcurrency     int  `json:"health_sweep_concurrency"`
-	HealthSweepTimeoutSeconds  int  `json:"health_sweep_timeout_seconds"`
+	HealthSweepEnabled            bool `json:"health_sweep_enabled"`
+	HealthSweepIntervalSeconds    int  `json:"health_sweep_interval_seconds"`
+	HealthSweepJitterSeconds      int  `json:"health_sweep_jitter_seconds"`
+	HealthSweepDegradedMs         int  `json:"health_sweep_degraded_ms"`
+	HealthSweepConcurrency        int  `json:"health_sweep_concurrency"`
+	HealthSweepTimeoutSeconds     int  `json:"health_sweep_timeout_seconds"`
+	HealthSweepMaxIntervalSeconds int  `json:"health_sweep_max_interval_seconds"`
 	// ChannelRetryTimes is how many times the same upstream key is re-sent
 	// after a retryable failure before moving to the next key/channel (0-5).
 	ChannelRetryTimes int `json:"channel_retry_times"`
@@ -337,6 +338,7 @@ func New(cfg *config.Config, settingsStore *store.RuntimeSettingsStore, appliers
 		HealthSweepDegradedMs:            cfg.HealthSweepDegradedMs,
 		HealthSweepConcurrency:           cfg.HealthSweepConcurrency,
 		HealthSweepTimeoutSeconds:        cfg.HealthSweepTimeoutSeconds,
+		HealthSweepMaxIntervalSeconds:    cfg.HealthSweepMaxIntervalSeconds,
 		ChannelRetryTimes:                cfg.ChannelRetryTimes,
 		ImagesFailoverEnabled:            cfg.ImagesFailoverEnabled,
 		ImagesFailoverIncludeAmbiguous:   cfg.ImagesFailoverIncludeAmbiguous,
@@ -504,6 +506,7 @@ func (c *Controller) Update(next Editable) (Snapshot, error) {
 		HealthSweepDegradedMs:            next.HealthSweepDegradedMs,
 		HealthSweepConcurrency:           next.HealthSweepConcurrency,
 		HealthSweepTimeoutSeconds:        next.HealthSweepTimeoutSeconds,
+		HealthSweepMaxIntervalSeconds:    next.HealthSweepMaxIntervalSeconds,
 		ChannelRetryTimes:                next.ChannelRetryTimes,
 		ImagesFailoverEnabled:            boolInt(next.ImagesFailoverEnabled),
 		ImagesFailoverIncludeAmbiguous:   boolInt(next.ImagesFailoverIncludeAmbiguous),
@@ -750,6 +753,7 @@ func (c *Controller) applyWithError(values Editable) error {
 			DegradedThresholdMs: values.HealthSweepDegradedMs,
 			Concurrency:         values.HealthSweepConcurrency,
 			TimeoutSeconds:      values.HealthSweepTimeoutSeconds,
+			MaxIntervalSeconds:  values.HealthSweepMaxIntervalSeconds,
 		})
 	}
 	// Same-key re-send count hot reload (0 = no re-send).
@@ -893,6 +897,7 @@ func rowToEditable(row *store.RuntimeSettingsRow) Editable {
 		HealthSweepDegradedMs:             row.HealthSweepDegradedMs,
 		HealthSweepConcurrency:            row.HealthSweepConcurrency,
 		HealthSweepTimeoutSeconds:         row.HealthSweepTimeoutSeconds,
+		HealthSweepMaxIntervalSeconds:     row.HealthSweepMaxIntervalSeconds,
 		ChannelRetryTimes:                 row.ChannelRetryTimes,
 		ImagesFailoverEnabled:             row.ImagesFailoverEnabled == 1,
 		ImagesFailoverIncludeAmbiguous:    row.ImagesFailoverIncludeAmbiguous == 1,
@@ -991,6 +996,9 @@ func (c *Controller) rowToEditableWithEnv(row *store.RuntimeSettingsRow) Editabl
 	}
 	if editable.HealthSweepTimeoutSeconds < 0 {
 		editable.HealthSweepTimeoutSeconds = c.env.HealthSweepTimeoutSeconds
+	}
+	if editable.HealthSweepMaxIntervalSeconds < 0 {
+		editable.HealthSweepMaxIntervalSeconds = c.env.HealthSweepMaxIntervalSeconds
 	}
 	if editable.ChannelRetryTimes < 0 {
 		editable.ChannelRetryTimes = c.env.ChannelRetryTimes
@@ -1103,6 +1111,12 @@ func Validate(values Editable) error {
 		}
 		if values.HealthSweepTimeoutSeconds < 1 || values.HealthSweepTimeoutSeconds > 120 {
 			return fmt.Errorf("health_sweep_timeout_seconds must be between 1 and 120")
+		}
+		if values.HealthSweepMaxIntervalSeconds < 0 || values.HealthSweepMaxIntervalSeconds > 86400 {
+			return fmt.Errorf("health_sweep_max_interval_seconds must be between 0 and 86400")
+		}
+		if values.HealthSweepMaxIntervalSeconds > 0 && values.HealthSweepMaxIntervalSeconds < values.HealthSweepIntervalSeconds {
+			return fmt.Errorf("health_sweep_max_interval_seconds must be 0 or at least health_sweep_interval_seconds")
 		}
 	}
 	if values.ChannelRetryTimes < 0 || values.ChannelRetryTimes > 5 {

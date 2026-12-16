@@ -1,0 +1,1 @@
+ALTER TABLE runtime_settings ADD COLUMN health_sweep_max_interval_seconds INTEGER;

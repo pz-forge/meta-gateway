@@ -30,6 +30,7 @@ type BalanceSweeper struct {
 	healthRetentionDays       int
 	modelChangeRetentionDays  int
 	modelChangeAutoIgnoreDays int
+	healthOKRetentionDays     int
 	siteProbeRetentionDays    int
 	logger                    *slog.Logger
 
@@ -47,6 +48,9 @@ type RetentionConfig struct {
 	BalanceHistoryDays   int
 	DecisionSnapshotDays int
 	HealthHistoryDays    int
+	// HealthHistoryOKDays bounds successful probe rows separately from the
+	// overall health window; failures keep HealthHistoryDays (0 disables).
+	HealthHistoryOKDays int
 	// ModelChangeDays bounds finished model_changes rows (0 disables).
 	ModelChangeDays int
 	// ModelChangeAutoIgnoreDays auto-ignores pending removals with no route
@@ -63,6 +67,7 @@ const (
 	DefaultBalanceHistoryRetentionDays   = 90
 	DefaultDecisionSnapshotRetentionDays = 7
 	DefaultHealthHistoryRetentionDays    = 90
+	DefaultHealthHistoryOKRetentionDays  = 7
 	DefaultModelChangeRetentionDays      = 90
 	// DefaultSiteProbeRetentionDays is a week: the verdict only needs the last
 	// couple of rounds, and the model page shows recent readings rather than a
@@ -83,6 +88,9 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 	if retention.HealthHistoryDays < 0 {
 		retention.HealthHistoryDays = DefaultHealthHistoryRetentionDays
 	}
+	if retention.HealthHistoryOKDays < 0 {
+		retention.HealthHistoryOKDays = DefaultHealthHistoryOKRetentionDays
+	}
 	if retention.ModelChangeDays < 0 {
 		retention.ModelChangeDays = DefaultModelChangeRetentionDays
 	}
@@ -100,6 +108,7 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 		healthRetentionDays:       retention.HealthHistoryDays,
 		modelChangeRetentionDays:  retention.ModelChangeDays,
 		modelChangeAutoIgnoreDays: retention.ModelChangeAutoIgnoreDays,
+		healthOKRetentionDays:     retention.HealthHistoryOKDays,
 		siteProbeRetentionDays:    retention.SiteProbeDays,
 		logger:                    logger,
 		done:                      make(chan struct{}),
@@ -196,6 +205,13 @@ func (s *BalanceSweeper) run(parent context.Context) {
 		}
 		if _, err := s.db.HealthHistory.Prune(time.Now().AddDate(0, 0, -s.healthRetentionDays)); err != nil {
 			s.logger.Warn("health history prune failed", "error", err)
+		}
+	}
+	if s.healthOKRetentionDays > 0 {
+		if deleted, err := s.db.HealthHistory.PruneOK(time.Now().AddDate(0, 0, -s.healthOKRetentionDays)); err != nil {
+			s.logger.Warn("health history ok prune failed", "error", err)
+		} else if deleted > 0 {
+			s.logger.Info("health history ok samples pruned", "deleted", deleted, "retention_days", s.healthOKRetentionDays)
 		}
 	}
 	if err := ctx.Err(); err != nil {

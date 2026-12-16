@@ -7,7 +7,7 @@
 默认值列来自 `internal/config/config.go` 里的字面量。显示为空表示该变量没有字面量默认值（例如 `MASTER_KEY` 必须显式提供）；显示为包限定名（如 `time.Minute`）表示默认值在代码里是计算得出的。
 必填项（`ADMIN_TOKEN`、`MASTER_KEY`）由启动校验强制，缺失会让进程直接退出——compose 文件刻意没有兜底凭据。
 
-共 **116** 个环境变量。
+共 **119** 个环境变量。
 
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -23,6 +23,7 @@
 | `AUDIT_RETENTION_DAYS` | 整数 | 90 | — |
 | `AUDIT_RETENTION_ROWS` | 整数 | 100000 | — |
 | `BACKUP_DIR` | 字符串 | — | — |
+| `BACKUP_MAX_TOTAL_MB` | 整数 | 512 | BackupMaxTotalMB caps total on-disk backup size; oldest snapshots are dropped until the directory fits (0 disables the budget). |
 | `BACKUP_RETENTION_COUNT` | 整数 | 30 | — |
 | `BALANCE_HISTORY_RETENTION_DAYS` | 整数 | 90 | BalanceHistoryRetentionDays and DecisionSnapshotRetentionDays control the other daily maintenance pruners. Zero disables each pruner. |
 | `CHANNEL_AUTO_DISABLE_THRESHOLD` | 整数 | 5 | ChannelAutoDisableThreshold: consecutive member failures before a channel is auto-disabled. 0 disables the feature. |
@@ -37,12 +38,14 @@
 | `DECISION_SNAPSHOT_RETENTION_DAYS` | 整数 | 7 | — |
 | `EXCHANGE_ALLOW_SECRET_EXPORT` | 布尔 | true | ExchangeAllowSecretExport gates include_secrets on export (default true for compat). |
 | `FAULT_PROTECTION_ENABLED` | 布尔 | true | FaultProtectionEnabled gates fixed cooldown and channel auto-disable. |
+| `HEALTH_HISTORY_OK_RETENTION_DAYS` | 整数 | 7 | HealthHistoryOKRetentionDays bounds successful probe rows separately (default 7, 0 disables). They dominate the table (~99% of rows) while only failures need the long window. |
 | `HEALTH_HISTORY_RETENTION_DAYS` | 整数 | 90 | HealthHistoryRetentionDays bounds channel_health_history rows (default 90). |
 | `HEALTH_SWEEP_CONCURRENCY` | 整数 | 4 | HealthSweepConcurrency caps simultaneous probes. |
 | `HEALTH_SWEEP_DEGRADED_MS` | 整数 | 2000 | HealthSweepDegradedMs: latency above this grades the channel degraded. |
 | `HEALTH_SWEEP_ENABLED` | 布尔 | true | HealthSweepEnabled enables the periodic channel health sweep (jittered probes grading operational/degraded/error with transition alerts). |
 | `HEALTH_SWEEP_INTERVAL_SECONDS` | 整数 | 300 | HealthSweepIntervalSeconds is the base probe interval. |
 | `HEALTH_SWEEP_JITTER_SECONDS` | 整数 | 30 | HealthSweepJitterSeconds is the per-round random jitter ceiling. |
+| `HEALTH_SWEEP_MAX_INTERVAL_SECONDS` | 整数 | 900 | HealthSweepMaxIntervalSeconds caps the adaptive probe interval: once a channel has been healthy for several consecutive probes its interval stretches up to this value; failures snap it back to the base interval. 0 disables the adaptive backoff. |
 | `HEALTH_SWEEP_TIMEOUT_SECONDS` | 整数 | 15 | HealthSweepTimeoutSeconds bounds one probe. |
 | `HTTP_ADDR` | 字符串 | :4100 | — |
 | `IMAGES_FAILOVER_ENABLED` | 布尔 | false | ImagesFailoverEnabled is the deployment default for the opt-in escape hatch on image writes (the console can override it at runtime as images_failover_enabled). The default (false) keeps the rule that a billable generation is never replayed, because the upstream may have accepted and charged it before the failure reached us. When true, only failures that provably preceded generation (429/503/529/530 and outright request rejections) are replayed; 5xx, 504 and timeouts still stop after one attempt. |
@@ -131,6 +134,6 @@
 ## 怎么读这张表
 
 - **类型** 列决定值的写法：`逗号分隔列表` 不是 JSON 数组，`整数（秒）` 是秒数而不是 Go duration 字符串。
-- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 116 个变量，58 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
+- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 119 个变量，61 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
 - `0` 在多数保留期与阈值项里表示「关闭该功能」，具体见各项说明。
 
