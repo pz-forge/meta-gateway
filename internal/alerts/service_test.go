@@ -185,8 +185,13 @@ func TestAlertMessageIncludesChannelErrorDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Channel.RecordProbeFailure(channelID, time.Now(), domain.CategoryUpstreamFailure); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2; i++ {
+		if err := db.Channel.RecordProbeFailure(channelID, time.Now(), domain.CategoryUpstreamFailure); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.HealthHistory.Append(channelID, "probe", false, 0, domain.CategoryUpstreamFailure, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := db.AlertRule.Upsert(&store.AlertRule{
 		Name: "probe fail", Metric: MetricChannelError, Operator: "eq",
@@ -203,7 +208,7 @@ func TestAlertMessageIncludesChannelErrorDetail(t *testing.T) {
 		t.Fatalf("alerts fired: %d", len(rec.messages))
 	}
 	msg := rec.messages[0]
-	for _, want := range []string{"野鸡站", "探测失败 (upstream_failure)"} {
+	for _, want := range []string{"野鸡站", "探测失败 (upstream_failure，连续 2 次)"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("notification missing %q:\n%s", want, msg)
 		}
@@ -225,7 +230,8 @@ func TestAlertMessageIncludesModelChangeDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{ChannelID: channelID, Models: []string{"gone-model", "keep"}}); err != nil {
+	now := time.Now().UTC()
+	if _, err := db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{ChannelID: channelID, Models: []string{"gone-model", "keep"}, CheckedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "gone-model", Enabled: true})
@@ -235,7 +241,7 @@ func TestAlertMessageIncludesModelChangeDetail(t *testing.T) {
 	if _, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: channelID, Weight: 100, Enabled: true, Auto: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{ChannelID: channelID, Models: []string{"keep"}}); err != nil {
+	if _, err := db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{ChannelID: channelID, Models: []string{"keep"}, CheckedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AlertRule.Upsert(&store.AlertRule{

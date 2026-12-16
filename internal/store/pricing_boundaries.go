@@ -35,6 +35,30 @@ func readBillingRule(ex sqlExecutor, scope, key string) (*domain.BillingRule, er
 	r.UpdatedAt = at
 	return &r, nil
 }
+
+// PruneExpiredPriceQuotes deletes quote observations whose expires_at is in
+// the past. Quotes referenced by a billing rule are kept because the rule's
+// evidence still points at them. Rows with an empty or unparsable expires_at
+// are left alone.
+func (db *DB) PruneExpiredPriceQuotes(now time.Time) (int64, error) {
+	res, err := db.Exec(`DELETE FROM price_quotes
+		WHERE id IN (
+			SELECT q.id FROM price_quotes q
+			WHERE q.expires_at <> ''
+			  AND julianday(q.expires_at) IS NOT NULL
+			  AND julianday(q.expires_at) < julianday(?)
+			  AND q.id NOT IN (SELECT COALESCE(json_extract(payload,'$.quote_id'),0) FROM billing_rules)
+		)`, now.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, fmt.Errorf("price quotes: prune expired: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("price quotes: prune expired rows: %w", err)
+	}
+	return n, nil
+}
+
 func (db *DB) BillingRule(scope, key string) (*domain.BillingRule, error) {
 	return readBillingRule(db.DB, scope, key)
 }

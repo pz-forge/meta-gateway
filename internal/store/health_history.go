@@ -103,6 +103,32 @@ func (s *HealthHistoryStore) Summaries(since time.Time) ([]ChannelHealthSummary,
 	return out, rows.Err()
 }
 
+// ConsecutiveFailures counts how many of the channel's most recent probe rows
+// failed in a row (newest-first until the first ok row). Config-state verdicts
+// are skipped so disabled-channel bookkeeping never looks like an outage.
+func (s *HealthHistoryStore) ConsecutiveFailures(channelID int64) (int, error) {
+	rows, err := s.db.Query(
+		`SELECT ok FROM channel_health_history WHERE channel_id = ? AND verdict NOT IN ('channel_disabled', 'channel_not_found') ORDER BY id DESC LIMIT 20`,
+		channelID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("health history consecutive failures: %w", err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var ok int
+		if err := rows.Scan(&ok); err != nil {
+			return 0, fmt.Errorf("health history consecutive scan: %w", err)
+		}
+		if ok == 1 {
+			break
+		}
+		n++
+	}
+	return n, rows.Err()
+}
+
 // Prune removes history older than the retention window; returns rows deleted.
 func (s *HealthHistoryStore) Prune(olderThan time.Time) (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM channel_health_history WHERE probed_at < ?`, olderThan.UTC().Format(time.RFC3339Nano))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -104,6 +105,28 @@ func (s *DiscoveredModelStore) Reconcile(ctx context.Context, input ReconcileInp
 		return result, fmt.Errorf("discovery reconcile old models: %w", err)
 	}
 	_ = rows.Close()
+
+	// A partial discovery (some API keys failed to list) only sees the models
+	// of the keys that answered. Merging the previous snapshot back in keeps
+	// models served exclusively by the silent keys from disappearing from
+	// discovered_models/models_csv and from being misreported as removals
+	// until a complete snapshot confirms them gone.
+	if input.PartialDiscovery && len(oldModels) > 0 {
+		seen := make(map[string]struct{}, len(input.Models))
+		for _, m := range input.Models {
+			seen[m] = struct{}{}
+		}
+		merged := make([]string, 0, len(input.Models)+len(oldModels))
+		merged = append(merged, input.Models...)
+		for _, m := range oldModels {
+			if _, ok := seen[m]; !ok {
+				seen[m] = struct{}{}
+				merged = append(merged, m)
+			}
+		}
+		sort.Strings(merged)
+		input.Models = merged
+	}
 
 	if err = recordModelChanges(tx, input, oldModels); err != nil {
 		return result, err

@@ -227,15 +227,66 @@ func (s *Service) computeMetrics(ctx context.Context, rules []store.AlertRule) m
 		out[MetricSpendWindow] = s.computeSpendWindow(rules)
 	}
 	if want(MetricModelChangeRemoved) || want(MetricModelChangeRoutes) {
-		changes, err := s.db.ModelChanges()
+		removed, routes, _, err := s.windowedModelChanges(rules)
 		if err != nil {
 			log.Printf("alerts: model change metrics: %v", err)
 		} else {
-			out[MetricModelChangeRemoved] = float64(changes.Summary.Removed)
-			out[MetricModelChangeRoutes] = float64(changes.Summary.AffectedRoutes)
+			out[MetricModelChangeRemoved] = float64(removed)
+			out[MetricModelChangeRoutes] = float64(routes)
 		}
 	}
 	return out
+}
+
+// probeFailureConfirmations is how many consecutive failed probes a channel
+// must have before channel_error counts it. A single transient timeout that
+// recovers on the next sweep should not page an operator.
+const probeFailureConfirmations = 2
+
+// availabilityMinFailures is how many failed probes a channel needs inside the
+// rule window before its availability may drag channel_availability below the
+// threshold. Without it any single hiccup in a 6-probe half hour trips 0.95.
+const availabilityMinFailures = 2
+
+// modelChangeWindow mirrors the rule's window, defaulting to 24h. Pending
+// removals older than the window stay visible in the panel but stop re-firing
+// the model_change_* alerts every sweep.
+func modelChangeWindow(rules []store.AlertRule) time.Duration {
+	for _, r := range rules {
+		if (r.Metric == MetricModelChangeRemoved || r.Metric == MetricModelChangeRoutes) && r.WindowSeconds > 0 {
+			return time.Duration(r.WindowSeconds) * time.Second
+		}
+	}
+	return 24 * time.Hour
+}
+
+// windowedModelChanges returns the pending removals detected inside the rule
+// window, their count, and the number of distinct routes they would affect.
+func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []store.ModelChange, error) {
+	window := modelChangeWindow(rules)
+	since := s.now().Add(-window)
+	changes, err := s.db.ModelChanges()
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	removed := 0
+	routes := map[int64]struct{}{}
+	items := make([]store.ModelChange, 0)
+	for _, it := range changes.Items {
+		if it.Kind != "removed" || it.Status != "pending" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, it.DetectedAt)
+		if err != nil || at.Before(since) {
+			continue
+		}
+		removed++
+		for _, m := range it.Members {
+			routes[m.RouteID] = struct{}{}
+		}
+		items = append(items, it)
+	}
+	return removed, len(routes), items, nil
 }
 
 // computeMinAvailability returns the lowest per-channel availability over the
@@ -254,6 +305,9 @@ func (s *Service) computeMinAvailability(rules []store.AlertRule) float64 {
 	}
 	min := 1.0
 	for _, sum := range summaries {
+		if sum.Total-sum.OK < availabilityMinFailures {
+			continue
+		}
 		if sum.Availability < min {
 			min = sum.Availability
 		}
@@ -279,19 +333,34 @@ func (s *Service) computeRequestFailRate(rules []store.AlertRule) float64 {
 }
 
 // computeChannelError reports 1 when any enabled channel's latest probe
-// failed (probe error present and not the probe_slow verdict).
+// failed (probe error present and not the probe_slow verdict) and has failed
+// at least probeFailureConfirmations probes in a row.
 func (s *Service) computeChannelError() float64 {
-	rows, err := s.db.Query(`SELECT last_probe_error FROM channels WHERE status = 'enabled' AND last_probe_error <> ''`)
+	rows, err := s.db.Query(`SELECT id, last_probe_error FROM channels WHERE status = 'enabled' AND last_probe_error <> ''`)
 	if err != nil {
 		return 0
 	}
-	defer rows.Close()
+	type failing struct {
+		id      int64
+		verdict string
+	}
+	var candidates []failing
 	for rows.Next() {
-		var verdict string
-		if err := rows.Scan(&verdict); err != nil {
+		var f failing
+		if err := rows.Scan(&f.id, &f.verdict); err != nil {
 			continue
 		}
-		if verdict != domain.CategoryProbeSlow {
+		if f.verdict != domain.CategoryProbeSlow {
+			candidates = append(candidates, f)
+		}
+	}
+	rows.Close()
+	for _, f := range candidates {
+		n, err := s.db.HealthHistory.ConsecutiveFailures(f.id)
+		if err != nil {
+			continue
+		}
+		if n >= probeFailureConfirmations {
 			return 1
 		}
 	}
@@ -324,7 +393,7 @@ func (s *Service) ruleDetail(rule store.AlertRule) string {
 	case MetricRequestFailRate, MetricErrorRate:
 		return s.failRateDetail(rule)
 	case MetricModelChangeRemoved, MetricModelChangeRoutes:
-		return s.modelChangeDetail()
+		return s.modelChangeDetail(rule)
 	case MetricSpendWindow:
 		return s.spendWindowDetail(rule)
 	}
@@ -373,15 +442,27 @@ func (s *Service) channelErrorDetail() string {
 		return ""
 	}
 	defer rows.Close()
-	var lines []string
+	type row struct {
+		id                      int64
+		name, verdict, probedAt string
+	}
+	var failed []row
 	for rows.Next() {
-		var id int64
-		var name, verdict, at string
-		if err := rows.Scan(&id, &name, &verdict, &at); err != nil {
+		var r row
+		if err := rows.Scan(&r.id, &r.name, &r.verdict, &r.probedAt); err != nil {
 			continue
 		}
-		line := fmt.Sprintf("渠道 #%d %s: 探测失败 (%s)", id, name, verdict)
-		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
+		failed = append(failed, r)
+	}
+	rows.Close()
+	var lines []string
+	for _, r := range failed {
+		n, err := s.db.HealthHistory.ConsecutiveFailures(r.id)
+		if err != nil || n < probeFailureConfirmations {
+			continue
+		}
+		line := fmt.Sprintf("渠道 #%d %s: 探测失败 (%s，连续 %d 次)", r.id, r.name, r.verdict, n)
+		if t, err := time.Parse(time.RFC3339Nano, r.probedAt); err == nil {
 			line += "，最近探测 " + t.UTC().Format("01-02 15:04 MST")
 		}
 		lines = append(lines, line)
@@ -400,15 +481,22 @@ func (s *Service) lowAvailabilityDetail(rule store.AlertRule) string {
 	if err != nil || len(summaries) == 0 {
 		return ""
 	}
-	sort.Slice(summaries, func(i, j int) bool {
-		if summaries[i].Availability != summaries[j].Availability {
-			return summaries[i].Availability < summaries[j].Availability
+	qualifying := make([]store.ChannelHealthSummary, 0, len(summaries))
+	for _, sum := range summaries {
+		if sum.Total-sum.OK < availabilityMinFailures {
+			continue
 		}
-		return summaries[i].ChannelID < summaries[j].ChannelID
+		qualifying = append(qualifying, sum)
+	}
+	sort.Slice(qualifying, func(i, j int) bool {
+		if qualifying[i].Availability != qualifying[j].Availability {
+			return qualifying[i].Availability < qualifying[j].Availability
+		}
+		return qualifying[i].ChannelID < qualifying[j].ChannelID
 	})
 	names := s.channelNames()
 	var lines []string
-	for _, sum := range summaries {
+	for _, sum := range qualifying {
 		if sum.Availability >= rule.Threshold && len(lines) > 0 {
 			break
 		}
@@ -501,18 +589,17 @@ func (s *Service) spendWindowDetail(rule store.AlertRule) string {
 	return detailBlock(fmt.Sprintf("花费概况 (窗口 %s)", humanWindow(window)), lines)
 }
 
-// modelChangeDetail lists the pending upstream removals that triggered the
-// model_change_* gauges, with the routes they would break.
-func (s *Service) modelChangeDetail() string {
-	changes, err := s.db.ModelChanges()
+// modelChangeDetail lists the pending upstream removals inside the rule
+// window that triggered the model_change_* gauges, with the routes they would
+// break.
+func (s *Service) modelChangeDetail(rule store.AlertRule) string {
+	window := modelChangeWindow([]store.AlertRule{rule})
+	_, _, items, err := s.windowedModelChanges([]store.AlertRule{rule})
 	if err != nil {
 		return ""
 	}
 	var lines []string
-	for _, it := range changes.Items {
-		if it.Kind != "removed" || it.Status != "pending" {
-			continue
-		}
+	for _, it := range items {
 		label := fmt.Sprintf("#%d", it.ChannelID)
 		if it.ChannelName != "" {
 			label += " " + it.ChannelName
@@ -527,7 +614,7 @@ func (s *Service) modelChangeDetail() string {
 		}
 		lines = append(lines, line)
 	}
-	return detailBlock("待确认移除的模型", lines)
+	return detailBlock(fmt.Sprintf("待确认移除的模型 (窗口 %s)", humanWindow(window)), lines)
 }
 
 func humanWindow(d time.Duration) string {

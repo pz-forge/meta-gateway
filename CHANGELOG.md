@@ -4,6 +4,19 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.22.0] - 2026-12-16
+
+### Added
+
+- **model_change 告警遵循规则窗口**：`model_change_removed` / `model_change_affected_routes` 只统计 `detected_at` 落在规则 `window_seconds` 内的 pending 移除（未配置时默认 24h），detail 同步过滤并标注窗口；旧的 pending 仍保留在面板里，但不再每次评估都重复告警。
+- **渠道探测告警确认**：`channel_error` 要求同一渠道连续 2 次探测失败才计 1（基于 `channel_health_history` 的 `ConsecutiveFailures`，成功探测立即打断连击）；`channel_availability` 要求窗口内至少 2 次失败样本才参与最低可用性计算与 detail，单次抖动不再跌破 0.95。
+- **部分 key 发现合并快照**：`PartialDiscovery` 时把上一轮快照中的模型并回本轮 `Models`，`discovered_models`、`channels.models_csv` 与 `model_changes` 不再因为某个 key 临时列表失败而误删模型或生成假移除；完整快照才确认消失。
+- **GC 过期报价/陈旧公告清理**：新增 `PruneExpiredPriceQuotes`（删除 `expires_at` 已过期且未被 billing rule 引用的 `price_quotes`）与 `PruneSiteAnnouncements`（删除 90 天未被重新抓取的 `site_announcements`）；GC 结果新增 `expired_price_quotes`、`stale_site_announcements`，维护日志含 `expired_quotes=` / `stale_announcements=`。
+
+### Changed
+
+- **客户端 4xx 不再计入失败统计**：`FailRate`、`TopFailingChannels`、`TopFailBriefs` 与日志「仅失败」筛选排除上游 400/422（错误摘要 / 客户端参数、模型名错误）；日志列表与状态筛选照常可见，403/404/429/5xx 仍按失败统计。
+
 ## [v4.21.0] - 2026-12-16
 
 ### Added

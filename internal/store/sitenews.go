@@ -113,6 +113,29 @@ func (db *DB) UpsertSiteAnnouncements(siteID int64, items []SiteAnnouncement, no
 	return added, nil
 }
 
+// siteAnnouncementRetention is how long an announcement may go without being
+// re-observed before GC drops it (sites that stopped publishing or deleted a
+// notice from their board).
+const siteAnnouncementRetention = 90 * 24 * time.Hour
+
+// PruneSiteAnnouncements deletes announcements whose latest fetch is older
+// than olderThan. Active announcements get fetched_at refreshed by each board
+// sync, so only rows the upstream no longer serves age out.
+func (db *DB) PruneSiteAnnouncements(olderThan time.Time) (int64, error) {
+	res, err := db.Exec(`DELETE FROM site_announcements
+		WHERE fetched_at <> ''
+		  AND julianday(fetched_at) IS NOT NULL
+		  AND julianday(fetched_at) < julianday(?)`, olderThan.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, fmt.Errorf("site news: prune stale announcements: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("site news: prune stale rows: %w", err)
+	}
+	return n, nil
+}
+
 // SiteAnnouncements lists the feed, newest published first. A site that
 // republishes an old announcement keeps its original published_at, so the order
 // stays the order a reader expects.

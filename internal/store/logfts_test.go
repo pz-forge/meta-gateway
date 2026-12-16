@@ -12,7 +12,7 @@ func seedLogs(t *testing.T, db *store.DB) {
 	t.Helper()
 	rows := []domain.ProxyLog{
 		{RequestID: "req-alpha-001", Model: "gemini-2.5-flash", Status: 200, ErrorBrief: "", Path: "/v1/chat/completions"},
-		{RequestID: "req-beta-002", Model: "grok-imagine-image-edit", Status: 400, ErrorBrief: "upstream_error: 图片编辑模型请使用 /v1/images/edits", Path: "/v1/images/edits"},
+		{RequestID: "req-beta-002", Model: "grok-imagine-image-edit", Status: 502, ErrorBrief: "upstream_error: 图片编辑模型请使用 /v1/images/edits", Path: "/v1/images/edits"},
 		{RequestID: "req-gamma-003", Model: "gpt-image-2", Status: 200, ErrorBrief: "", ErrorDetail: "quota exhausted for the day", Path: "/v1/images/generations"},
 	}
 	for i := range rows {

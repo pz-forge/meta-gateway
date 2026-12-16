@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"time"
 )
 
 // GCResult reports what a maintenance pass deleted and whether VACUUM ran.
@@ -16,6 +17,8 @@ type GCResult struct {
 	DecisionSnapsCompressed int64 `json:"decision_snapshots_compressed"`
 	DecisionSnapsSlimmed    int64 `json:"decision_snapshots_slimmed"`
 	ModelChangesIgnored     int64 `json:"model_change_flapping_ignored"`
+	ExpiredPriceQuotes      int64 `json:"expired_price_quotes"`
+	StaleSiteAnnouncements  int64 `json:"stale_site_announcements"`
 	HealthHistory           int64 `json:"channel_health_history"`
 	HealthFalseFailures     int64 `json:"channel_health_false_failures"`
 	ModelBlocks             int64 `json:"channel_model_blocks"`
@@ -111,6 +114,17 @@ func (db *DB) GC() (*GCResult, error) {
 		return nil, fmt.Errorf("gc ignore flapping model changes: %w", err)
 	} else {
 		res.ModelChangesIgnored = ignored
+	}
+	now := time.Now().UTC()
+	if expired, err := db.PruneExpiredPriceQuotes(now); err != nil {
+		return nil, fmt.Errorf("gc prune expired price quotes: %w", err)
+	} else {
+		res.ExpiredPriceQuotes = expired
+	}
+	if stale, err := db.PruneSiteAnnouncements(now.Add(-siteAnnouncementRetention)); err != nil {
+		return nil, fmt.Errorf("gc prune stale site announcements: %w", err)
+	} else {
+		res.StaleSiteAnnouncements = stale
 	}
 
 	// VACUUM cannot run inside a transaction; the cleanup above is already
