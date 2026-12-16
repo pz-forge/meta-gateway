@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.24.0] - 2026-12-16
+
+### Added
+
+- **慢探测 verdict 与真实错误分离**：`channels` 新增 `last_probe_verdict`（迁移 161 回填存量 `probe_slow` 行并清空 `last_probe_error`）；健康 sweep 的慢探测结果写入 verdict，`last_probe_error` 只保留真实失败；健康推导同时识别 `last_probe_verdict` 与旧 `probe_slow` 兼容值，渠道概览接口新增 `last_probe_verdict` 字段。
+- **长期 pending 模型变更自动忽略**：GC sweep 新增 `AutoIgnoreStaleModelChanges`，把 `kind='removed' AND status='pending'` 且 `detected_at` 超过 `MODEL_CHANGE_STALE_DAYS`（默认 7 天，0 关闭）的条目翻成 `ignored`（与手动忽略一致，不动路由），日志记录 `stale model changes ignored`。
+- **后台任务运行记录**：新增 `job_runs` 表（迁移 162）与 `GET /admin/jobs` 接口（返回每个 job 最近一次运行 `latest` 与最近 N 条 `recent`）；GC、discovery 全量刷新、健康探测、站点探测、余额 sweep、模型目录同步与备份创建都会写入状态/耗时/错误/摘要；`JOB_RUN_RETENTION_DAYS`（默认 14 天，0 关闭）由 sweep 每日清理。
+
 ## [v4.23.0] - 2026-12-16
 
 ### Added

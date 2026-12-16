@@ -426,6 +426,22 @@ func (s *Service) Refresh(ctx context.Context, channelID int64) (*RefreshResult,
 }
 
 func (s *Service) RefreshAll(ctx context.Context) (*RefreshSummary, error) {
+	started := time.Now()
+	summary, err := s.refreshAll(ctx)
+	var payload any
+	if summary != nil {
+		payload = map[string]any{
+			"success": summary.SuccessCount,
+			"failure": summary.FailureCount,
+			"skipped": summary.SkippedCount,
+			"total":   len(summary.Items),
+		}
+	}
+	_ = s.db.RecordJobRun("discovery_refresh", started, time.Since(started), err, payload)
+	return summary, err
+}
+
+func (s *Service) refreshAll(ctx context.Context) (*RefreshSummary, error) {
 	channels, err := s.db.Channel.ListProbeable()
 	if err != nil {
 		return nil, internalError("channel_list")

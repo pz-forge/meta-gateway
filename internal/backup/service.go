@@ -66,6 +66,16 @@ func (s *Service) Create(ctx context.Context) (*store.BackupRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	started := time.Now()
+	record, err := s.createLocked(ctx, started)
+	name := ""
+	if record != nil {
+		name = record.Name
+	}
+	_ = s.db.RecordJobRun("backup_create", started, time.Since(started), err, map[string]any{"name": name})
+	return record, err
+}
+
+func (s *Service) createLocked(ctx context.Context, started time.Time) (*store.BackupRecord, error) {
 	name, err := generatedName(started)
 	if err != nil {
 		return nil, fmt.Errorf("backup generation failed: %w", err)

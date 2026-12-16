@@ -148,7 +148,17 @@ func (s *Scheduler) CollectNow(ctx context.Context) (RoundResult, error) {
 
 // runRound is one collection pass, without the single-flight gate: fire() already
 // holds it.
-func (s *Scheduler) runRound(ctx context.Context) (RoundResult, error) {
+func (s *Scheduler) runRound(ctx context.Context) (out RoundResult, retErr error) {
+	started := time.Now()
+	defer func() {
+		if s.service != nil && s.service.db != nil {
+			_ = s.service.db.RecordJobRun("site_probe", started, time.Since(started), retErr, map[string]any{
+				"collected": out.Collected,
+				"failed":    out.Failed,
+				"actions":   len(out.Actions),
+			})
+		}
+	}()
 	// The third-party snapshot goes first: it is one request for every site the
 	// directory monitors, and putting it after the site collection would lose it
 	// whenever a slow or dead site eats the round's context budget.

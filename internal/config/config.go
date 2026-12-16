@@ -229,6 +229,12 @@ type Config struct {
 	// route impact after that many days (0 = off by default).
 	ModelChangeRetentionDays  int `env:"MODEL_CHANGE_RETENTION_DAYS"`
 	ModelChangeAutoIgnoreDays int `env:"MODEL_CHANGE_AUTO_IGNORE_DAYS"`
+	// ModelChangeStaleDays auto-ignores any pending removed model change older
+	// than that many days (default 7, 0 disables), even when it affects routes.
+	ModelChangeStaleDays int `env:"MODEL_CHANGE_STALE_DAYS"`
+	// JobRunRetentionDays bounds persisted background job run rows (default 14,
+	// 0 disables).
+	JobRunRetentionDays int `env:"JOB_RUN_RETENTION_DAYS"`
 	// SiteProbeRetentionDays bounds external site-probe rounds and their
 	// samples (default 7): one row per monitored model per site per round.
 	SiteProbeRetentionDays int `env:"SITE_PROBE_RETENTION_DAYS"`
@@ -689,6 +695,14 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	modelChangeStaleDays, err := envInt("MODEL_CHANGE_STALE_DAYS", 7, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
+	jobRunRetentionDays, err := envInt("JOB_RUN_RETENTION_DAYS", 14, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
 	backupRetentionCount, err := envInt("BACKUP_RETENTION_COUNT", 30, 0, 100000)
 	if err != nil {
 		return nil, err
@@ -843,6 +857,8 @@ func Load() (*Config, error) {
 		BalanceHistoryRetentionDays:  balanceHistoryDays, DecisionSnapshotRetentionDays: decisionSnapshotDays,
 		ModelChangeRetentionDays:      modelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays:     modelChangeAutoIgnoreDays,
+		ModelChangeStaleDays:          modelChangeStaleDays,
+		JobRunRetentionDays:           jobRunRetentionDays,
 		SiteProbeRetentionDays:        siteProbeRetentionDays,
 		ModelBlockRetentionDays:       modelBlockRetentionDays,
 		ProbeRetentionDays:            probeRetentionDays,

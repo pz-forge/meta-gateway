@@ -34,6 +34,7 @@ var businessTables = []string{
 	"alert_rules",
 	"prompt_guard_rules",
 	"audit_events",
+	"job_runs",
 	"team_route_plans",
 	"team_requests",
 	// Redemptions reference a code and an account, so they go before neither:

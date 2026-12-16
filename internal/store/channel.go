@@ -253,6 +253,7 @@ func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, e
 		c.last_probe_at,
 		COALESCE(c.last_probe_ok, 0),
 		COALESCE(c.last_probe_error, ''),
+		COALESCE(c.last_probe_verdict, ''),
 		c.last_ping_at,
 		COALESCE(c.last_ping_ok, 0),
 		COALESCE(c.last_ping_error, ''),
@@ -342,6 +343,7 @@ func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, e
 			scanNullTime(&overview.LastProbeAt),
 			&lastProbeOK,
 			&overview.LastProbeError,
+			&overview.LastProbeVerdict,
 			scanNullTime(&overview.LastPingAt),
 			&lastPingOK,
 			&overview.LastPingError,
@@ -690,7 +692,8 @@ func DeriveHealthState(overview domain.ChannelOverview) string {
 		}
 		return domain.HealthStateUnhealthy
 	}
-	if overview.LastProbeError == domain.CategoryProbeSlow || overview.FailureCount > 0 || overview.CoolingMemberCount > 0 {
+	if overview.LastProbeVerdict == domain.CategoryProbeSlow || overview.LastProbeError == domain.CategoryProbeSlow ||
+		overview.FailureCount > 0 || overview.CoolingMemberCount > 0 {
 		return domain.HealthStateDegraded
 	}
 	return domain.HealthStateHealthy
@@ -723,7 +726,7 @@ func DeriveHealthReason(overview domain.ChannelOverview) string {
 			return "probe_failed"
 		}
 	}
-	if overview.LastProbeError == domain.CategoryProbeSlow {
+	if overview.LastProbeVerdict == domain.CategoryProbeSlow || overview.LastProbeError == domain.CategoryProbeSlow {
 		return "probe_slow"
 	}
 	if overview.CoolingMemberCount > 0 {
@@ -775,11 +778,11 @@ func (s *ChannelStore) RecordProbeSuccess(channelID int64, at time.Time) error {
 }
 
 // RecordProbeSuccessWithVerdict records a successful business probe and an
-// optional non-error verdict such as probe_slow. Keeping the verdict beside
-// the probe timestamp lets the overview API expose health-sweep degradation
-// consistently with manual probes.
+// optional non-error verdict such as probe_slow. last_probe_error stays empty
+// on success; the verdict is kept in last_probe_verdict so the overview API can
+// expose health-sweep degradation without looking like a failure.
 func (s *ChannelStore) RecordProbeSuccessWithVerdict(channelID int64, at time.Time, verdict string) error {
-	_, err := s.db.Exec(`UPDATE channels SET last_probe_at=?, last_probe_ok=1, last_probe_error=?, updated_at=datetime('now') WHERE id=?`,
+	_, err := s.db.Exec(`UPDATE channels SET last_probe_at=?, last_probe_ok=1, last_probe_error='', last_probe_verdict=?, updated_at=datetime('now') WHERE id=?`,
 		at.UTC().Format(time.RFC3339Nano), verdict, channelID)
 	if err != nil {
 		return fmt.Errorf("channel probe success: %w", err)
@@ -812,7 +815,7 @@ func (s *ChannelStore) RecordProbeFailure(channelID int64, at time.Time, categor
 	if category == "" {
 		category = domain.CategoryUpstreamFailure
 	}
-	_, err := s.db.Exec(`UPDATE channels SET last_probe_at=?, last_probe_ok=0, last_probe_error=?, updated_at=datetime('now') WHERE id=?`,
+	_, err := s.db.Exec(`UPDATE channels SET last_probe_at=?, last_probe_ok=0, last_probe_error=?, last_probe_verdict='', updated_at=datetime('now') WHERE id=?`,
 		at.UTC().Format(time.RFC3339Nano), category, channelID)
 	if err != nil {
 		return fmt.Errorf("channel probe failure: %w", err)

@@ -201,8 +201,19 @@ func runCatalogSweep(ctx context.Context, logger *slog.Logger, db *store.DB, run
 			logger.Error("model catalog sweep skipped", "category", "catalog", "error", err)
 		} else if len(models) > 0 {
 			syncCtx, cancel := context.WithTimeout(ctx, catalogSweepTimeout)
+			started := time.Now()
 			state, err := runner.Sync(syncCtx, models, policy)
 			cancel()
+			var payload any
+			if state != nil {
+				payload = map[string]any{
+					"matched":      state.Matched,
+					"capabilities": state.Capabilities,
+					"metadata":     state.Metadata,
+					"prices":       state.Prices,
+				}
+			}
+			_ = db.RecordJobRun("model_catalog_sync", started, time.Since(started), err, payload)
 			if err != nil {
 				logger.Error("model catalog sweep failed", "category", "catalog", "error", err)
 			} else {

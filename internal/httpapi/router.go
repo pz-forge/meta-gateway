@@ -490,6 +490,8 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		ProxyLogDays:              cfg.ProxyLogRetentionDays,
 		ModelChangeDays:           cfg.ModelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays: cfg.ModelChangeAutoIgnoreDays,
+		ModelChangeStaleDays:      cfg.ModelChangeStaleDays,
+		JobRunDays:                cfg.JobRunRetentionDays,
 		SiteProbeDays:             cfg.SiteProbeRetentionDays,
 		ModelBlockDays:            cfg.ModelBlockRetentionDays,
 		ProbeDays:                 cfg.ProbeRetentionDays,
@@ -625,6 +627,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		NewWebDAVHandler(webdavService).Register(module)
 	})
 	auditHandler.Register(adminGroup)
+	NewJobsHandler(db).Register(adminGroup)
 	backupService := dependencies.BackupService
 	if backupService == nil {
 		backupService = backup.NewFromConfig(db, cfg.BackupDir, cfg.BackupRetentionCount, cfg.BackupMaxTotalMB)

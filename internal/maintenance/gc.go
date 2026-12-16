@@ -148,7 +148,9 @@ func (s *GCService) RunOnce() (*store.GCResult, error) {
 	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
+	started := time.Now()
 	res, err := s.db.GC()
+	_ = s.db.RecordJobRun("db_gc", started, time.Since(started), err, res)
 	if err != nil {
 		return nil, err
 	}

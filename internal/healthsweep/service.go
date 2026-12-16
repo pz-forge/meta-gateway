@@ -371,7 +371,14 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 			if !s.channelStillEnabled(channelID) {
 				return
 			}
+			probeStarted := time.Now()
 			s.probeOnceContext(ctx, channelID)
+			if s.db != nil {
+				_ = s.db.RecordJobRun("health_sweep", probeStarted, time.Since(probeStarted), nil, map[string]any{
+					"channel_id": channelID,
+					"state":      s.currentState(channelID),
+				})
+			}
 			if s.currentState(channelID) == StateOperational {
 				if healthyStreak < 1<<20 {
 					healthyStreak++

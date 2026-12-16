@@ -6,7 +6,7 @@
 引擎是 SQLite（WAL 模式），迁移脚本是 `internal/store/NNN_*.sql`，按文件名的数字序执行。
 本页由生成器**实际迁移一个临时数据库再读回 schema**得出，所以它反映的是代码最终产生的结构，而不是对 SQL 文本的解析结果。
 
-当前：`internal/store/` 下 **162** 个 `.sql` 文件，其中 **162** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
+当前：`internal/store/` 下 **164** 个 `.sql` 文件，其中 **164** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
 
 ## 迁移铁律
 
@@ -26,7 +26,7 @@
 
 ## 表
 
-共 **69** 个表。
+共 **70** 个表。
 
 ### admin_totp · 4 列
 
@@ -156,7 +156,7 @@
 | `reason` | TEXT | 是 | '' | — |
 | `created_at` | TEXT | 是 | — | — |
 
-### channels · 59 列
+### channels · 60 列
 
 | 列 | 类型 | NOT NULL | 默认值 | 主键 |
 | --- | --- | --- | --- | --- |
@@ -219,6 +219,7 @@
 | `post_body_overrides` | TEXT | 是 | '' | — |
 | `timeout_policy` | TEXT | 是 | '' | — |
 | `auto_prompt_cache` | TEXT | 是 | '' | — |
+| `last_probe_verdict` | TEXT | 是 | '' | — |
 
 ### checkin_batch_state · 2 列
 
@@ -363,6 +364,18 @@
 | `channel_id` | INTEGER | 是 | — | — |
 | `observed_at` | TEXT | 是 | — | — |
 | `payload` | TEXT | 是 | — | — |
+
+### job_runs · 7 列
+
+| 列 | 类型 | NOT NULL | 默认值 | 主键 |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | — | — | 是 |
+| `job` | TEXT | 是 | — | — |
+| `started_at` | TEXT | 是 | — | — |
+| `duration_ms` | INTEGER | 是 | 0 | — |
+| `status` | TEXT | 是 | — | — |
+| `error` | TEXT | 是 | '' | — |
+| `summary_json` | TEXT | 是 | '' | — |
 
 ### keepalive_events · 13 列
 
@@ -1197,7 +1210,7 @@
 
 ## 索引
 
-共 **90** 个索引。
+共 **92** 个索引。
 
 | 索引 | 表 | 唯一 |
 | --- | --- | --- |
@@ -1229,6 +1242,8 @@
 | `idx_downstream_keys_token` | `downstream_keys` | — |
 | `idx_error_rules_enabled` | `error_passthrough_rules` | — |
 | `finance_snapshots_channel` | `finance_snapshots` | — |
+| `idx_job_runs_job_id` | `job_runs` | — |
+| `idx_job_runs_started_at` | `job_runs` | — |
 | `idx_keepalive_events_channel` | `keepalive_events` | — |
 | `idx_keepalive_events_credential` | `keepalive_events` | — |
 | `idx_model_aggregates_name` | `model_aggregates` | 是 |

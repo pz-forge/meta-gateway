@@ -516,6 +516,30 @@ func (s *DB) AutoIgnoreHarmlessModelChanges(maxAgeDays int) (int64, error) {
 	}
 	return ignored, tx.Commit()
 }
+
+// AutoIgnoreStaleModelChanges marks pending removals older than maxAgeDays as
+// ignored, regardless of whether they still affect a route. It mirrors the
+// manual ignore action (routes are never touched) and keeps unhandled change
+// noise from piling up indefinitely.
+func (s *DB) AutoIgnoreStaleModelChanges(maxAgeDays int) (int64, error) {
+	if maxAgeDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -maxAgeDays)
+	res, err := s.Exec(
+		`UPDATE model_changes SET status='ignored' WHERE kind='removed' AND status='pending' AND detected_at <> '' AND julianday(detected_at) IS NOT NULL AND julianday(detected_at) < julianday(?)`,
+		cutoff.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("stale model change ignore: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 func (s *DB) ModelChanges() (ModelChanges, error) {
 	tx, err := s.Begin()
 	if err != nil {

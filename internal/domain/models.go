@@ -449,9 +449,12 @@ type ChannelOverview struct {
 	LastError            string     `json:"last_error,omitempty"`
 	LastProbeAt          *time.Time `json:"last_probe_at,omitempty"`
 	LastProbeOK          bool       `json:"last_probe_ok"`
-	// LastProbeError stores a redacted failure category or a non-error verdict
-	// such as probe_slow when the health sweep grades latency.
+	// LastProbeError stores a redacted failure category from the latest probe.
+	// Non-error verdicts such as probe_slow live in LastProbeVerdict.
 	LastProbeError string `json:"last_probe_error,omitempty"`
+	// LastProbeVerdict records a non-error health-sweep verdict (for example
+	// probe_slow) for a probe that still succeeded.
+	LastProbeVerdict string `json:"last_probe_verdict,omitempty"`
 	// LastPing* record the most recent connectivity ping (network-layer
 	// reachability, separate from model/auth probing).
 	LastPingAt    *time.Time `json:"last_ping_at,omitempty"`

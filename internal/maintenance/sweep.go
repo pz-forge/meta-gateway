@@ -30,6 +30,8 @@ type BalanceSweeper struct {
 	healthRetentionDays       int
 	modelChangeRetentionDays  int
 	modelChangeAutoIgnoreDays int
+	modelChangeStaleDays      int
+	jobRunRetentionDays       int
 	healthOKRetentionDays     int
 	proxyLogRetentionDays     int
 	siteProbeRetentionDays    int
@@ -61,6 +63,11 @@ type RetentionConfig struct {
 	// ModelChangeAutoIgnoreDays auto-ignores pending removals with no route
 	// impact after that many days (0 = off — the operator decides).
 	ModelChangeAutoIgnoreDays int
+	// ModelChangeStaleDays auto-ignores any pending removed model change older
+	// than that many days (0 disables), even when it affects routes.
+	ModelChangeStaleDays int
+	// JobRunDays bounds persisted background job run rows (0 disables).
+	JobRunDays int
 	// ProxyLogDays bounds proxy_logs rows and captured bodies (0 disables).
 	ProxyLogDays int
 	// SiteProbeDays bounds the external site-probe rounds and their samples.
@@ -100,6 +107,7 @@ const (
 	DefaultModelBlockRetentionDays = 7
 	DefaultProbeRetentionDays      = 30
 	DefaultUnifyBatchRetentionDays = 30
+	DefaultJobRunRetentionDays     = 14
 )
 
 // NewBalanceSweeperWithRetention builds a sweep with independently configured
@@ -136,6 +144,9 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 	if retention.UnifyBatchDays < 0 {
 		retention.UnifyBatchDays = DefaultUnifyBatchRetentionDays
 	}
+	if retention.JobRunDays < 0 {
+		retention.JobRunDays = DefaultJobRunRetentionDays
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -147,6 +158,8 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 		healthRetentionDays:       retention.HealthHistoryDays,
 		modelChangeRetentionDays:  retention.ModelChangeDays,
 		modelChangeAutoIgnoreDays: retention.ModelChangeAutoIgnoreDays,
+		modelChangeStaleDays:      retention.ModelChangeStaleDays,
+		jobRunRetentionDays:       retention.JobRunDays,
 		healthOKRetentionDays:     retention.HealthHistoryOKDays,
 		proxyLogRetentionDays:     retention.ProxyLogDays,
 		siteProbeRetentionDays:    retention.SiteProbeDays,
@@ -217,6 +230,12 @@ func (s *BalanceSweeper) Stop() {
 }
 
 func (s *BalanceSweeper) run(parent context.Context) {
+	started := time.Now()
+	err := s.runOnce(parent)
+	_ = s.db.RecordJobRun("balance_sweep", started, time.Since(started), err, nil)
+}
+
+func (s *BalanceSweeper) runOnce(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
 	if n, err := s.account.RecordBalanceHistory(ctx); err != nil {
@@ -225,7 +244,7 @@ func (s *BalanceSweeper) run(parent context.Context) {
 		s.logger.Info("balance history snapshot", "channels", n)
 	}
 	if err := ctx.Err(); err != nil {
-		return
+		return err
 	}
 	if s.balanceRetentionDays > 0 {
 		if _, err := s.account.PruneBalanceHistory(ctx, s.balanceRetentionDays); err != nil {
@@ -233,7 +252,7 @@ func (s *BalanceSweeper) run(parent context.Context) {
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return
+		return err
 	}
 	if s.decisionRetentionDays > 0 {
 		if _, err := s.db.PruneDecisionSnapshots(s.decisionRetentionDays); err != nil {
@@ -241,7 +260,7 @@ func (s *BalanceSweeper) run(parent context.Context) {
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return
+		return err
 	}
 	if s.healthRetentionDays > 0 {
 		if err := s.db.PruneRouteOutcomes(s.healthRetentionDays); err != nil {
@@ -259,7 +278,7 @@ func (s *BalanceSweeper) run(parent context.Context) {
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return
+		return err
 	}
 	if s.proxyLogRetentionDays > 0 {
 		if deleted, err := s.db.PruneProxyLogs(s.proxyLogRetentionDays); err != nil {
@@ -276,6 +295,13 @@ func (s *BalanceSweeper) run(parent context.Context) {
 	if s.modelChangeAutoIgnoreDays > 0 {
 		if _, err := s.db.AutoIgnoreHarmlessModelChanges(s.modelChangeAutoIgnoreDays); err != nil {
 			s.logger.Warn("model change auto-ignore failed", "error", err)
+		}
+	}
+	if s.modelChangeStaleDays > 0 {
+		if ignored, err := s.db.AutoIgnoreStaleModelChanges(s.modelChangeStaleDays); err != nil {
+			s.logger.Warn("stale model change ignore failed", "error", err)
+		} else if ignored > 0 {
+			s.logger.Info("stale model changes ignored", "ignored", ignored, "days", s.modelChangeStaleDays)
 		}
 	}
 	if s.siteProbeRetentionDays > 0 {
@@ -304,6 +330,13 @@ func (s *BalanceSweeper) run(parent context.Context) {
 			s.logger.Info("undone model unify batches pruned", "batches", batches, "ops", ops, "retention_days", s.unifyBatchRetentionDays)
 		}
 	}
+	if s.jobRunRetentionDays > 0 {
+		if deleted, err := s.db.PruneJobRuns(time.Now().AddDate(0, 0, -s.jobRunRetentionDays)); err != nil {
+			s.logger.Warn("job run prune failed", "error", err)
+		} else if deleted > 0 {
+			s.logger.Info("job runs pruned", "deleted", deleted, "retention_days", s.jobRunRetentionDays)
+		}
+	}
 	if s.auditCleanup != nil {
 		if deleted, err := s.auditCleanup(); err != nil {
 			s.logger.Warn("audit cleanup failed", "error", err)
@@ -320,4 +353,5 @@ func (s *BalanceSweeper) run(parent context.Context) {
 	if _, err := s.db.IgnoreFlappingModelChanges(); err != nil {
 		s.logger.Warn("model change flap ignore failed", "error", err)
 	}
+	return nil
 }

@@ -7,7 +7,7 @@
 默认值列来自 `internal/config/config.go` 里的字面量。显示为空表示该变量没有字面量默认值（例如 `MASTER_KEY` 必须显式提供）；显示为包限定名（如 `time.Minute`）表示默认值在代码里是计算得出的。
 必填项（`ADMIN_TOKEN`、`MASTER_KEY`）由启动校验强制，缺失会让进程直接退出——compose 文件刻意没有兜底凭据。
 
-共 **123** 个环境变量。
+共 **125** 个环境变量。
 
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -51,6 +51,7 @@
 | `IMAGES_FAILOVER_ENABLED` | 布尔 | false | ImagesFailoverEnabled is the deployment default for the opt-in escape hatch on image writes (the console can override it at runtime as images_failover_enabled). The default (false) keeps the rule that a billable generation is never replayed, because the upstream may have accepted and charged it before the failure reached us. When true, only failures that provably preceded generation (429/503/529/530 and outright request rejections) are replayed; 5xx, 504 and timeouts still stop after one attempt. |
 | `IMAGES_FAILOVER_INCLUDE_AMBIGUOUS` | 布尔 | false | ImagesFailoverIncludeAmbiguous is the warned tier: with ImagesFailover enabled, also replay 5xx answers other than 504, which may arrive after the picture was generated and billed. 504, transport timeouts, dead streams and empty 2xx stay fatal in both tiers. |
 | `IMAGES_FAILOVER_INCLUDE_UNCERTAIN` | 布尔 | false | ImagesFailoverIncludeUncertain is the blunt tier: with ImagesFailover enabled, also replay 504, transport timeouts, streams that died mid-flight and empty 2xx — every case where the upstream may already hold a finished picture and a charge. It is "retry until a picture comes back, and send it to every channel", which is a deliberate trade of a possible duplicate bill for a second attempt. Default false. |
+| `JOB_RUN_RETENTION_DAYS` | 整数 | 14 | JobRunRetentionDays bounds persisted background job run rows (default 14, 0 disables). |
 | `KEEPALIVE_CHECK_INTERVAL_SECONDS` | 整数 | 3600 | KeepaliveCheckIntervalSeconds / KeepaliveDefaultIdleDays are the env bootstrap for the hot-reloadable keepalive settings: how often a round asks whether anything is due, and the window used by a site that was never given one. The per-site window itself is data, not configuration — 15 days here and 30 days there is the site's rule, not the deployment's. |
 | `KEEPALIVE_DEFAULT_IDLE_DAYS` | 整数 | 15 | — |
 | `MASTER_KEY` | 字符串 | "" | — |
@@ -63,6 +64,7 @@
 | `MODEL_CATALOG_SYNC_PRICES` | 布尔 | true | ModelCatalogSyncPrices lets a sync fill in per-1k prices it finds. It only ever fills columns the gateway has left at zero, so an operator's own price always wins; set false to keep every price hand-managed. |
 | `MODEL_CHANGE_AUTO_IGNORE_DAYS` | 整数 | 0 | — |
 | `MODEL_CHANGE_RETENTION_DAYS` | 整数 | 90 | ModelChangeRetentionDays bounds finished model_changes rows (default 90); ModelChangeAutoIgnoreDays auto-ignores pending removals with no route impact after that many days (0 = off by default). |
+| `MODEL_CHANGE_STALE_DAYS` | 整数 | 7 | ModelChangeStaleDays auto-ignores any pending removed model change older than that many days (default 7, 0 disables), even when it affects routes. |
 | `OUTBOUND_ALLOW_CIDRS` | 逗号分隔 CIDR | — | — |
 | `OUTBOUND_ALLOW_HOSTS` | 逗号分隔主机名 | — | — |
 | `OUTBOUND_CONNECT_TIMEOUT_SECONDS` | 整数（秒） | 10 | — |
@@ -138,6 +140,6 @@
 ## 怎么读这张表
 
 - **类型** 列决定值的写法：`逗号分隔列表` 不是 JSON 数组，`整数（秒）` 是秒数而不是 Go duration 字符串。
-- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 123 个变量，65 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
+- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 125 个变量，67 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
 - `0` 在多数保留期与阈值项里表示「关闭该功能」，具体见各项说明。
 
