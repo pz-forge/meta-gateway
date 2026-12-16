@@ -225,7 +225,7 @@ func main() {
 		OutboundPolicy:      outboundPolicy,
 		OutboundImageClient: imageClient,
 		Logger:              logger, Metrics: metrics, State: state,
-		BackupService: backup.NewWithRetention(db, cfg.BackupDir, cfg.BackupRetentionCount),
+		BackupService: backup.NewFromConfig(db, cfg.BackupDir, cfg.BackupRetentionCount, cfg.BackupMaxTotalMB),
 		WebDAVService: webdavService,
 		SetAuditRetention: func(days, rows int) {
 			auditDays.Store(int64(days))

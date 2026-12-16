@@ -8,6 +8,21 @@ import (
 	"github.com/lan/meta-gateway/internal/store"
 )
 
+func TestNewFromConfigWiresBudget(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := NewFromConfig(db, t.TempDir(), 10, 512)
+	if svc.maxTotalBytes != 512*1024*1024 {
+		t.Fatalf("maxTotalBytes = %d, want 512 MiB", svc.maxTotalBytes)
+	}
+	if svc2 := NewFromConfig(db, t.TempDir(), 0, 0); svc2.maxTotalBytes != 0 {
+		t.Fatalf("maxTotalBytes with 0 MiB = %d, want 0", svc2.maxTotalBytes)
+	}
+}
+
 func TestBackupTotalBudgetPrunesOldest(t *testing.T) {
 	db, err := store.OpenTest(t.TempDir())
 	if err != nil {

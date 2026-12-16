@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.20.1] - 2026-12-16
+
+### Fixed
+
+- **备份总量预算在自更新路径未生效**：`cmd/server/main.go` 注入的 `BackupService` 仍用 `backup.NewWithRetention`，导致管理接口与自更新触发的备份清理忽略了 `BACKUP_MAX_TOTAL_MB`。统一改用 `backup.NewFromConfig(db, dir, retain, maxTotalMB)` 构造，并补回归测试。
+
 ## [v4.20.0] - 2026-12-16
 
 ### Added

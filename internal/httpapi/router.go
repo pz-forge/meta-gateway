@@ -622,7 +622,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	auditHandler.Register(adminGroup)
 	backupService := dependencies.BackupService
 	if backupService == nil {
-		backupService = backup.NewWithLimits(db, cfg.BackupDir, cfg.BackupRetentionCount, int64(cfg.BackupMaxTotalMB)*1024*1024)
+		backupService = backup.NewFromConfig(db, cfg.BackupDir, cfg.BackupRetentionCount, cfg.BackupMaxTotalMB)
 	}
 	// Core: audit + online backups are always available (not store-gated).
 	NewBackupHandler(backupService).Register(adminGroup)

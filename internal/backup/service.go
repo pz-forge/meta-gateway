@@ -55,6 +55,13 @@ func NewWithLimits(db *store.DB, dir string, retain int, maxTotalBytes int64) *S
 	return &Service{db: db, dir: dir, retain: retain, maxTotalBytes: maxTotalBytes}
 }
 
+// NewFromConfig builds the service from config values (retention count and a
+// MiB total budget). Both the HTTP handlers and the self-update wiring must use
+// this so the budget is never silently dropped on one construction path.
+func NewFromConfig(db *store.DB, dir string, retain, maxTotalMB int) *Service {
+	return NewWithLimits(db, dir, retain, int64(maxTotalMB)*1024*1024)
+}
+
 func (s *Service) Create(ctx context.Context) (*store.BackupRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
