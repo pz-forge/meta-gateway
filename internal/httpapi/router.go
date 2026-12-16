@@ -486,6 +486,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		DecisionSnapshotDays:      cfg.DecisionSnapshotRetentionDays,
 		HealthHistoryDays:         cfg.HealthHistoryRetentionDays,
 		HealthHistoryOKDays:       cfg.HealthHistoryOKRetentionDays,
+		ProxyLogDays:              cfg.ProxyLogRetentionDays,
 		ModelChangeDays:           cfg.ModelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays: cfg.ModelChangeAutoIgnoreDays,
 		SiteProbeDays:             cfg.SiteProbeRetentionDays,

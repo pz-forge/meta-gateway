@@ -41,8 +41,9 @@ func (e *Error) Error() string { return fmt.Sprintf("discovery failed: %s", e.Ca
 type probePersistenceDisabledKey struct{}
 
 // WithoutProbePersistence runs Probe in read/probe mode. It is intended for
-// healthsweep, which grades the result and persists the richer verdict once;
-// avoiding the default Probe writes prevents duplicate channel/history rows.
+// healthsweep and the scheduled discovery cron, which grade the result and
+// persist their own verdicts; avoiding the default Probe writes prevents
+// duplicate channel/history rows.
 func WithoutProbePersistence(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -419,8 +420,15 @@ func (s *Service) RefreshAll(ctx context.Context) (*RefreshSummary, error) {
 			continue
 		}
 		// Auto-disabled channels are probed for passive recovery without
-		// touching their model reconciliation state.
+		// touching their model reconciliation state. In silent mode (scheduled
+		// discovery) recovery belongs to the health sweep / recovery loop, so
+		// skip them instead of probing without persistence.
 		if channel.Status == domain.StatusAutoDisabled {
+			if !probePersistenceEnabled(ctx) {
+				summary.SkippedCount++
+				summary.Items = append(summary.Items, RefreshItem{ChannelID: channel.ID, Skipped: true})
+				continue
+			}
 			item := RefreshItem{ChannelID: channel.ID}
 			if _, probeErr := s.Probe(ctx, channel.ID); probeErr != nil {
 				item.Error = "recovery_probe_failed"

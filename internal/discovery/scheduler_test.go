@@ -8,11 +8,13 @@ import (
 )
 
 type recordingRunner struct {
-	calls atomic.Int64
+	calls  atomic.Int64
+	silent atomic.Bool
 }
 
 func (r *recordingRunner) RefreshAll(ctx context.Context) (*RefreshSummary, error) {
 	r.calls.Add(1)
+	r.silent.Store(!probePersistenceEnabled(ctx))
 	return &RefreshSummary{}, nil
 }
 
@@ -36,6 +38,9 @@ func TestSchedulerRunsOnCron(t *testing.T) {
 	}
 	// The cron fires at minute boundaries; wait up to 70s for the first run.
 	waitFor(t, 70*time.Second, func() bool { return runner.calls.Load() > 0 })
+	if !runner.silent.Load() {
+		t.Fatal("scheduled discovery must run without probe persistence")
+	}
 }
 
 func TestSchedulerDisableStopsRuns(t *testing.T) {

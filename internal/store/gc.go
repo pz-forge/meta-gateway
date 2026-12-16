@@ -14,6 +14,8 @@ type GCResult struct {
 	BalanceHistory          int64 `json:"balance_history"`
 	DecisionSnaps           int64 `json:"decision_snapshots"`
 	DecisionSnapsCompressed int64 `json:"decision_snapshots_compressed"`
+	DecisionSnapsSlimmed    int64 `json:"decision_snapshots_slimmed"`
+	ModelChangesIgnored     int64 `json:"model_change_flapping_ignored"`
 	HealthHistory           int64 `json:"channel_health_history"`
 	HealthFalseFailures     int64 `json:"channel_health_false_failures"`
 	ModelBlocks             int64 `json:"channel_model_blocks"`
@@ -95,6 +97,20 @@ func (db *DB) GC() (*GCResult, error) {
 		return nil, fmt.Errorf("gc compress decision snapshots: %w", err)
 	} else {
 		res.DecisionSnapsCompressed = compressed
+	}
+	// Project legacy full-channel snapshots onto the slim shape; runs after
+	// compression so the rewritten rows are compacted in the same pass.
+	if slimmed, err := db.SlimLegacyDecisionSnapshots(); err != nil {
+		return nil, fmt.Errorf("gc slim decision snapshots: %w", err)
+	} else {
+		res.DecisionSnapsSlimmed = slimmed
+	}
+	// Retire pending removals that have already flapped past the suppress
+	// threshold; fresh quakes are recorded as ignored directly elsewhere.
+	if ignored, err := db.IgnoreFlappingModelChanges(); err != nil {
+		return nil, fmt.Errorf("gc ignore flapping model changes: %w", err)
+	} else {
+		res.ModelChangesIgnored = ignored
 	}
 
 	// VACUUM cannot run inside a transaction; the cleanup above is already

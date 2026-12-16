@@ -89,7 +89,10 @@ func (s *Scheduler) applyExpression(expression string) error {
 		defer s.running.Store(false)
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
 		defer cancel()
-		if _, err := s.runner.RefreshAll(ctx); err != nil && s.logger != nil {
+		// Scheduled discovery is a silent model reconcile: it must not write
+		// channel_health_history or flip channel health state, because health
+		// sweeps and the recovery loop own those verdicts.
+		if _, err := s.runner.RefreshAll(WithoutProbePersistence(ctx)); err != nil && s.logger != nil {
 			s.logger.Printf("discovery: scheduled refresh failed: %v", err)
 		}
 	})

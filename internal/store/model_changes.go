@@ -21,6 +21,10 @@ const (
 	// stops being suspected. Detection alone is one bad upstream list away
 	// from a false positive; confirmation requires sustained absence.
 	ModelChangeConfirmSynces = 3
+	// ModelChangeFlapSuppressThreshold is how often a model may flip away and
+	// back inside the flap window before further removals stop producing
+	// pending reminders (recorded as ignored instead).
+	ModelChangeFlapSuppressThreshold = 2
 	// modelChangeFlapWindow is how recently a model must have been resolved
 	// for a fresh removal to count as a repeat (churn) rather than a new one.
 	modelChangeFlapWindow = 30 * 24 * time.Hour
@@ -90,7 +94,13 @@ func recordModelChanges(tx sqlExecutor, input ReconcileInput, old []string) erro
 				if input.PartialDiscovery {
 					partial = 1
 				}
-				if _, err := tx.Exec(`INSERT INTO model_changes(channel_id,model_name,kind,detected_at,candidates_json,flap_count,partial_keys) VALUES(?,?,?,?,?,?,?)`, input.ChannelID, m, kind, input.CheckedAt.UTC().Format(time.RFC3339Nano), string(candidates), flap, partial); err != nil {
+				status := "pending"
+				if flap >= ModelChangeFlapSuppressThreshold {
+					// A model that keeps vanishing and coming back is churn;
+					// keep the audit row but never raise a pending reminder.
+					status = "ignored"
+				}
+				if _, err := tx.Exec(`INSERT INTO model_changes(channel_id,model_name,kind,status,detected_at,candidates_json,flap_count,partial_keys) VALUES(?,?,?,?,?,?,?,?)`, input.ChannelID, m, kind, status, input.CheckedAt.UTC().Format(time.RFC3339Nano), string(candidates), flap, partial); err != nil {
 					return err
 				}
 				continue
@@ -408,6 +418,18 @@ func (s *DB) ResolveAdoptedModelChanges() (int64, error) {
 
 // PruneModelChanges deletes finished (non-pending) entries older than the
 // retention window; pending rows are active reminders and never age out.
+// IgnoreFlappingModelChanges flips already-pending removals whose flap count
+// reached ModelChangeFlapSuppressThreshold to "ignored". New removals for such
+// models are recorded as ignored directly in recordModelChanges; this catches
+// rows created before that suppression existed. Idempotent.
+func (s *DB) IgnoreFlappingModelChanges() (int64, error) {
+	result, err := s.Exec(`UPDATE model_changes SET status='ignored' WHERE kind='removed' AND status='pending' AND flap_count >= ?`, ModelChangeFlapSuppressThreshold)
+	if err != nil {
+		return 0, fmt.Errorf("model changes flap ignore: %w", err)
+	}
+	return result.RowsAffected()
+}
+
 func (s *DB) PruneModelChanges(retentionDays int) (int64, error) {
 	if retentionDays <= 0 {
 		return 0, nil

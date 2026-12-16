@@ -217,6 +217,9 @@ type Config struct {
 	// (default 7, 0 disables). They dominate the table (~99% of rows) while
 	// only failures need the long window.
 	HealthHistoryOKRetentionDays int `env:"HEALTH_HISTORY_OK_RETENTION_DAYS"`
+	// ProxyLogRetentionDays bounds proxy_logs rows (default 90, 0 disables).
+	// The search index and captured bodies age out together with the rows.
+	ProxyLogRetentionDays int `env:"PROXY_LOG_RETENTION_DAYS"`
 	// BalanceHistoryRetentionDays and DecisionSnapshotRetentionDays control
 	// the other daily maintenance pruners. Zero disables each pruner.
 	BalanceHistoryRetentionDays   int `env:"BALANCE_HISTORY_RETENTION_DAYS"`
@@ -619,6 +622,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	proxyLogDays, err := envInt("PROXY_LOG_RETENTION_DAYS", 90, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
 	balanceHistoryDays, err := envInt("BALANCE_HISTORY_RETENTION_DAYS", 90, 0, 36500)
 	if err != nil {
 		return nil, err
@@ -810,6 +817,7 @@ func Load() (*Config, error) {
 		ReadinessTimeout: readinessTimeout, AuditRetentionDays: auditDays,
 		AuditRetentionRows: auditRows, HealthHistoryRetentionDays: healthHistoryDays,
 		HealthHistoryOKRetentionDays: healthHistoryOKDays,
+		ProxyLogRetentionDays:        proxyLogDays,
 		BalanceHistoryRetentionDays:  balanceHistoryDays, DecisionSnapshotRetentionDays: decisionSnapshotDays,
 		ModelChangeRetentionDays:      modelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays:     modelChangeAutoIgnoreDays,

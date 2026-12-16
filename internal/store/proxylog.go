@@ -608,6 +608,26 @@ func (s *ProxyLogStore) attachAttempts(rows []domain.ProxyLog) error {
 	return nil
 }
 
+// PruneProxyLogs deletes proxy_log rows created before retentionDays ago and
+// the captured bodies attached to them. The proxy_logs_fts delete trigger
+// removes the matching search rows. A non-positive retentionDays disables the
+// prune. Returns the number of log rows deleted.
+func (s *DB) PruneProxyLogs(retentionDays int) (int64, error) {
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	if _, err := s.ProxyLog.DeleteBodiesBefore(cutoff); err != nil {
+		return 0, err
+	}
+	res, err := s.Exec(`DELETE FROM proxy_logs WHERE created_at < ?`, sqliteUTC(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("proxy logs prune: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // UpdateTokensByRequestID attaches metered tokens to the newest log row for a
 // request. TokensPerSecond is derived in SQL from completion tokens over the
 // effective latency (total minus first-byte), mirroring AxonHub's TPS metric

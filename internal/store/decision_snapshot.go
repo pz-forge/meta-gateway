@@ -196,6 +196,157 @@ func (s *DB) CompressLegacyDecisionSnapshots() (int64, error) {
 	return int64(len(updates)), nil
 }
 
+// slimSnapshotDecision mirrors the compact candidate projection written by the
+// proxy layer since v4.20.0: channel full metadata and route members are
+// dropped, keeping only what the audit UI renders.
+type slimSnapshotDecision struct {
+	UpstreamModel string `json:"upstream_model,omitempty"`
+	MemberID      int64  `json:"member_id,omitempty"`
+	Channel       struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	} `json:"channel"`
+}
+
+type slimSnapshotEvaluation struct {
+	Candidate slimSnapshotDecision `json:"candidate"`
+	Eligible  bool                 `json:"eligible"`
+	Reasons   []string             `json:"reasons"`
+	Score     float64              `json:"score,omitempty"`
+}
+
+// slimLegacySnapshotPayload projects one legacy (full-channel) snapshot JSON
+// document onto the compact shape. It reports false when the document is
+// already compact or cannot be parsed, so the caller leaves the row untouched.
+func slimLegacySnapshotPayload(payload []byte) ([]byte, bool) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		return nil, false
+	}
+	rawCandidates, ok := doc["candidates"]
+	if !ok {
+		return nil, false
+	}
+	var legacy []struct {
+		Candidate struct {
+			UpstreamModel string          `json:"upstream_model"`
+			MemberID      int64           `json:"member_id"`
+			Member        json.RawMessage `json:"member"`
+			Channel       json.RawMessage `json:"channel"`
+		} `json:"candidate"`
+		Eligible bool            `json:"eligible"`
+		Reasons  json.RawMessage `json:"reasons"`
+		Score    float64         `json:"score"`
+	}
+	if err := json.Unmarshal(rawCandidates, &legacy); err != nil {
+		return nil, false
+	}
+	slim := make([]slimSnapshotEvaluation, 0, len(legacy))
+	changed := false
+	for _, ev := range legacy {
+		memberID := ev.Candidate.MemberID
+		if len(ev.Candidate.Member) > 0 && string(ev.Candidate.Member) != "null" {
+			changed = true
+			var member struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal(ev.Candidate.Member, &member); err == nil {
+				memberID = member.ID
+			}
+		}
+		item := slimSnapshotEvaluation{
+			Eligible: ev.Eligible,
+			Reasons:  []string{},
+			Score:    ev.Score,
+		}
+		item.Candidate.UpstreamModel = ev.Candidate.UpstreamModel
+		item.Candidate.MemberID = memberID
+		if len(ev.Candidate.Channel) > 0 && string(ev.Candidate.Channel) != "null" {
+			var ch struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(ev.Candidate.Channel, &ch); err == nil {
+				item.Candidate.Channel.ID = ch.ID
+				item.Candidate.Channel.Name = ch.Name
+			}
+		}
+		if len(ev.Reasons) > 0 && string(ev.Reasons) != "null" {
+			_ = json.Unmarshal(ev.Reasons, &item.Reasons)
+		}
+		slim = append(slim, item)
+	}
+	if !changed {
+		return nil, false
+	}
+	rawSlim, err := json.Marshal(slim)
+	if err != nil {
+		return nil, false
+	}
+	doc["candidates"] = rawSlim
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// SlimLegacyDecisionSnapshots rewrites snapshot rows written before the slim
+// candidate projection existed: gzipped legacy payloads are decoded, the
+// per-candidate channel/member metadata is projected, and the result is
+// recompressed in place. Rows already in the slim shape are skipped, so the
+// pass is idempotent.
+func (s *DB) SlimLegacyDecisionSnapshots() (int64, error) {
+	rows, err := s.Query(`SELECT id, payload FROM decision_snapshots`)
+	if err != nil {
+		return 0, fmt.Errorf("legacy snapshot slim scan: %w", err)
+	}
+	type update struct {
+		id      int64
+		payload []byte
+	}
+	var updates []update
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("legacy snapshot slim scan row: %w", err)
+		}
+		decoded := decodeSnapshotPayload(raw)
+		slim, ok := slimLegacySnapshotPayload(decoded)
+		if !ok {
+			continue
+		}
+		encoded := encodeSnapshotPayload(slim)
+		if len(encoded) >= len(raw) {
+			continue
+		}
+		updates = append(updates, update{id: id, payload: encoded})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("legacy snapshot slim scan: %w", err)
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+	tx, err := s.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("legacy snapshot slim begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE decision_snapshots SET payload = ? WHERE id = ?`, u.payload, u.id); err != nil {
+			return 0, fmt.Errorf("legacy snapshot slim %d: %w", u.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("legacy snapshot slim commit: %w", err)
+	}
+	return int64(len(updates)), nil
+}
+
 // PruneDecisionSnapshots deletes snapshots older than retentionDays.
 func (s *DB) PruneDecisionSnapshots(retentionDays int) (int, error) {
 	if retentionDays <= 0 {

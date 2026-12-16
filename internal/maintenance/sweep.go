@@ -31,6 +31,7 @@ type BalanceSweeper struct {
 	modelChangeRetentionDays  int
 	modelChangeAutoIgnoreDays int
 	healthOKRetentionDays     int
+	proxyLogRetentionDays     int
 	siteProbeRetentionDays    int
 	logger                    *slog.Logger
 
@@ -56,6 +57,8 @@ type RetentionConfig struct {
 	// ModelChangeAutoIgnoreDays auto-ignores pending removals with no route
 	// impact after that many days (0 = off — the operator decides).
 	ModelChangeAutoIgnoreDays int
+	// ProxyLogDays bounds proxy_logs rows and captured bodies (0 disables).
+	ProxyLogDays int
 	// SiteProbeDays bounds the external site-probe rounds and their samples.
 	// This is the highest-volume pruner: one row per monitored model per site
 	// per round (every 15 minutes), so a mid-sized install writes hundreds of
@@ -68,6 +71,7 @@ const (
 	DefaultDecisionSnapshotRetentionDays = 7
 	DefaultHealthHistoryRetentionDays    = 90
 	DefaultHealthHistoryOKRetentionDays  = 7
+	DefaultProxyLogRetentionDays         = 90
 	DefaultModelChangeRetentionDays      = 90
 	// DefaultSiteProbeRetentionDays is a week: the verdict only needs the last
 	// couple of rounds, and the model page shows recent readings rather than a
@@ -91,6 +95,9 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 	if retention.HealthHistoryOKDays < 0 {
 		retention.HealthHistoryOKDays = DefaultHealthHistoryOKRetentionDays
 	}
+	if retention.ProxyLogDays < 0 {
+		retention.ProxyLogDays = DefaultProxyLogRetentionDays
+	}
 	if retention.ModelChangeDays < 0 {
 		retention.ModelChangeDays = DefaultModelChangeRetentionDays
 	}
@@ -109,6 +116,7 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 		modelChangeRetentionDays:  retention.ModelChangeDays,
 		modelChangeAutoIgnoreDays: retention.ModelChangeAutoIgnoreDays,
 		healthOKRetentionDays:     retention.HealthHistoryOKDays,
+		proxyLogRetentionDays:     retention.ProxyLogDays,
 		siteProbeRetentionDays:    retention.SiteProbeDays,
 		logger:                    logger,
 		done:                      make(chan struct{}),
@@ -217,6 +225,13 @@ func (s *BalanceSweeper) run(parent context.Context) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
+	if s.proxyLogRetentionDays > 0 {
+		if deleted, err := s.db.PruneProxyLogs(s.proxyLogRetentionDays); err != nil {
+			s.logger.Warn("proxy log prune failed", "error", err)
+		} else if deleted > 0 {
+			s.logger.Info("proxy logs pruned", "deleted", deleted, "retention_days", s.proxyLogRetentionDays)
+		}
+	}
 	if s.modelChangeRetentionDays > 0 {
 		if _, err := s.db.PruneModelChanges(s.modelChangeRetentionDays); err != nil {
 			s.logger.Warn("model change prune failed", "error", err)
@@ -235,5 +250,10 @@ func (s *BalanceSweeper) run(parent context.Context) {
 	// Adopted additions resolved their own reminder; always run, no knob.
 	if _, err := s.db.ResolveAdoptedModelChanges(); err != nil {
 		s.logger.Warn("model change adopt-resolve failed", "error", err)
+	}
+	// Retire pending removals that already flapped past the suppress
+	// threshold; always run, no knob.
+	if _, err := s.db.IgnoreFlappingModelChanges(); err != nil {
+		s.logger.Warn("model change flap ignore failed", "error", err)
 	}
 }

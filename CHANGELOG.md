@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.21.0] - 2026-12-16
+
+### Added
+
+- **旧决策快照回填瘦身**：GC 新增 `store.SlimLegacyDecisionSnapshots()`，把 v4.20.0 之前写入的完整 channel/member 快照投影成 `{upstream_model, member_id, channel:{id,name}}` 并重压缩回写（已瘦身行跳过，幂等）；`GCResult.decision_snapshots_slimmed`，维护日志含 `slimmed_decision=`。
+- **model_change 抖动抑制**：`flap_count >= 2` 的模型移除不再生成待处理提醒，直接按 `ignored` 留档；新增 `IgnoreFlappingModelChanges()` 把存量 `pending AND flap_count >= 2` 翻成 `ignored`（GC 与 sweep 均幂等执行，`GCResult.model_change_flapping_ignored`）。
+- **`proxy_logs` 保留期清理**：新配置 `PROXY_LOG_RETENTION_DAYS`（默认 90 天，0 关闭）；每日 sweep 经 `PruneProxyLogs` 删除过期日志、请求/响应正文留存（`proxy_log_bodies`）与 FTS 索引行（触发器同步）。
+- **定时模型发现静默对账**：`discovery_cron` 调度的 `RefreshAll` 使用 `WithoutProbePersistence`，只更新模型目录与 `model_changes`，不再写 `channel_health_history` 或覆盖渠道健康状态；自动禁用渠道由恢复循环/健康 sweep 负责，静默模式直接跳过。手动刷新与健康 sweep 行为不变。
+
+### Changed
+
+- **model_change 告警默认每天一次**：迁移 `160_model_change_alert_repeat.sql` 将 `model_change_removed` / `model_change_affected_routes` 规则 `repeat_after_seconds = 0` 调整为 `86400`（已显式配置的间隔不动）。
+- 新增迁移 `160_model_change_alert_repeat.sql`，`schema_migrations` 最新为 `160_model_change_alert_repeat.sql`（`store_test` 期望迁移数 162）。
+- 文档重新生成：`docs/reference/database-schema.md`、`docs/reference/env-vars.md`。
+
 ## [v4.20.1] - 2026-12-16
 
 ### Fixed
