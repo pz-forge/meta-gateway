@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"github.com/lan/meta-gateway/internal/domain"
 )
 
 // Probe task states. A task is never deleted — the history is what lets a
@@ -243,7 +245,7 @@ func (db *DB) ListModelHealth() ([]ModelHealth, error) {
 }
 
 func (db *DB) ConsecutiveMemberProbeFailures(memberID int64, real string) (int, error) {
-	rows, err := db.Query(`SELECT ok FROM probe_results WHERE member_id=? AND upstream_model=? ORDER BY id DESC LIMIT 100`, memberID, real)
+	rows, err := db.Query(`SELECT ok, status_code, error FROM probe_results WHERE member_id=? AND upstream_model=? ORDER BY id DESC LIMIT 100`, memberID, real)
 	if err != nil {
 		return 0, err
 	}
@@ -251,13 +253,43 @@ func (db *DB) ConsecutiveMemberProbeFailures(memberID int64, real string) (int, 
 	count := 0
 	for rows.Next() {
 		var ok bool
-		if err := rows.Scan(&ok); err != nil {
+		var status sql.NullInt64
+		var errText sql.NullString
+		if err := rows.Scan(&ok, &status, &errText); err != nil {
 			return 0, err
 		}
 		if ok {
 			break
 		}
+		// A payload rejected by the upstream's anti-probe guard says nothing
+		// about model health: skip it instead of counting it as a failure.
+		if status.Valid && status.Int64 >= 400 && status.Int64 <= 499 && domain.IsProbeBlockedText(errText.String) {
+			continue
+		}
 		count++
 	}
 	return count, rows.Err()
+}
+
+// PruneProbeHistory drops probe history older than cutoff: finished probe
+// tasks, their results and stale model_health rows. Running tasks are kept.
+func (db *DB) PruneProbeHistory(olderThan time.Time) (results, tasks, health int64, err error) {
+	cutoff := sqliteUTC(olderThan)
+	res, err := db.Exec(`DELETE FROM probe_results WHERE julianday(probed_at) IS NOT NULL AND julianday(probed_at) < julianday(?)`, cutoff)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("probe: prune results: %w", err)
+	}
+	results, _ = res.RowsAffected()
+	res, err = db.Exec(`DELETE FROM probe_tasks WHERE status <> ? AND started_at IS NOT NULL AND julianday(started_at) < julianday(?)`,
+		ProbeTaskRunning, cutoff)
+	if err != nil {
+		return results, 0, 0, fmt.Errorf("probe: prune tasks: %w", err)
+	}
+	tasks, _ = res.RowsAffected()
+	res, err = db.Exec(`DELETE FROM model_health WHERE probed_at IS NOT NULL AND julianday(probed_at) < julianday(?)`, cutoff)
+	if err != nil {
+		return results, tasks, 0, fmt.Errorf("probe: prune model health: %w", err)
+	}
+	health, _ = res.RowsAffected()
+	return results, tasks, health, nil
 }

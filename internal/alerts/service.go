@@ -260,8 +260,11 @@ func modelChangeWindow(rules []store.AlertRule) time.Duration {
 	return 24 * time.Hour
 }
 
-// windowedModelChanges returns the pending removals detected inside the rule
-// window, their count, and the number of distinct routes they would affect.
+// windowedModelChanges returns the confirmed pending removals detected inside
+// the rule window, their count, and the number of distinct routes they would
+// affect. A removal only counts once it has been missing from
+// store.ModelChangeConfirmSynces consecutive complete snapshots (Confirmed):
+// a single flaky /v1/models answer must not page anyone.
 func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []store.ModelChange, error) {
 	window := modelChangeWindow(rules)
 	since := s.now().Add(-window)
@@ -273,7 +276,7 @@ func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []sto
 	routes := map[int64]struct{}{}
 	items := make([]store.ModelChange, 0)
 	for _, it := range changes.Items {
-		if it.Kind != "removed" || it.Status != "pending" {
+		if it.Kind != "removed" || it.Status != "pending" || !it.Confirmed {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, it.DetectedAt)
@@ -604,7 +607,7 @@ func (s *Service) modelChangeDetail(rule store.AlertRule) string {
 		if it.ChannelName != "" {
 			label += " " + it.ChannelName
 		}
-		line := fmt.Sprintf("渠道 %s: 模型 %s 已消失", label, it.ModelName)
+		line := fmt.Sprintf("渠道 %s: 模型 %s 已消失（连续缺失 %d 次）", label, it.ModelName, it.MissCount)
 		if len(it.Members) > 0 {
 			routes := make([]string, 0, len(it.Members))
 			for _, m := range it.Members {
@@ -614,7 +617,7 @@ func (s *Service) modelChangeDetail(rule store.AlertRule) string {
 		}
 		lines = append(lines, line)
 	}
-	return detailBlock(fmt.Sprintf("待确认移除的模型 (窗口 %s)", humanWindow(window)), lines)
+	return detailBlock(fmt.Sprintf("已确认移除的模型 (窗口 %s，连续缺失 ≥%d 次)", humanWindow(window), store.ModelChangeConfirmSynces), lines)
 }
 
 func humanWindow(d time.Duration) string {

@@ -7,7 +7,7 @@
 默认值列来自 `internal/config/config.go` 里的字面量。显示为空表示该变量没有字面量默认值（例如 `MASTER_KEY` 必须显式提供）；显示为包限定名（如 `time.Minute`）表示默认值在代码里是计算得出的。
 必填项（`ADMIN_TOKEN`、`MASTER_KEY`）由启动校验强制，缺失会让进程直接退出——compose 文件刻意没有兜底凭据。
 
-共 **120** 个环境变量。
+共 **123** 个环境变量。
 
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -57,6 +57,7 @@
 | `MAX_ADMIN_BODY_BYTES` | 整数 | — | — |
 | `MAX_HEADER_BYTES` | 整数 | — | — |
 | `METRICS_TOKEN` | 字符串 | "" | — |
+| `MODEL_BLOCK_RETENTION_DAYS` | 整数 | 7 | ModelBlockRetentionDays bounds channel_model_blocks rows (default 7, 0 disables): a transient 404 must not mute a channel×model forever. |
 | `MODEL_CATALOG_SOURCES` | 逗号分隔列表 | — | — |
 | `MODEL_CATALOG_SYNC_INTERVAL_HOURS` | 整数 | 24 | — |
 | `MODEL_CATALOG_SYNC_PRICES` | 布尔 | true | ModelCatalogSyncPrices lets a sync fill in per-1k prices it finds. It only ever fills columns the gateway has left at zero, so an operator's own price always wins; set false to keep every price hand-managed. |
@@ -74,6 +75,7 @@
 | `PLUGINS_DIR` | 字符串 | — | — |
 | `PLUGIN_CATALOG_URL` | 字符串 | "" | — |
 | `PLUGIN_MARKET_URLS` | 逗号分隔列表 | — | PluginMarketURLs appends extra plugin market registry URLs (comma-separated; the built-in official registry is always included). |
+| `PROBE_RETENTION_DAYS` | 整数 | 30 | ProbeRetentionDays bounds probe_tasks, probe_results and stale model_health rows (default 30, 0 disables). |
 | `PROXY_LOG_RETENTION_DAYS` | 整数 | 90 | ProxyLogRetentionDays bounds proxy_logs rows (default 90, 0 disables). The search index and captured bodies age out together with the rows. |
 | `READINESS_TIMEOUT_SECONDS` | 整数（秒） | 2 | — |
 | `RECOVERY_PROBE_ENABLED` | 布尔 | true | RecoveryProbeEnabled enables the passive-recovery loop for auto-disabled channels. |
@@ -116,6 +118,7 @@
 | `STICKY_TTL_MINUTES` | 整数 | 30 | — |
 | `TRUSTED_PROXY_CIDRS` | 逗号分隔 CIDR | — | — |
 | `TRUSTED_SCRAPER_CIDRS` | 逗号分隔 CIDR | — | — |
+| `UNIFY_BATCH_RETENTION_DAYS` | 整数 | 30 | UnifyBatchRetentionDays bounds already-undone model-unify batches and their snapshots (default 30, 0 disables); active batches are kept so undo keeps working. |
 | `UPDATE_CHECK_ENABLED` | 布尔 | true | UpdateCheckEnabled lets the gateway query GitHub for newer releases to power the console update badge. |
 | `WEBDAV_BACKUP_PASSWORD` | 字符串 | "" | — |
 | `WEBDAV_CRON` | 字符串 | 0 */6 * * * | — |
@@ -135,6 +138,6 @@
 ## 怎么读这张表
 
 - **类型** 列决定值的写法：`逗号分隔列表` 不是 JSON 数组，`整数（秒）` 是秒数而不是 Go duration 字符串。
-- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 120 个变量，62 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
+- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 123 个变量，65 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
 - `0` 在多数保留期与阈值项里表示「关闭该功能」，具体见各项说明。
 

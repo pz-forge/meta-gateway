@@ -155,19 +155,7 @@ func isProbeBlockedError(status int, text string) bool {
 	if status < 400 || status > 499 {
 		return false
 	}
-	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return false
-	}
-	for _, marker := range []string{
-		"anti_probe_blocked", "anti-probe", "probe_blocked", "probe blocked",
-		"反测活", "测活关键词", "测活拦截",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
+	return domain.IsProbeBlockedText(text)
 }
 
 // modelNotFoundText returns the error text used for model-not-found

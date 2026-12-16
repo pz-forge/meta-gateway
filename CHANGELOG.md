@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.23.0] - 2026-12-16
+
+### Added
+
+- **渠道×模型黑名单过期清理**：新增 `PruneModelBlocks` 与配置 `MODEL_BLOCK_RETENTION_DAYS`（默认 7 天，0 关闭）；每日 sweep 删除超过保留期的 `channel_model_blocks` 行并记录日志，一次上游 404 不再永久屏蔽某个渠道的模型，到期后会重新尝试并在仍缺失时重新拉黑。
+- **探活反测活拦截不计模型失败**：新增共享判定 `domain.IsProbeBlockedText`（`anti_probe_blocked` / 反测活等标记）。probe 任务遇到 4xx 反测活拦截时仍写入 `probe_results`（带原始错误便于排查），但跳过 `model_health` 失败更新与自动禁用分支；`ConsecutiveMemberProbeFailures` 也跳过被拦截的行，不再把探活 prompt 被拦当成模型故障。
+- **成员模型健康过期视为未知**：`MemberModelProbes` 对超过 24 小时的 `model_health` 行不再当作当前状态（`has_state=false`），避免一次旧探活的失败长期挂在成员模型视图上。
+- **模型移除告警只统计已确认缺失**：`windowedModelChanges` 只计入 `miss_count >= 3`（`Confirmed`）的 pending 移除，单次完整同步看不到模型不再触发告警；detail 标题标注「已确认移除的模型（窗口 …，连续缺失 ≥3 次）」，每行显示连续缺失次数。
+- **每日维护补齐清理**：sweep 每日执行审计清理（沿用 runtime 的 `audit_retention_days` / `audit_retention_rows`，不再只靠手动按钮）；新增 `PruneProbeHistory`（`PROBE_RETENTION_DAYS`，默认 30 天，清理已完成 probe_tasks、probe_results 与陈旧 model_health，运行中任务保留）与 `PruneUndoneUnifyBatches`（`UNIFY_BATCH_RETENTION_DAYS`，默认 30 天，只清理已撤销的 model_unify 批次及其 ops，未撤销批次保留以支持 undo）。
+- **空模型列表保护**：上游 `/v1/models` 突然返回空列表且渠道原有模型时，`discovery.Refresh` 不再应用空快照——保留原 `discovered_models` / `channels.models_csv` / 绑定与 `model_changes`，返回 `skipped_empty=true` 并在 refresh-all 中标记 `empty_snapshot_ignored` 计为失败项，同时记日志。
+
 ## [v4.22.0] - 2026-12-16
 
 ### Added

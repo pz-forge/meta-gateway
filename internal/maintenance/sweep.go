@@ -33,6 +33,10 @@ type BalanceSweeper struct {
 	healthOKRetentionDays     int
 	proxyLogRetentionDays     int
 	siteProbeRetentionDays    int
+	modelBlockRetentionDays   int
+	probeRetentionDays        int
+	unifyBatchRetentionDays   int
+	auditCleanup              func() (int64, error)
 	logger                    *slog.Logger
 
 	lifecycleMu sync.Mutex
@@ -64,6 +68,19 @@ type RetentionConfig struct {
 	// per round (every 15 minutes), so a mid-sized install writes hundreds of
 	// rows on each pass.
 	SiteProbeDays int
+	// ModelBlockDays bounds channel_model_blocks rows. A block is a reaction
+	// to one upstream 404; without an expiry a transient failure would mute
+	// that channel×model forever.
+	ModelBlockDays int
+	// ProbeDays bounds finished probe tasks, their results and stale
+	// model_health rows.
+	ProbeDays int
+	// UnifyBatchDays bounds already-undone model-unify batches and their
+	// snapshots. Active batches are kept so undo keeps working.
+	UnifyBatchDays int
+	// AuditCleanup runs the audit-event retention (configured at runtime by
+	// the audit handler). Nil skips it.
+	AuditCleanup func() (int64, error)
 }
 
 const (
@@ -77,6 +94,12 @@ const (
 	// couple of rounds, and the model page shows recent readings rather than a
 	// chart. Raise it deliberately before anyone builds a trend view on top.
 	DefaultSiteProbeRetentionDays = 7
+	// DefaultModelBlockRetentionDays keeps a blocked channel×model out of
+	// routing for a week, then retries it once before re-blocking if the
+	// upstream still rejects it.
+	DefaultModelBlockRetentionDays = 7
+	DefaultProbeRetentionDays      = 30
+	DefaultUnifyBatchRetentionDays = 30
 )
 
 // NewBalanceSweeperWithRetention builds a sweep with independently configured
@@ -104,6 +127,15 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 	if retention.SiteProbeDays < 0 {
 		retention.SiteProbeDays = DefaultSiteProbeRetentionDays
 	}
+	if retention.ModelBlockDays < 0 {
+		retention.ModelBlockDays = DefaultModelBlockRetentionDays
+	}
+	if retention.ProbeDays < 0 {
+		retention.ProbeDays = DefaultProbeRetentionDays
+	}
+	if retention.UnifyBatchDays < 0 {
+		retention.UnifyBatchDays = DefaultUnifyBatchRetentionDays
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -118,6 +150,10 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 		healthOKRetentionDays:     retention.HealthHistoryOKDays,
 		proxyLogRetentionDays:     retention.ProxyLogDays,
 		siteProbeRetentionDays:    retention.SiteProbeDays,
+		modelBlockRetentionDays:   retention.ModelBlockDays,
+		probeRetentionDays:        retention.ProbeDays,
+		unifyBatchRetentionDays:   retention.UnifyBatchDays,
+		auditCleanup:              retention.AuditCleanup,
 		logger:                    logger,
 		done:                      make(chan struct{}),
 	}
@@ -245,6 +281,34 @@ func (s *BalanceSweeper) run(parent context.Context) {
 	if s.siteProbeRetentionDays > 0 {
 		if _, _, err := s.db.PruneSiteProbe(s.siteProbeRetentionDays); err != nil {
 			s.logger.Warn("site probe prune failed", "error", err)
+		}
+	}
+	if s.modelBlockRetentionDays > 0 {
+		if deleted, err := s.db.PruneModelBlocks(time.Now().AddDate(0, 0, -s.modelBlockRetentionDays)); err != nil {
+			s.logger.Warn("model block prune failed", "error", err)
+		} else if deleted > 0 {
+			s.logger.Info("model blocks pruned", "deleted", deleted, "retention_days", s.modelBlockRetentionDays)
+		}
+	}
+	if s.probeRetentionDays > 0 {
+		if results, tasks, health, err := s.db.PruneProbeHistory(time.Now().AddDate(0, 0, -s.probeRetentionDays)); err != nil {
+			s.logger.Warn("probe history prune failed", "error", err)
+		} else if results+tasks+health > 0 {
+			s.logger.Info("probe history pruned", "results", results, "tasks", tasks, "model_health", health, "retention_days", s.probeRetentionDays)
+		}
+	}
+	if s.unifyBatchRetentionDays > 0 {
+		if batches, ops, err := s.db.PruneUndoneUnifyBatches(time.Now().AddDate(0, 0, -s.unifyBatchRetentionDays)); err != nil {
+			s.logger.Warn("unified batch prune failed", "error", err)
+		} else if batches > 0 {
+			s.logger.Info("undone model unify batches pruned", "batches", batches, "ops", ops, "retention_days", s.unifyBatchRetentionDays)
+		}
+	}
+	if s.auditCleanup != nil {
+		if deleted, err := s.auditCleanup(); err != nil {
+			s.logger.Warn("audit cleanup failed", "error", err)
+		} else if deleted > 0 {
+			s.logger.Info("audit events pruned", "deleted", deleted)
 		}
 	}
 	// Adopted additions resolved their own reminder; always run, no knob.

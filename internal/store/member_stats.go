@@ -203,6 +203,23 @@ type MemberModelProbe struct {
 	AvgLatencyMS float64 `json:"avg_latency_ms"`
 }
 
+// modelHealthFreshWindow bounds how old a model_health row can be before the
+// member model view treats its verdict as unknown. Probes are explicit tasks;
+// a days-old failure says nothing about the pair's current state.
+const modelHealthFreshWindow = 24 * time.Hour
+
+func modelHealthStale(probedAt string) bool {
+	if probedAt == "" {
+		return false
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, probedAt); err == nil {
+			return time.Since(t) > modelHealthFreshWindow
+		}
+	}
+	return false
+}
+
 // MemberModelProbes lists every enabled pair of every enabled model, joined with
 // the probe history since the given time (nil = whatever is stored).
 //
@@ -259,9 +276,9 @@ func (db *DB) MemberModelProbes(since *time.Time) ([]MemberModelProbe, error) {
 			&item.ProbedAt, &item.Source, &item.Samples, &item.OKSamples, &avgLatency); err != nil {
 			return nil, fmt.Errorf("member model probes scan: %w", err)
 		}
-		item.HasState = ok.Valid
-		item.OK = ok.Valid && ok.Int64 == 1
-		if latency.Valid {
+		item.HasState = ok.Valid && !modelHealthStale(item.ProbedAt)
+		item.OK = item.HasState && ok.Valid && ok.Int64 == 1
+		if item.HasState && latency.Valid {
 			item.LatencyMS = int(latency.Int64)
 		}
 		if avgLatency.Valid {

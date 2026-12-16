@@ -232,6 +232,16 @@ type Config struct {
 	// SiteProbeRetentionDays bounds external site-probe rounds and their
 	// samples (default 7): one row per monitored model per site per round.
 	SiteProbeRetentionDays int `env:"SITE_PROBE_RETENTION_DAYS"`
+	// ModelBlockRetentionDays bounds channel_model_blocks rows (default 7,
+	// 0 disables): a transient 404 must not mute a channel×model forever.
+	ModelBlockRetentionDays int `env:"MODEL_BLOCK_RETENTION_DAYS"`
+	// ProbeRetentionDays bounds probe_tasks, probe_results and stale
+	// model_health rows (default 30, 0 disables).
+	ProbeRetentionDays int `env:"PROBE_RETENTION_DAYS"`
+	// UnifyBatchRetentionDays bounds already-undone model-unify batches and
+	// their snapshots (default 30, 0 disables); active batches are kept so
+	// undo keeps working.
+	UnifyBatchRetentionDays int `env:"UNIFY_BATCH_RETENTION_DAYS"`
 	// SiteProbeIntervalSeconds / SiteProbeJitterSeconds are the external
 	// site-probe collection cadence (defaults 900 + 120). They are the env
 	// bootstrap for a hot-reloadable runtime setting, so an operator can speed
@@ -642,6 +652,18 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	modelBlockRetentionDays, err := envInt("MODEL_BLOCK_RETENTION_DAYS", 7, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
+	probeRetentionDays, err := envInt("PROBE_RETENTION_DAYS", 30, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
+	unifyBatchRetentionDays, err := envInt("UNIFY_BATCH_RETENTION_DAYS", 30, 0, 36500)
+	if err != nil {
+		return nil, err
+	}
 	siteProbeIntervalSeconds, err := envInt("SITE_PROBE_INTERVAL_SECONDS", 900, 60, 86400)
 	if err != nil {
 		return nil, err
@@ -822,6 +844,9 @@ func Load() (*Config, error) {
 		ModelChangeRetentionDays:      modelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays:     modelChangeAutoIgnoreDays,
 		SiteProbeRetentionDays:        siteProbeRetentionDays,
+		ModelBlockRetentionDays:       modelBlockRetentionDays,
+		ProbeRetentionDays:            probeRetentionDays,
+		UnifyBatchRetentionDays:       unifyBatchRetentionDays,
 		SiteProbeIntervalSeconds:      siteProbeIntervalSeconds,
 		SiteProbeJitterSeconds:        siteProbeJitterSeconds,
 		SiteNewsIntervalSeconds:       siteNewsIntervalSeconds,

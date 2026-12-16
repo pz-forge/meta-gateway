@@ -6,7 +6,8 @@ import (
 )
 
 // ModelBlock records a channel × model combination reported by the upstream
-// as not found; routing skips it until manually cleared.
+// as not found; routing skips it until manually cleared or pruned by
+// PruneModelBlocks once the retention window expires.
 type ModelBlock struct {
 	ID        int64     `json:"id"`
 	ChannelID int64     `json:"channel_id"`
@@ -53,6 +54,20 @@ func (s *DB) UnblockModel(channelID int64, model string) error {
 		return fmt.Errorf("model block delete: %w", err)
 	}
 	return nil
+}
+
+// PruneModelBlocks removes blocks recorded before olderThan. A block is only a
+// reaction to one upstream 404; expiring it lets routing retry the channel
+// later (and re-block if the model is still missing).
+func (s *DB) PruneModelBlocks(olderThan time.Time) (int64, error) {
+	res, err := s.Exec(
+		`DELETE FROM channel_model_blocks WHERE julianday(created_at) IS NOT NULL AND julianday(created_at) < julianday(?)`,
+		sqliteUTC(olderThan),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("model block prune: %w", err)
+	}
+	return res.RowsAffected()
 }
 
 // ListModelBlocks returns all blocks, newest first.

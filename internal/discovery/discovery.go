@@ -66,6 +66,9 @@ type RefreshResult struct {
 	CreatedMembers int       `json:"created_members"`
 	DeletedMembers int       `json:"deleted_members"`
 	DeletedRoutes  int       `json:"deleted_routes"`
+	// SkippedEmpty means the upstream answered with an empty model list while
+	// the channel had models before; the previous snapshot was kept.
+	SkippedEmpty bool `json:"skipped_empty,omitempty"`
 }
 
 type ProbeResult struct {
@@ -370,11 +373,34 @@ func (s *Service) Refresh(ctx context.Context, channelID int64) (*RefreshResult,
 	if err != nil {
 		return nil, err
 	}
+	partial := probe.KeysAttempted > 1 && probe.KeysListed < probe.KeysAttempted
+	// An upstream that suddenly returns an empty model catalogue (transient
+	// gateway response, key-group reset, middleware answering {"data":[]})
+	// must not wipe the last good snapshot or mark every model removed. Keep
+	// the previous models and tell the caller the snapshot was ignored.
+	if len(probe.Models) == 0 && !partial {
+		old, listErr := s.db.DiscoveredModel.List(&probe.ChannelID)
+		if listErr != nil {
+			return nil, internalError("persistence_failure")
+		}
+		if len(old) > 0 {
+			kept := make([]string, 0, len(old))
+			for _, row := range old {
+				kept = append(kept, row.ModelName)
+			}
+			sort.Strings(kept)
+			log.Printf("discovery: channel %d returned an empty model list; keeping the previous %d models", probe.ChannelID, len(kept))
+			return &RefreshResult{
+				ChannelID: probe.ChannelID, Adapter: probe.Adapter, Models: kept,
+				LatencyMs: probe.LatencyMs, CheckedAt: probe.CheckedAt, SkippedEmpty: true,
+			}, nil
+		}
+	}
 	reconciled, err := s.db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{
 		ChannelID:        probe.ChannelID,
 		Models:           probe.Models,
 		CredentialModels: probe.CredentialModels,
-		PartialDiscovery: probe.KeysAttempted > 1 && probe.KeysListed < probe.KeysAttempted,
+		PartialDiscovery: partial,
 		Source:           probe.Adapter,
 		LatencyMs:        probe.LatencyMs,
 		CheckedAt:        probe.CheckedAt,
@@ -449,6 +475,9 @@ func (s *Service) RefreshAll(ctx context.Context) (*RefreshSummary, error) {
 			} else {
 				item.Error = "refresh_failed"
 			}
+			summary.FailureCount++
+		} else if result != nil && result.SkippedEmpty {
+			item.Error = "empty_snapshot_ignored"
 			summary.FailureCount++
 		} else {
 			summary.SuccessCount++

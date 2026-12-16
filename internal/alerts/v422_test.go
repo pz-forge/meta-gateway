@@ -21,14 +21,14 @@ func TestModelChangeMetricsRespectRuleWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	insert := func(model string, detected time.Time) {
+	insert := func(model string, detected time.Time, missCount int) {
 		t.Helper()
-		if _, err := db.Exec(`INSERT INTO model_changes(channel_id, model_name, kind, status, detected_at, candidates_json, miss_count, flap_count, partial_keys) VALUES(?, ?, 'removed', 'pending', ?, '[]', 0, 0, 0)`,
-			channelID, model, detected.Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_changes(channel_id, model_name, kind, status, detected_at, candidates_json, miss_count, flap_count, partial_keys) VALUES(?, ?, 'removed', 'pending', ?, '[]', ?, 0, 0)`,
+			channelID, model, detected.Format(time.RFC3339Nano), missCount); err != nil {
 			t.Fatal(err)
 		}
 	}
-	insert("stale-model", now.Add(-48*time.Hour))
+	insert("stale-model", now.Add(-48*time.Hour), store.ModelChangeConfirmSynces)
 	rule := store.AlertRule{Name: "mc", Metric: MetricModelChangeRemoved, Operator: "gt", WindowSeconds: 3600, Enabled: true}
 	svc := New(db, nil)
 	metrics := svc.computeMetrics(context.Background(), []store.AlertRule{rule})
@@ -39,7 +39,16 @@ func TestModelChangeMetricsRespectRuleWindow(t *testing.T) {
 		t.Fatalf("stale removal appeared in detail: %s", detail)
 	}
 
-	insert("fresh-model", now)
+	insert("unconfirmed-model", now, store.ModelChangeConfirmSynces-1)
+	metrics = svc.computeMetrics(context.Background(), []store.AlertRule{rule})
+	if got := metrics[MetricModelChangeRemoved]; got != 0 {
+		t.Fatalf("single-snapshot removal counted: %v", got)
+	}
+	if detail := svc.modelChangeDetail(rule); strings.Contains(detail, "unconfirmed-model") {
+		t.Fatalf("unconfirmed removal appeared in detail: %s", detail)
+	}
+
+	insert("fresh-model", now, store.ModelChangeConfirmSynces)
 	metrics = svc.computeMetrics(context.Background(), []store.AlertRule{rule})
 	if got := metrics[MetricModelChangeRemoved]; got != 1 {
 		t.Fatalf("fresh pending removal = %v, want 1", got)
@@ -48,8 +57,11 @@ func TestModelChangeMetricsRespectRuleWindow(t *testing.T) {
 	if !strings.Contains(detail, "fresh-model") || strings.Contains(detail, "stale-model") {
 		t.Fatalf("detail did not filter by window: %s", detail)
 	}
-	if !strings.Contains(detail, "窗口 1h") {
-		t.Fatalf("detail missing window label: %s", detail)
+	if !strings.Contains(detail, "窗口 1h") || !strings.Contains(detail, "连续缺失 3 次") {
+		t.Fatalf("detail missing window/confirmation label: %s", detail)
+	}
+	if strings.Contains(detail, "unconfirmed-model") {
+		t.Fatalf("unconfirmed removal appeared in detail: %s", detail)
 	}
 }
 

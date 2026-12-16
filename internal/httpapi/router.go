@@ -481,6 +481,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	RegisterStopper(alertRulesCancel)
 	// Daily balance-history snapshot + retention prunes (balance, decision
 	// snapshots, health history, model changes): see maintenance.BalanceSweeper.
+	auditHandler := NewAuditHandler(db, cfg.AuditRetentionDays, cfg.AuditRetentionRows)
 	balanceSweeper := maintenance.NewBalanceSweeperWithRetention(accountService, db, maintenance.RetentionConfig{
 		BalanceHistoryDays:        cfg.BalanceHistoryRetentionDays,
 		DecisionSnapshotDays:      cfg.DecisionSnapshotRetentionDays,
@@ -490,6 +491,10 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 		ModelChangeDays:           cfg.ModelChangeRetentionDays,
 		ModelChangeAutoIgnoreDays: cfg.ModelChangeAutoIgnoreDays,
 		SiteProbeDays:             cfg.SiteProbeRetentionDays,
+		ModelBlockDays:            cfg.ModelBlockRetentionDays,
+		ProbeDays:                 cfg.ProbeRetentionDays,
+		UnifyBatchDays:            cfg.UnifyBatchRetentionDays,
+		AuditCleanup:              auditHandler.CleanupExpired,
 	}, logger)
 	balanceSweeper.Start()
 	RegisterStopper(balanceSweeper.Stop)
@@ -619,7 +624,6 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	adminGroup.Group(func(module chi.Router) {
 		NewWebDAVHandler(webdavService).Register(module)
 	})
-	auditHandler := NewAuditHandler(db, cfg.AuditRetentionDays, cfg.AuditRetentionRows)
 	auditHandler.Register(adminGroup)
 	backupService := dependencies.BackupService
 	if backupService == nil {

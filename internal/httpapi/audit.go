@@ -68,10 +68,17 @@ func (h *AuditHandler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuditHandler) cleanup(w http.ResponseWriter, _ *http.Request) {
-	removed, err := h.db.AuditEvent.Cleanup(time.Now(), int(h.retentionDays.Load()), int(h.retentionRows.Load()))
+	removed, err := h.CleanupExpired()
 	if err != nil {
 		writeError(w, 500, "audit cleanup failed")
 		return
 	}
 	writeJSON(w, 200, map[string]int64{"removed": removed})
+}
+
+// CleanupExpired applies the configured audit retention. The daily sweep
+// calls it so retention does not depend on someone clicking the manual
+// cleanup button.
+func (h *AuditHandler) CleanupExpired() (int64, error) {
+	return h.db.AuditEvent.Cleanup(time.Now(), int(h.retentionDays.Load()), int(h.retentionRows.Load()))
 }

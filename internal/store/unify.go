@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lan/meta-gateway/internal/domain"
 )
@@ -650,4 +651,42 @@ func jsonMarshalRealName(real string) (string, error) {
 		return "", fmt.Errorf("unify mapping encode: %w", err)
 	}
 	return string(encoded), nil
+}
+
+// PruneUndoneUnifyBatches removes batches that were already undone before
+// olderThan, together with their replay ops and snapshots. Active batches are
+// kept so undo keeps working; undone batches only remain as an audit trail.
+func (db *DB) PruneUndoneUnifyBatches(olderThan time.Time) (batches, ops int64, err error) {
+	cutoff := sqliteUTC(olderThan)
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, 0, fmt.Errorf("unify prune begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	opsRes, err := tx.Exec(
+		`DELETE FROM model_unify_ops WHERE batch_id IN (
+			SELECT id FROM model_unify_batches
+			WHERE undone_at IS NOT NULL AND undone_at <> ''
+			  AND julianday(undone_at) IS NOT NULL AND julianday(undone_at) < julianday(?)
+		)`, cutoff)
+	if err != nil {
+		return 0, 0, fmt.Errorf("unify prune ops: %w", err)
+	}
+	if n, _ := opsRes.RowsAffected(); n > 0 {
+		ops = n
+	}
+	batchRes, err := tx.Exec(
+		`DELETE FROM model_unify_batches
+		 WHERE undone_at IS NOT NULL AND undone_at <> ''
+		   AND julianday(undone_at) IS NOT NULL AND julianday(undone_at) < julianday(?)`, cutoff)
+	if err != nil {
+		return 0, 0, fmt.Errorf("unify prune batches: %w", err)
+	}
+	if n, _ := batchRes.RowsAffected(); n > 0 {
+		batches = n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("unify prune commit: %w", err)
+	}
+	return batches, ops, nil
 }

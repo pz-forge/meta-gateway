@@ -244,6 +244,13 @@ func TestAlertMessageIncludesModelChangeDetail(t *testing.T) {
 	if _, err := db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{ChannelID: channelID, Models: []string{"keep"}, CheckedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	// A removal only alerts once it is confirmed missing across consecutive
+	// complete snapshots (miss_count >= ModelChangeConfirmSynces).
+	for i := 0; i < store.ModelChangeConfirmSynces; i++ {
+		if _, err := db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{ChannelID: channelID, Models: []string{"keep"}, CheckedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := db.AlertRule.Upsert(&store.AlertRule{
 		Name: "model removed", Metric: MetricModelChangeRemoved, Operator: "gt",
 		Threshold: 0, WindowSeconds: 3600, CooldownSeconds: 900,

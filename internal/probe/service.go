@@ -203,29 +203,40 @@ func (s *Service) run(ctx context.Context, task *store.ProbeTask, pairs []Pair, 
 			if err := s.db.InsertProbeResult(&result); err != nil {
 				s.logger.Warn("probe: record result", "task", task.ID, "error", err)
 			}
-			failures, err := s.db.UpsertModelHealth(&store.ModelHealth{
-				ChannelID: result.ChannelID,
-				Model: func() string {
-					if result.UpstreamModel != "" {
-						return result.UpstreamModel
+			// A payload rejected by the upstream's anti-probe guard is about
+			// the probe prompt, not the model: keep the probe_results row for
+			// diagnostics but do not mark the model unhealthy or count toward
+			// automatic member disabling.
+			blocked := !result.OK && result.StatusCode >= 400 && result.StatusCode <= 499 &&
+				domain.IsProbeBlockedText(result.Error)
+			if blocked {
+				s.logger.Info("probe: anti-probe guard blocked the payload; skipping model health update",
+					"task", task.ID, "channel", result.ChannelID, "model", result.Model, "status", result.StatusCode)
+			} else {
+				failures, err := s.db.UpsertModelHealth(&store.ModelHealth{
+					ChannelID: result.ChannelID,
+					Model: func() string {
+						if result.UpstreamModel != "" {
+							return result.UpstreamModel
+						}
+						return result.Model
+					}(),
+					OK:        result.OK,
+					LatencyMS: result.LatencyMS,
+					Source:    "probe",
+				})
+				if err != nil {
+					s.logger.Warn("probe: record health", "task", task.ID, "error", err)
+				} else if opts.AutoDisableAfter > 0 {
+					if pair.MemberID > 0 && result.UpstreamModel != "" {
+						failures, err = s.db.ConsecutiveMemberProbeFailures(pair.MemberID, result.UpstreamModel)
+						if err != nil {
+							s.logger.Warn("probe: member history", "error", err)
+							failures = 0
+						}
 					}
-					return result.Model
-				}(),
-				OK:        result.OK,
-				LatencyMS: result.LatencyMS,
-				Source:    "probe",
-			})
-			if err != nil {
-				s.logger.Warn("probe: record health", "task", task.ID, "error", err)
-			} else if opts.AutoDisableAfter > 0 {
-				if pair.MemberID > 0 && result.UpstreamModel != "" {
-					failures, err = s.db.ConsecutiveMemberProbeFailures(pair.MemberID, result.UpstreamModel)
-					if err != nil {
-						s.logger.Warn("probe: member history", "error", err)
-						failures = 0
-					}
+					s.applyHealthAction(pair, result.OK, failures, opts.AutoDisableAfter)
 				}
-				s.applyHealthAction(pair, result.OK, failures, opts.AutoDisableAfter)
 			}
 
 			mu.Lock()
