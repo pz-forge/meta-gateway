@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.30.0] - 2026-12-17
+
+### Fixed
+
+- **`channel_error` / `channel_availability` 告警的 repeat 抑制改用受影响渠道集合指纹**：`repeat_after_seconds` 之前比对的是渲染后的完整 message，而这两类文案里带滚动数字——`channel_error` 带「连续 N 次失败」与最近探测时间，`channel_availability` 带可用性百分比与 ok/total 探测数——每轮探测这些数字都在变，repeat 抑制形同虚设：生产里 rule 2（cooldown 1800s / repeat 86400s）实际每 30 分钟重发一次，rule 3（cooldown 3600s / repeat 86400s）每小时重发一次。现在 `repeatKey` 统一按 metric 取稳定指纹：`channel_error` 用「连续失败达到确认次数的启用渠道 ID 集合」（`confirmedFailingChannelIDs`，`computeChannelError` 同步复用），`channel_availability` 用「窗口内可用性低于阈值、且失败探测数达标的渠道 ID 集合」（`availabilityFingerprint`）。同一批坏渠道在 repeat 窗口内只告警一次，出现新坏渠道立刻告警；启动恢复时对这两类规则也重算指纹（沿用 v4.29.1 的做法），重启不会补发。
+
 ## [v4.29.2] - 2026-12-17
 
 ### Fixed

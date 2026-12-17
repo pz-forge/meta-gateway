@@ -109,14 +109,15 @@ func New(db *store.DB, notifier delivery) *Service {
 			for ruleID, ev := range events {
 				svc.lastRepeatKey[ruleID] = ev.Message
 			}
-			// For model_change rules the repeat key is a content fingerprint, not
-			// the message (which embeds the windowed count and keeps rolling).
-			// Recompute it now so a restart does not re-deliver a churning
-			// upstream's model_change alert on the very next Tick.
+			// Several metrics use a content fingerprint as their repeat key
+			// instead of the rendered message (which embeds rolling counts,
+			// percentages and probe timestamps). Recompute it now so a restart
+			// does not re-deliver an alert that repeat_after_seconds should
+			// have absorbed on the very next Tick.
 			if rules, err := db.AlertRule.List(); err == nil {
 				for _, rule := range rules {
-					if rule.Metric == MetricModelChangeRemoved || rule.Metric == MetricModelChangeRoutes {
-						svc.lastRepeatKey[rule.ID] = svc.modelChangeFingerprint(rule)
+					if ev, ok := events[rule.ID]; ok {
+						svc.lastRepeatKey[rule.ID] = svc.repeatKey(rule, ev.Message)
 					}
 				}
 			}
@@ -168,16 +169,7 @@ func (s *Service) Tick(ctx context.Context) {
 		// Optional repeat suppression: when the alert content is unchanged from
 		// the previous event, wait repeat_after_seconds before notifying again.
 		// Changed detail/value crosses the normal cooldown path.
-		//
-		// Count-style metrics (model_change_removed / model_change_affected_routes)
-		// embed the windowed count into the message, so the message changes every
-		// time the count rolls with the window even when the underlying set of
-		// affected channels is identical. Compare a stable fingerprint of the
-		// affected channels instead so repeat suppression actually sticks.
-		repeatKey := message
-		if rule.Metric == MetricModelChangeRemoved || rule.Metric == MetricModelChangeRoutes {
-			repeatKey = s.modelChangeFingerprint(rule)
-		}
+		repeatKey := s.repeatKey(rule, message)
 		if rule.RepeatAfterSeconds > 0 && fired {
 			if lastKey, ok := s.lastRepeatKey[rule.ID]; ok && lastKey == repeatKey {
 				if now.Sub(last) < time.Duration(rule.RepeatAfterSeconds)*time.Second {
@@ -346,11 +338,37 @@ func (s *Service) modelChangeFingerprint(rule store.AlertRule) string {
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return joinChannelIDs(ids)
+}
+
+// joinChannelIDs renders a channel ID set as the stable fingerprint form
+// ("3|17|29") shared by the repeat-suppression keys.
+func joinChannelIDs(ids []int64) string {
 	keys := make([]string, 0, len(ids))
 	for _, id := range ids {
 		keys = append(keys, strconv.FormatInt(id, 10))
 	}
 	return strings.Join(keys, "|")
+}
+
+// repeatKey returns the key repeat_after_seconds compares across ticks. Most
+// metrics use the rendered message, but messages that embed rolling numbers
+// (windowed counts, availability percentages, consecutive-failure counts,
+// probe timestamps) change on every sweep even while the same channels stay
+// broken — which would defeat repeat suppression and re-page every cooldown.
+// For those metrics the key is the sorted set of affected channels instead:
+// the same set stays quiet for repeat_after_seconds, a newly affected channel
+// changes the key and fires immediately.
+func (s *Service) repeatKey(rule store.AlertRule, message string) string {
+	switch rule.Metric {
+	case MetricModelChangeRemoved, MetricModelChangeRoutes:
+		return s.modelChangeFingerprint(rule)
+	case MetricChannelError:
+		return joinChannelIDs(s.confirmedFailingChannelIDs())
+	case MetricChannelAvailability:
+		return s.availabilityFingerprint(rule)
+	}
+	return message
 }
 
 // computeMinAvailability returns the lowest per-channel availability over the
@@ -379,6 +397,32 @@ func (s *Service) computeMinAvailability(rules []store.AlertRule) float64 {
 	return min
 }
 
+// availabilityFingerprint returns the sorted set of qualifying channels whose
+// windowed probe availability is below the rule threshold. It is the stable
+// part of the channel_availability message: percentages and ok/total counts
+// shift with every sweep and window roll.
+func (s *Service) availabilityFingerprint(rule store.AlertRule) string {
+	window := 24 * time.Hour
+	if rule.WindowSeconds > 0 {
+		window = time.Duration(rule.WindowSeconds) * time.Second
+	}
+	summaries, err := s.db.HealthHistory.Summaries(s.now().Add(-window))
+	if err != nil {
+		return ""
+	}
+	var ids []int64
+	for _, sum := range summaries {
+		if sum.Total-sum.OK < availabilityMinFailures {
+			continue
+		}
+		if sum.Availability < rule.Threshold {
+			ids = append(ids, sum.ChannelID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return joinChannelIDs(ids)
+}
+
 // computeRequestFailRate returns failed/total relay requests over the window.
 func (s *Service) computeRequestFailRate(rules []store.AlertRule) float64 {
 	window := time.Hour
@@ -396,37 +440,47 @@ func (s *Service) computeRequestFailRate(rules []store.AlertRule) float64 {
 	return float64(failed) / float64(total)
 }
 
-// computeChannelError reports 1 when any enabled channel's latest probe
-// failed (probe error present and not the probe_slow verdict) and has failed
-// at least probeFailureConfirmations probes in a row.
-func (s *Service) computeChannelError() float64 {
-	rows, err := s.db.Query(`SELECT id, last_probe_error FROM channels WHERE status = 'enabled' AND last_probe_error <> ''`)
+// confirmedFailingChannelIDs returns the sorted IDs of enabled channels whose
+// latest probe failed (a real failure verdict, not probe_slow/probe_forbidden)
+// and that have failed probeFailureConfirmations probes in a row.
+func (s *Service) confirmedFailingChannelIDs() []int64 {
+	rows, err := s.db.Query(`SELECT id, last_probe_error FROM channels WHERE status = 'enabled' AND last_probe_error <> '' ORDER BY id`)
 	if err != nil {
-		return 0
+		return nil
 	}
-	type failing struct {
-		id      int64
-		verdict string
-	}
-	var candidates []failing
+	var candidates []int64
 	for rows.Next() {
-		var f failing
-		if err := rows.Scan(&f.id, &f.verdict); err != nil {
+		var id int64
+		var verdict string
+		if err := rows.Scan(&id, &verdict); err != nil {
 			continue
 		}
-		if f.verdict != domain.CategoryProbeSlow && f.verdict != domain.CategoryProbeForbidden {
-			candidates = append(candidates, f)
+		if verdict == domain.CategoryProbeSlow || verdict == domain.CategoryProbeForbidden {
+			continue
 		}
+		candidates = append(candidates, id)
 	}
 	rows.Close()
-	for _, f := range candidates {
-		n, err := s.db.HealthHistory.ConsecutiveFailures(f.id)
+	var ids []int64
+	for _, id := range candidates {
+		n, err := s.db.HealthHistory.ConsecutiveFailures(id)
 		if err != nil {
 			continue
 		}
 		if n >= probeFailureConfirmations {
-			return 1
+			ids = append(ids, id)
 		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// computeChannelError reports 1 when any enabled channel's latest probe
+// failed (probe error present and not the probe_slow verdict) and has failed
+// at least probeFailureConfirmations probes in a row.
+func (s *Service) computeChannelError() float64 {
+	if len(s.confirmedFailingChannelIDs()) > 0 {
+		return 1
 	}
 	return 0
 }
