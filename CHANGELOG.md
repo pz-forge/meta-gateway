@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.33.0] - 2026-12-17
+
+### Fixed
+
+- **`probe_slow` 抖动去抖（健康巡检告警降噪）**：`healthsweep` 每次 state 翻转都会 `SendAlert`，而 notifier 的冷却签名是 `level||title||message`，message 里带 `延迟 xxxms` 这种每次都变的内容 → 1800s 冷却完全没生效；单次慢采样就会让渠道 Operational → Degraded → Operational 来回翻转，各发一条「渠道性能降级/恢复」Telegram。生产 24h 内全站 **138 次** state 翻转（65 次降级 + 64 次恢复），ch27 一家 57 次（29 段 degraded 里 25 段只慢 1 次采样）、ch16 20 次、ch34 3 次。现在 `adoptHealthLocked` 对 **Degraded ↔ Operational 的翻转要求连续 2 次采样**才采纳（第一次先挂起，回到原状态就取消）；`StateError` 仍立即采纳。按 24h 数据估计 ch27 的降级段数 29 → 4，全站消息 138 → ~20-30。
+- **`health_sweep` job_runs 不再因「1 of 1」标 failed**：v4.27.0 的多数阈值 `failed*2 > probed` 是按 5 分钟 flush 批次算的，而各渠道自适应间隔 5–15 分钟，一个批次常常只装 1 个 probe → n=1 时 `1*2>1` 恒成立，12-17 01:03:47 因 ch11 `upstream_failure` 记成失败 `"1 of 1 probes failed"`（Jobs 面板红一条）。现在加最小样本门槛 `probed >= 3` 才判 failed（部分失败仍留在 summary 的 `failures` 里）。
+- **清除单个 route member 健康时同步释放整渠道的 account_error 冷却**：v4.32.0 的 `CoolByChannel` 把 ch34 的 37 个 route_member 全部冻结后，控制台的「清除健康」是按 member 的 `ClearHealth(id)`，只清 1 行 → 点一次不生效（route 450 有 4 个 member 要点 4 次，其它 33 个还在别的 route 里冷着）。现在 `clearRouteMemberHealth` 发现该 member 的 `last_error == "account_error"` 时，会再调 `RouteMemberStore.ClearChannelAccountError(channelID)` 把同渠道所有 account_error 行一起清掉；其它渠道不受影响。
+
 ## [v4.32.0] - 2026-12-17
 
 ### Fixed

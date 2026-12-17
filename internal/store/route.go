@@ -712,6 +712,22 @@ func (s *RouteMemberStore) ClearHealth(id int64) error {
 	return nil
 }
 
+// ClearChannelAccountError releases every account_error cooldown row of a
+// channel (written by CoolByChannel, see v4.32.0). Account-level failures park
+// all route members of the channel together; without this, clearing the health
+// of the one member the operator clicked would leave its siblings cooled and
+// the channel still out of rotation — a single clear would be a no-op.
+func (s *RouteMemberStore) ClearChannelAccountError(channelID int64) error {
+	if channelID <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE route_members SET fail_count=0, cooldown_until=NULL, last_error='', updated_at=datetime('now') WHERE channel_id=? AND last_error='account_error'`, channelID)
+	if err != nil {
+		return fmt.Errorf("route member clear channel account error: %w", err)
+	}
+	return nil
+}
+
 // RecoverExpired returns members to a clean state after their penalty ends.
 // The failure history is already preserved in proxy_logs, so an expired
 // cooldown should not leave a stale red health state in the admin UI.

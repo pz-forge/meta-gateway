@@ -381,9 +381,29 @@ func (h *AdminHandler) clearRouteMemberHealth(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	member, err := h.db.RouteMember.GetByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if member == nil {
+		writeError(w, http.StatusNotFound, "route member not found")
+		return
+	}
+	accountError := member.LastError == "account_error"
 	if err := h.db.RouteMember.ClearHealth(id); err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	// account_error is an account-level failure and v4.32.0 cools every route
+	// member of the channel. Clearing only the clicked row would leave its
+	// siblings cooled and the channel still out of rotation, so release the
+	// rest of the channel's account_error rows too.
+	if accountError {
+		if err := h.db.RouteMember.ClearChannelAccountError(member.ChannelID); err != nil {
+			writeStoreError(w, err)
+			return
+		}
 	}
 	updated, err := h.db.RouteMember.GetByID(id)
 	if err != nil {

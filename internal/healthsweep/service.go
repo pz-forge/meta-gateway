@@ -97,8 +97,9 @@ type Service struct {
 	stopping    bool
 	wg          sync.WaitGroup
 
-	mu     sync.RWMutex
-	status map[int64]ChannelHealth
+	mu           sync.RWMutex
+	status       map[int64]ChannelHealth
+	pendingState map[int64]string
 
 	// jobMu guards the aggregated job_runs batch for the whole sweep. Instead of
 	// recording one job_runs row per channel probe (which floods the table with
@@ -217,12 +218,13 @@ func effectiveInterval(cfg Config, streak int) int {
 // New builds the sweep service. notifier may be nil (alerts disabled).
 func New(db *store.DB, probe prober, notifier *webhook.Notifier, cfg Config) *Service {
 	return &Service{
-		db:        db,
-		probe:     probe,
-		notifier:  notifier,
-		cfg:       sanitizeConfig(cfg),
-		status:    make(map[int64]ChannelHealth),
-		probeWake: make(chan struct{}),
+		db:           db,
+		probe:        probe,
+		notifier:     notifier,
+		cfg:          sanitizeConfig(cfg),
+		status:       make(map[int64]ChannelHealth),
+		pendingState: make(map[int64]string),
+		probeWake:    make(chan struct{}),
 	}
 }
 
@@ -343,6 +345,7 @@ func (s *Service) spawnForEnabled(ctx context.Context) {
 			s.lifecycleMu.Unlock()
 			s.mu.Lock()
 			delete(s.status, ch.ID)
+			delete(s.pendingState, ch.ID)
 			s.mu.Unlock()
 			break
 		}
@@ -354,6 +357,7 @@ func (s *Service) spawnForEnabled(ctx context.Context) {
 	for id := range s.status {
 		if !active[id] {
 			delete(s.status, id)
+			delete(s.pendingState, id)
 		}
 	}
 	s.mu.Unlock()
@@ -369,6 +373,7 @@ func (s *Service) reserveLoop(channelID int64) bool {
 		return false
 	}
 	s.status[channelID] = ChannelHealth{ChannelID: channelID, State: StateUnknown}
+	delete(s.pendingState, channelID)
 	return true
 }
 
@@ -383,10 +388,12 @@ func (s *Service) channelLoop(ctx context.Context, channelID int64) {
 	// spawn a duplicate loop.
 	s.mu.Lock()
 	s.status[channelID] = ChannelHealth{ChannelID: channelID, State: StateUnknown}
+	delete(s.pendingState, channelID)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.status, channelID)
+		delete(s.pendingState, channelID)
 		s.mu.Unlock()
 	}()
 	probeStreak := 0
@@ -516,9 +523,14 @@ func (s *Service) flushJobBatch() {
 	failed := b.states[StateError]
 	// A single persistently broken channel must not mark every sweep round as
 	// "failed" forever — that paints the Jobs panel permanently red and drowns
-	// out real outages. Only flag the round when a majority of probes errored;
-	// partial failures stay visible in the summary's "failures" field.
-	if failed > 0 && failed*2 > b.probed {
+	// out real outages. Only flag the round when a majority of probes errored,
+	// and only with enough samples to call it a majority: channels probe on
+	// their own 5-15 minute intervals, so a 5-minute flush window often holds
+	// a single probe, and "1 of 1 failed" would flag the round for one flaky
+	// channel (v4.27's majority check never fired for n=1). Partial failures
+	// stay visible in the summary's "failures" field.
+	const minSweepFailureSample = 3
+	if failed > 0 && b.probed >= minSweepFailureSample && failed*2 > b.probed {
 		runErr = fmt.Errorf("%d of %d probes failed", failed, b.probed)
 	}
 	_ = s.db.RecordJobRun("health_sweep", b.startedAt, time.Since(b.startedAt), runErr, summary)
@@ -624,12 +636,14 @@ func (s *Service) probeOnceContext(parent context.Context, channelID int64) {
 
 	s.mu.Lock()
 	previous, existed := s.status[channelID]
-	s.status[channelID] = health
+	adopted := s.adoptHealthLocked(channelID, previous, existed, health)
+	s.status[channelID] = adopted
 	s.mu.Unlock()
 
 	// Alert on transitions only (steady-state failures would spam; the notifier
 	// throttles anyway, but the transition filter keeps the signal clean).
-	if s.notifier != nil && existed && previous.State != state {
+	if s.notifier != nil && existed && previous.State != adopted.State {
+		state := adopted.State
 		label := s.channelLabel(channelID)
 		title := map[string]string{
 			StateOperational: "渠道健康恢复",
@@ -643,9 +657,47 @@ func (s *Service) probeOnceContext(parent context.Context, channelID int64) {
 		}[state]
 		if title != "" {
 			s.notifier.SendAlert(ctx, level, title,
-				channelAlertText(label, probeAlertDetail(state, latency, cfg.DegradedThresholdMs, health.Error, previous.State)))
+				channelAlertText(label, probeAlertDetail(state, adopted.LatencyMs, cfg.DegradedThresholdMs, adopted.Error, previous.State)))
 		}
 	}
+}
+
+// adoptHealthLocked applies the state-machine debounce for a freshly probed
+// sample. A single slow probe (probe_slow) is a common latency blip: without
+// debouncing the channel flips Operational -> Degraded -> Operational and
+// fires a "degraded"/"recovered" notification pair every time (ch27 flapped
+// 57 times in 24h and 25 of its 29 degraded runs were a single sample; the
+// notifier's signature includes the detail text, so its cooldown never
+// suppressed them). Degraded and Operational transitions therefore require
+// two consecutive samples of the new state; probe errors are adopted at once.
+func (s *Service) adoptHealthLocked(channelID int64, previous ChannelHealth, existed bool, health ChannelHealth) ChannelHealth {
+	if s.pendingState == nil {
+		s.pendingState = make(map[int64]string)
+	}
+	if !existed || previous.State == health.State {
+		delete(s.pendingState, channelID)
+		return health
+	}
+	if !debouncedProbeState(previous.State, health.State) {
+		delete(s.pendingState, channelID)
+		return health
+	}
+	if s.pendingState[channelID] != health.State {
+		// First sample of the new state: hold the previous state until the
+		// next probe confirms it.
+		s.pendingState[channelID] = health.State
+		return previous
+	}
+	delete(s.pendingState, channelID)
+	return health
+}
+
+// debouncedProbeState reports whether a state transition should wait for a
+// second consecutive sample. Only Degraded <-> Operational latency blips are
+// debounced; Error is always adopted immediately.
+func debouncedProbeState(from, to string) bool {
+	return (from == StateOperational && to == StateDegraded) ||
+		(from == StateDegraded && to == StateOperational)
 }
 
 // probeAlertDetail renders the operator-facing detail line for a channel state
