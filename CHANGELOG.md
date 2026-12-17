@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.32.0] - 2026-12-17
+
+### Fixed
+
+- **account_error 冷却整个渠道的所有 member**：account_error 是账号级失败（额度/余额耗尽、账号被停），但之前冷却只写进被命中的那一行 `route_members`——`memberScopedFailure=false` 只在当次请求里把渠道加入 `excludedChannels`，下一个请求从库里重读时同渠道的兄弟 member（同 route 其它 group，或该渠道在其它 route 的 member）照样 `eligible:true`、score 满分，于是又被选中、又 403。生产里 ch34 实锤：13:51 冷 1665 → 14:03 选 1666 又 403；15:36 冷 1665 → 15:44 选 1666 又 403（ch34 在 30 多个 route 里有 37 个 member，只有 2 个有过冷却）。新增 `RouteMemberStore.CoolByChannel(channelID, now, cooldown, category)`：一条 `UPDATE route_members ... WHERE channel_id = ?` 把整个渠道所有 route 的所有 member 一起冷却，每行 `fail_count` 沿用 `RecordFailure` 的语义（冷却窗口内再中 +1，过期后从 1 重新计）。
+- **account_error 不再计入连续失败，不会把额度耗尽的渠道自动禁用**：account_error 走 `recordMemberFailure` 时顺带 `recordChannelFailure` → `consecutive_failures+1`，ch34 当天已经累到 4 / 阈值 5——下一次 403（1665 冷却 16:06 UTC 到期后）就会触发 AutoDisable + 告警，额度恢复后渠道也不会自己回来。现在 `account_error` 分支改调新增的 `recordAccountError`（仅 `CoolByChannel` + `observeError`，不碰 `consecutive_failures`）：额度耗尽是**可恢复**状态，由 v4.31.0 的 30m → 1h → … → 24h 阶梯冷却兜底，恢复后自然回池，符合「坏渠道降权不禁用」。
+
 ## [v4.31.0] - 2026-12-17
 
 ### Fixed

@@ -1111,6 +1111,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					}
 					s.recordModelCooldown(candidate.Member.ID, req.UpstreamModel, penalty)
 					log.Printf("proxy: model-scoped failure, cooling member=%d model=%s for %s (request_id=%s)", candidate.Member.ID, req.UpstreamModel, penalty, req.RequestID)
+				} else if category == "account_error" {
+					// An account-level failure is shared by every route member on
+					// the channel: cool the whole channel (all routes), not just
+					// the row the request hit, and skip the consecutive-failure
+					// tally so recoverable quota exhaustion cannot auto-disable
+					// the channel.
+					s.recordAccountError(req, candidate.Channel.ID, req.UpstreamModel, penalty, category)
 				} else {
 					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, penalty, category)
 				}

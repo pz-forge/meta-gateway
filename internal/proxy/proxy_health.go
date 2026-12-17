@@ -41,6 +41,30 @@ func (s *Service) recordMemberFailure(req Request, memberID, channelID int64, mo
 	s.observeError(channelID, model)
 }
 
+// recordAccountError cools every route member of the channel (all routes, not
+// just the row the request hit) after an account-level failure, and skips the
+// channel consecutive-failure tally on purpose. An account_error means the
+// upstream account itself is unusable for now (quota / balance / link /
+// suspension), which every model and route on the channel shares: cooling
+// only the hit member left its siblings eligible and the next request
+// re-picked the same account and failed again. The escalating
+// accountErrorPenalty already keeps the channel out of rotation
+// (30m → 1h → … → 24h) and the account recovers by itself once the quota
+// window resets, so counting it toward auto-disable would turn a recoverable
+// quota exhaustion into a permanently disabled channel.
+func (s *Service) recordAccountError(req Request, channelID int64, model string, cooldown time.Duration, category string) {
+	if req.Probe || req.Diagnostic {
+		return
+	}
+	if !s.faultProtectionEnabled.Load() {
+		return
+	}
+	if _, err := s.db.RouteMember.CoolByChannel(channelID, s.now(), cooldown, category); err != nil {
+		log.Printf("proxy: record account error channel_id=%d: %v", channelID, err)
+	}
+	s.observeError(channelID, model)
+}
+
 // transportPenalty implements the jitter exemption for transport failures
 // (connection refused, TLS, timeouts): the FIRST failure of a consecutive
 // streak earns no member cooldown, while a repeat inside the same streak

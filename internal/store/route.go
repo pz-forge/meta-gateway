@@ -650,6 +650,34 @@ func (s *RouteMemberStore) RecordFailure(id int64, now time.Time, cooldown time.
 	return nil
 }
 
+// CoolByChannel applies an account-level cooldown to every route member of a
+// channel, across all routes. An account_error (quota / balance / link /
+// suspension) belongs to the channel's upstream account, not to the single
+// (route, member) row the request happened to hit: cooling only that row
+// leaves the channel's sibling members eligible — same route or other routes —
+// so the next request picks the same dead account and fails again. Each row
+// follows RecordFailure's escalation rule: a repeat inside an active cooldown
+// increments fail_count, an expired window starts a fresh cycle.
+func (s *RouteMemberStore) CoolByChannel(channelID int64, now time.Time, cooldown time.Duration, category string) (int64, error) {
+	if channelID <= 0 || cooldown <= 0 {
+		return 0, nil
+	}
+	until := now.Add(cooldown).UTC().Format(time.RFC3339Nano)
+	res, err := s.db.Exec(`UPDATE route_members SET
+		fail_count = CASE WHEN cooldown_until IS NOT NULL AND julianday(cooldown_until) > julianday(?) THEN fail_count + 1 ELSE 1 END,
+		cooldown_until = ?, last_error = ?, updated_at = datetime('now')
+		WHERE channel_id = ?`,
+		now.UTC().Format(time.RFC3339Nano), until, category, channelID)
+	if err != nil {
+		return 0, fmt.Errorf("route member cool channel: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("route member cool channel rows: %w", err)
+	}
+	return n, nil
+}
+
 // FailureCount returns the consecutive failure count for a member.
 func (s *RouteMemberStore) FailureCount(id int64) (int, error) {
 	var count int
