@@ -72,6 +72,11 @@ type Service struct {
 	// lastEvent tracks the most recent persisted event per rule so identical
 	// repeats can follow repeat_after_seconds instead of the shorter cooldown.
 	lastEvent map[int64]store.AlertEvent
+	// lastRepeatKey holds the repeat-suppression key per rule: a stable content
+	// fingerprint for count-style metrics (whose rendered message embeds a
+	// rolling count) and the rendered message otherwise. It is kept separate
+	// from lastEvent.Message, which stays human-readable for the console.
+	lastRepeatKey map[int64]string
 }
 
 // New creates the evaluator. notifier may be nil (rules still evaluate, but
@@ -84,6 +89,7 @@ func New(db *store.DB, notifier delivery) *Service {
 		sustainedSince: make(map[int64]time.Time),
 		lastFiredAt:    make(map[int64]time.Time),
 		lastEvent:      make(map[int64]store.AlertEvent),
+		lastRepeatKey:  make(map[int64]string),
 	}
 	// Restore per-rule cooldown from persisted events so a restart does not
 	// re-fire alerts that were just delivered.
@@ -99,6 +105,13 @@ func New(db *store.DB, notifier delivery) *Service {
 			log.Printf("alerts: restore last event state: %v", err)
 		} else {
 			svc.lastEvent = events
+			// Seed the repeat keys from the persisted messages. For count-style
+			// metrics this is only approximate (the fingerprint is recomputed on
+			// the next Tick), so a restart may re-deliver one model_change alert;
+			// acceptable given how rarely the service restarts.
+			for ruleID, ev := range events {
+				svc.lastRepeatKey[ruleID] = ev.Message
+			}
 		}
 	}
 	return svc
@@ -144,17 +157,28 @@ func (s *Service) Tick(ctx context.Context) {
 			continue
 		}
 		message := s.alertMessage(rule, value)
-		// Optional repeat suppression: when the rendered alert is unchanged
-		// from the previous event, wait repeat_after_seconds before notifying
-		// again. Changed detail/value crosses the normal cooldown path.
+		// Optional repeat suppression: when the alert content is unchanged from
+		// the previous event, wait repeat_after_seconds before notifying again.
+		// Changed detail/value crosses the normal cooldown path.
+		//
+		// Count-style metrics (model_change_removed / model_change_affected_routes)
+		// embed the windowed count into the message, so the message changes every
+		// time the count rolls with the window even when the underlying set of
+		// removed models is identical. Compare a stable fingerprint of the
+		// channel+model pairs instead so repeat suppression actually sticks.
+		repeatKey := message
+		if rule.Metric == MetricModelChangeRemoved || rule.Metric == MetricModelChangeRoutes {
+			repeatKey = s.modelChangeFingerprint(rule)
+		}
 		if rule.RepeatAfterSeconds > 0 && fired {
-			if lastEv, ok := s.lastEvent[rule.ID]; ok && lastEv.Message == message {
+			if lastKey, ok := s.lastRepeatKey[rule.ID]; ok && lastKey == repeatKey {
 				if now.Sub(last) < time.Duration(rule.RepeatAfterSeconds)*time.Second {
 					continue
 				}
 			}
 		}
 		s.lastFiredAt[rule.ID] = now
+		s.lastRepeatKey[rule.ID] = repeatKey
 		delivered := false
 		deliveryErr := ""
 		if s.notifier != nil {
@@ -290,6 +314,24 @@ func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []sto
 		items = append(items, it)
 	}
 	return removed, len(routes), items, nil
+}
+
+// modelChangeFingerprint returns a stable repeat-suppression key for the
+// model_change rules: the sorted set of channel+model pairs currently in the
+// window, independent of the count (which rolls with the window) and of row
+// ordering. The same set of removals yields the same key so repeat_after_seconds
+// suppresses re-delivery even as the count fluctuates.
+func (s *Service) modelChangeFingerprint(rule store.AlertRule) string {
+	_, _, items, err := s.windowedModelChanges([]store.AlertRule{rule})
+	if err != nil {
+		return ""
+	}
+	keys := make([]string, 0, len(items))
+	for _, it := range items {
+		keys = append(keys, fmt.Sprintf("%d:%s", it.ChannelID, it.ModelName))
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, "|")
 }
 
 // computeMinAvailability returns the lowest per-channel availability over the

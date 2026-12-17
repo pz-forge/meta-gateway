@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.28.0] - 2026-12-17
+
+### Fixed
+
+- **model_change 告警的 repeat 抑制改用内容指纹**：`repeat_after_seconds` 之前比对的是渲染后的完整 message，而 `model_change_removed` / `model_change_affected_routes` 的 message 里带「连续缺失 N 次」的 miss_count——模型持续缺失时 miss_count 一直涨，message 就一直在变，导致 repeat 抑制形同虚设，配合 1h cooldown 每小时重发一次（公益站目录 churn 时尤其烦）。现在对这两个 count 型 metric 改比对「被移除的 channel+model 集合」指纹（`modelChangeFingerprint`，排序后拼接，不含 miss_count），同一批模型无论缺失多少次都只在 `repeat_after_seconds` 窗口内告警一次，新增/恢复模型才重新告警。
+
 ## [v4.27.0] - 2026-12-16
 
 ### Changed
