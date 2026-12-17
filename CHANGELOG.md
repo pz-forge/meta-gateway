@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.29.1] - 2026-12-17
+
+### Fixed
+
+- **model_change 告警重启后不再误重发一次**：v4.28 起 model_change 规则的 repeat 键是内容指纹，但服务启动时从 `alert_events` 恢复的是 message（含窗口计数的文案），二者对不上——每次重启/更新后首个 Tick 都会把 model_change 告警重发一遍。现在启动恢复时对 model_change 规则直接重算指纹，重启后同渠道的告警被 `repeat_after_seconds` 正常吸收。
+
 ## [v4.29.0] - 2026-12-17
 
 ### Fixed

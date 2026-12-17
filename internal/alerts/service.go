@@ -106,12 +106,19 @@ func New(db *store.DB, notifier delivery) *Service {
 			log.Printf("alerts: restore last event state: %v", err)
 		} else {
 			svc.lastEvent = events
-			// Seed the repeat keys from the persisted messages. For count-style
-			// metrics this is only approximate (the fingerprint is recomputed on
-			// the next Tick), so a restart may re-deliver one model_change alert;
-			// acceptable given how rarely the service restarts.
 			for ruleID, ev := range events {
 				svc.lastRepeatKey[ruleID] = ev.Message
+			}
+			// For model_change rules the repeat key is a content fingerprint, not
+			// the message (which embeds the windowed count and keeps rolling).
+			// Recompute it now so a restart does not re-deliver a churning
+			// upstream's model_change alert on the very next Tick.
+			if rules, err := db.AlertRule.List(); err == nil {
+				for _, rule := range rules {
+					if rule.Metric == MetricModelChangeRemoved || rule.Metric == MetricModelChangeRoutes {
+						svc.lastRepeatKey[rule.ID] = svc.modelChangeFingerprint(rule)
+					}
+				}
 			}
 		}
 	}
@@ -165,8 +172,8 @@ func (s *Service) Tick(ctx context.Context) {
 		// Count-style metrics (model_change_removed / model_change_affected_routes)
 		// embed the windowed count into the message, so the message changes every
 		// time the count rolls with the window even when the underlying set of
-		// removed models is identical. Compare a stable fingerprint of the
-		// channel+model pairs instead so repeat suppression actually sticks.
+		// affected channels is identical. Compare a stable fingerprint of the
+		// affected channels instead so repeat suppression actually sticks.
 		repeatKey := message
 		if rule.Metric == MetricModelChangeRemoved || rule.Metric == MetricModelChangeRoutes {
 			repeatKey = s.modelChangeFingerprint(rule)
