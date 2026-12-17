@@ -924,8 +924,14 @@ export const api = (client: ApiClient) => ({
   createModelAggregate: (body: {
     name: string;
     note?: string;
+    auto_pattern?: string;
     members: { model: string; source_channel_ids?: number[] }[];
   }) => client.post<ModelAggregate>("/admin/model-aggregates", body),
+  /** Omitted auto_pattern keeps the stored regexp; "" turns auto-collect off. */
+  updateModelAggregate: (
+    id: number,
+    body: { name?: string; note?: string; auto_pattern?: string },
+  ) => client.put<ModelAggregate>(`/admin/model-aggregates/${id}`, body),
   deleteModelAggregate: (id: number, withRoute = true) =>
     client.delete(`/admin/model-aggregates/${id}?with_route=${withRoute}`),
   consolePins: (signal?: AbortSignal) =>

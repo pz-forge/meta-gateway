@@ -3,7 +3,9 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -29,8 +31,28 @@ type aggregateMemberRequest struct {
 type aggregateRequest struct {
 	Name string `json:"name"`
 	Note string `json:"note"`
+	// AutoPattern is an optional regular expression: any model later discovered
+	// on an auto-synced channel that matches joins the aggregate route
+	// automatically (nil on update keeps the stored pattern, "" clears it).
+	AutoPattern *string `json:"auto_pattern,omitempty"`
 	// Members used only at create: it is the fan-out of the picked models.
 	Members []aggregateMemberRequest `json:"members,omitempty"`
+}
+
+// normalizeAggregateAutoPattern trims and validates an auto_pattern. Empty
+// clears the feature; anything else must compile as an RE2 regexp.
+func normalizeAggregateAutoPattern(raw string) (string, error) {
+	pattern := strings.TrimSpace(raw)
+	if pattern == "" {
+		return "", nil
+	}
+	if len(pattern) > 512 {
+		return "", errors.New("auto_pattern is too long (max 512 characters)")
+	}
+	if _, err := regexp.Compile(pattern); err != nil {
+		return "", fmt.Errorf("auto_pattern is not a valid regular expression: %v", err)
+	}
+	return pattern, nil
 }
 
 func registerAggregateRoutes(r chi.Router, h *AdminHandler) {
@@ -103,6 +125,12 @@ func (h *AdminHandler) setPin(w http.ResponseWriter, r *http.Request) {
 type aggregateView struct {
 	store.Aggregate
 	RouteAlive bool `json:"route_alive"`
+	// AutoMembersAdded is set on the create/update response: how many members
+	// the saved auto_pattern attached immediately from the current snapshot.
+	AutoMembersAdded int `json:"auto_members_added,omitempty"`
+	// AutoApplyError reports that the pattern was saved but could not be
+	// applied right now (the next discovery pass retries it).
+	AutoApplyError string `json:"auto_apply_error,omitempty"`
 }
 
 func (h *AdminHandler) listAggregates(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +231,14 @@ func (h *AdminHandler) createAggregate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	autoPattern := ""
+	if body.AutoPattern != nil {
+		autoPattern, err = normalizeAggregateAutoPattern(*body.AutoPattern)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	rt := &domain.Route{
 		ModelPattern: name,
 		Enabled:      true,
@@ -226,7 +262,7 @@ func (h *AdminHandler) createAggregate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	aggID, err := h.db.CreateAggregate(name, routeID, body.Note)
+	aggID, err := h.db.CreateAggregate(name, routeID, body.Note, autoPattern)
 	if err != nil {
 		// A name collision here means the console raced itself (or reused a
 		// retired name) — surface 409 and keep the route: the name exists as a
@@ -244,8 +280,20 @@ func (h *AdminHandler) createAggregate(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	view := aggregateView{Aggregate: *created, RouteAlive: true}
+	if autoPattern != "" {
+		added, applyErr := h.db.ApplyAggregateAutoPattern(r.Context(), aggID)
+		if applyErr != nil {
+			view.AutoApplyError = applyErr.Error()
+		} else {
+			view.AutoMembersAdded = added
+			if added > 0 {
+				h.modelsCache.Invalidate()
+			}
+		}
+	}
 	h.bootstrapNewModel(name)
-	writeJSON(w, http.StatusCreated, aggregateView{Aggregate: *created, RouteAlive: true})
+	writeJSON(w, http.StatusCreated, view)
 }
 
 func (h *AdminHandler) updateAggregate(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +319,15 @@ func (h *AdminHandler) updateAggregate(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = existing.Name
 	}
-	if err := h.db.UpdateAggregate(id, name, body.Note); err != nil {
+	autoPattern := existing.AutoPattern
+	if body.AutoPattern != nil {
+		autoPattern, err = normalizeAggregateAutoPattern(*body.AutoPattern)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := h.db.UpdateAggregate(id, name, body.Note, autoPattern); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, http.StatusConflict, "aggregate name already exists")
 			return
@@ -284,7 +340,28 @@ func (h *AdminHandler) updateAggregate(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, aggregateView{Aggregate: *updated})
+	view := aggregateView{Aggregate: *updated, RouteAlive: true}
+	if updated.RouteID > 0 {
+		if rt, rtErr := h.db.Route.GetByID(updated.RouteID); rtErr == nil {
+			view.RouteAlive = rt != nil
+		}
+	}
+	// A saved pattern applies to the current snapshot right away, so the console
+	// can say "collected N models" without waiting for discovery. Re-saving the
+	// same pattern is idempotent but still runs: it picks up models discovered
+	// since the last apply.
+	if body.AutoPattern != nil && autoPattern != "" {
+		added, applyErr := h.db.ApplyAggregateAutoPattern(r.Context(), id)
+		if applyErr != nil {
+			view.AutoApplyError = applyErr.Error()
+		} else {
+			view.AutoMembersAdded = added
+			if added > 0 {
+				h.modelsCache.Invalidate()
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (h *AdminHandler) deleteAggregate(w http.ResponseWriter, r *http.Request) {

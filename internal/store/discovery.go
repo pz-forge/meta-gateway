@@ -41,6 +41,9 @@ type ReconcileResult struct {
 	CreatedMembers int `json:"created_members"`
 	DeletedMembers int `json:"deleted_members"`
 	DeletedRoutes  int `json:"deleted_routes"`
+	// AutoAggregateMembers counts members attached to aggregate routes by their
+	// auto_pattern during this reconcile (v4.35).
+	AutoAggregateMembers int `json:"auto_aggregate_members"`
 }
 
 func (s *DiscoveredModelStore) List(channelID *int64) ([]domain.DiscoveredModel, error) {
@@ -235,6 +238,17 @@ func (s *DiscoveredModelStore) Reconcile(ctx context.Context, input ReconcileInp
 
 	// Retain disappeared bindings and routes, including automatic ones, so an
 	// operator can remap them without losing IDs, overrides, or health state.
+
+	// Auto-synced channels also feed aggregate routes whose auto_pattern matches
+	// a discovered model: a new same-family model joins the aggregate on the
+	// sync that discovers it, without the operator re-running the fan-out.
+	if domain.NormalizeModelSyncMode(syncMode) == domain.ModelSyncModeAuto {
+		added, attachErr := attachAggregateAutoMembers(ctx, tx, input.ChannelID, input.Models)
+		if attachErr != nil {
+			return result, attachErr
+		}
+		result.AutoAggregateMembers += added
+	}
 
 	if err = tx.Commit(); err != nil {
 		return result, fmt.Errorf("discovery reconcile commit: %w", err)

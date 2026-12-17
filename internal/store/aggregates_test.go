@@ -18,7 +18,7 @@ func TestAggregateRecordLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, err := db.CreateAggregate("agg-model", routeID, "for hermes")
+	id, err := db.CreateAggregate("agg-model", routeID, "for hermes", "^deepseek-v4")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,10 +29,13 @@ func TestAggregateRecordLifecycle(t *testing.T) {
 	if agg.Name != "agg-model" || agg.RouteID != routeID || agg.Note != "for hermes" {
 		t.Fatalf("aggregate = %+v", agg)
 	}
+	if agg.AutoPattern != "^deepseek-v4" {
+		t.Fatalf("auto_pattern = %q, want ^deepseek-v4", agg.AutoPattern)
+	}
 
 	// A second aggregate with the same public name is refused by the unique
 	// index — the console surfaces it as a conflict, not a silent second row.
-	if _, err := db.CreateAggregate("agg-model", 0, ""); err == nil {
+	if _, err := db.CreateAggregate("agg-model", 0, "", ""); err == nil {
 		t.Fatal("duplicate aggregate name accepted")
 	}
 
@@ -41,11 +44,11 @@ func TestAggregateRecordLifecycle(t *testing.T) {
 		t.Fatalf("by route: %v %v", byRoute, err)
 	}
 
-	if err := db.UpdateAggregate(id, "agg-model-2", "renamed"); err != nil {
+	if err := db.UpdateAggregate(id, "agg-model-2", "renamed", "^deepseek-v4\\.1$"); err != nil {
 		t.Fatal(err)
 	}
 	renamed, _ := db.AggregateByID(id)
-	if renamed.Name != "agg-model-2" || renamed.Note != "renamed" {
+	if renamed.Name != "agg-model-2" || renamed.Note != "renamed" || renamed.AutoPattern != `^deepseek-v4\.1$` {
 		t.Fatalf("renamed = %+v", renamed)
 	}
 
@@ -76,7 +79,7 @@ func TestAggregateSurvivesRouteDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateAggregate("agg-survivor", routeID, ""); err != nil {
+	if _, err := db.CreateAggregate("agg-survivor", routeID, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Route.Delete(routeID); err != nil {

@@ -1148,6 +1148,11 @@ export interface ModelAggregate {
   name: string;
   route_id?: number;
   note?: string;
+  /** Regular expression: models discovered later whose name matches join automatically. */
+  auto_pattern?: string;
+  /** Set on the create/update response: members attached by auto_pattern right away. */
+  auto_members_added?: number;
+  auto_apply_error?: string;
   created_at?: string;
   updated_at?: string;
   /** False when the route behind the aggregate was deleted through the route editor. */

@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.35.0] - 2026-12-17
+
+### Added
+
+- **聚合模型支持「自动收录」（`auto_pattern` 正则）**：`model_aggregates` 新增 `auto_pattern` 列（迁移 164）。每次自动同步（`model_sync_mode=auto`）渠道的 discovery 对账结束前，仍在列的模型只要名字命中某个聚合的 `auto_pattern`，就会在同一个事务里作为该聚合 route 的成员挂上（`mapping_json={"real":"<模型名>"}`，`auto=1`、`weight=100`、`group=default`，与手工 fan-out 的成员同构）；已有成员不动、重跑幂等，手动同步渠道不参与。创建 / 更新聚合（`POST/PUT /admin/model-aggregates`，新增字段 `auto_pattern`）时立即按当前 `discovered_models` 快照（仅 enabled + auto 渠道）回填一次，响应带 `auto_members_added` / `auto_apply_error`；`auto_pattern` 按 Go 正则（RE2）校验，非法返回 400，更新时省略保留原值、传空串关闭。控制台聚合列表每行新增「设置自动收录」内联编辑，创建表单多一个输入框。
+
 ## [v4.34.0] - 2026-12-17
 
 ### Fixed

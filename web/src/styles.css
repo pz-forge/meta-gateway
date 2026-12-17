@@ -3724,6 +3724,14 @@ td.actions {
 .aggregate-row > button {
   margin-left: auto;
 }
+.aggregate-row > button + button {
+  margin-left: 0;
+}
+.aggregate-auto-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .aggregate-picks {
   display: flex;
   flex-direction: column;

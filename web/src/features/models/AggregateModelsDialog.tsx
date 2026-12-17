@@ -34,10 +34,14 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
+  /** Regexp for the create form: later discoveries matching it join the aggregate. */
+  const [autoPattern, setAutoPattern] = useState("");
   /** model name → source channel ids ([] = every channel serving it). */
   const [picked, setPicked] = useState<Record<string, number[]>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [result, setResult] = useState<{ created: number } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Inline editor for an existing aggregate's auto_pattern. */
+  const [patternDraft, setPatternDraft] = useState<{ id: number; value: string } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ModelAggregate | null>(null);
 
   const aggregates = useQuery({
@@ -69,15 +73,40 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
     mutationFn: (input: {
       name: string;
       note?: string;
+      auto_pattern?: string;
       members: { model: string; source_channel_ids?: number[] }[];
     }) => service.createModelAggregate(input),
     invalidateKeys: [...AGGREGATE_INVALIDATE_KEYS],
-    onSuccess: () => {
-      setResult({ created: 1 });
+    onSuccess: (data) => {
+      const created = t("modelsPage.aggregates.created");
+      setNotice(
+        data.auto_members_added
+          ? `${created} ${t("modelsPage.aggregates.autoSaved", { n: data.auto_members_added })}`
+          : created,
+      );
       setName("");
       setNote("");
+      setAutoPattern("");
       setPicked({});
       setCreating(false);
+    },
+  });
+
+  const updatePattern = useAdminMutation({
+    mutationFn: (input: { id: number; name: string; note: string; autoPattern: string }) =>
+      service.updateModelAggregate(input.id, {
+        name: input.name,
+        note: input.note,
+        auto_pattern: input.autoPattern,
+      }),
+    invalidateKeys: [...AGGREGATE_INVALIDATE_KEYS],
+    onSuccess: (data) => {
+      setPatternDraft(null);
+      setNotice(
+        data.auto_apply_error
+          ? t("modelsPage.aggregates.autoApplyFailed", { error: data.auto_apply_error })
+          : t("modelsPage.aggregates.autoSaved", { n: data.auto_members_added ?? 0 }),
+      );
     },
   });
 
@@ -96,6 +125,7 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
     create.mutate({
       name: name.trim(),
       note: note.trim() || undefined,
+      auto_pattern: autoPattern.trim() || undefined,
       members: pickedNames.map((model) => ({
         model,
         source_channel_ids: (picked[model] ?? []).length > 0 ? picked[model] : undefined,
@@ -107,7 +137,7 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
     <Dialog
       title={t("modelsPage.aggregates.title")}
       onClose={onClose}
-      busy={create.isPending || remove.isPending}
+      busy={create.isPending || remove.isPending || updatePattern.isPending}
       actions={
         creating ? (
           <>
@@ -130,10 +160,10 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
         )
       }
     >
-      {result ? (
+      {notice ? (
         <div className="unify-result" role="status">
           <Check size={14} />
-          {t("modelsPage.aggregates.created")}
+          {notice}
         </div>
       ) : null}
 
@@ -152,6 +182,15 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
             <span>{t("modelsPage.aggregates.note")}</span>
             <input value={note} onChange={(event) => setNote(event.target.value)} />
           </label>
+          <label className="field">
+            <span>{t("modelsPage.aggregates.autoPattern")}</span>
+            <input
+              value={autoPattern}
+              placeholder={t("modelsPage.aggregates.autoPatternPlaceholder")}
+              onChange={(event) => setAutoPattern(event.target.value)}
+            />
+          </label>
+          <p className="unify-section-hint">{t("modelsPage.aggregates.autoPatternHint")}</p>
           <section className="unify-section">
             <h3>{t("modelsPage.aggregates.pickTitle")}</h3>
             <p className="unify-section-hint">{t("modelsPage.aggregates.pickHint")}</p>
@@ -245,6 +284,53 @@ export function AggregateModelsDialog({ onClose }: { onClose: () => void }) {
                     ) : null}
                   </div>
                   {agg.note ? <span className="muted">{agg.note}</span> : null}
+                  {patternDraft?.id === agg.id ? (
+                    <div className="aggregate-auto-edit">
+                      <input
+                        value={patternDraft.value}
+                        placeholder={t("modelsPage.aggregates.autoPatternPlaceholder")}
+                        onChange={(event) =>
+                          setPatternDraft({ id: agg.id, value: event.target.value })
+                        }
+                      />
+                      <Button
+                        variant="secondary"
+                        disabled={updatePattern.isPending}
+                        onClick={() =>
+                          updatePattern.mutate({
+                            id: agg.id,
+                            name: agg.name,
+                            note: agg.note ?? "",
+                            autoPattern: patternDraft.value.trim(),
+                          })
+                        }
+                      >
+                        {t("common.save")}
+                      </Button>
+                      <Button variant="quiet" onClick={() => setPatternDraft(null)}>
+                        {t("common.cancel")}
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="muted">
+                        {agg.auto_pattern
+                          ? t("modelsPage.aggregates.autoPatternOn", {
+                              pattern: agg.auto_pattern,
+                            })
+                          : t("modelsPage.aggregates.autoPatternOff")}
+                      </span>
+                      <button
+                        type="button"
+                        className="unify-covered-toggle"
+                        onClick={() =>
+                          setPatternDraft({ id: agg.id, value: agg.auto_pattern ?? "" })
+                        }
+                      >
+                        {t("modelsPage.aggregates.autoPatternEdit")}
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="unify-covered-toggle"

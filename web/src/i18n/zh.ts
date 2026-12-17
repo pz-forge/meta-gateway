@@ -2111,6 +2111,15 @@ export const zh: Dict = {
   "modelsPage.aggregates.name": "新模型名",
   "modelsPage.aggregates.namePlaceholder": "例如 hermes-model",
   "modelsPage.aggregates.note": "备注（可选）",
+  "modelsPage.aggregates.autoPattern": "自动收录（正则，可选）",
+  "modelsPage.aggregates.autoPatternPlaceholder": "例如 ^(mistral/)?deepseek-v4[-.]1-flash",
+  "modelsPage.aggregates.autoPatternHint":
+    "以后任何自动同步渠道新发现的模型，只要名字命中这个正则（Go 正则语法），就会自动挂进本聚合；上游仍按模型自己的名字转发。留空 = 关闭。",
+  "modelsPage.aggregates.autoPatternOn": "自动收录：{pattern}",
+  "modelsPage.aggregates.autoPatternOff": "自动收录未开启",
+  "modelsPage.aggregates.autoPatternEdit": "设置自动收录",
+  "modelsPage.aggregates.autoSaved": "立即收录 {n} 个模型。",
+  "modelsPage.aggregates.autoApplyFailed": "已保存，但立即收录失败：{error}",
   "modelsPage.aggregates.pickTitle": "选择要收拢的模型",
   "modelsPage.aggregates.pickHint":
     "勾选一个模型即把它当前服务的启用渠道挂进聚合；展开可只挑部分渠道。成员转发时仍用各自的上游模型名。",

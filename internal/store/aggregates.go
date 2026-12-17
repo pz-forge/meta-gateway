@@ -16,24 +16,26 @@ import (
 // aggregate and links back to it, so the console can list aggregates without
 // guessing which routes are aggregates.
 type Aggregate struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	RouteID   int64     `json:"route_id,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	RouteID     int64     `json:"route_id,omitempty"`
+	Note        string    `json:"note,omitempty"`
+	AutoPattern string    `json:"auto_pattern,omitempty"`
+	CreatedAt   time.Time `json:"created_at,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
 // CreateAggregate records an aggregate whose route has just been created. The
 // unique name index rejects a second aggregate with the same public name; the
-// caller surfaces that as a conflict.
-func (db *DB) CreateAggregate(name string, routeID int64, note string) (int64, error) {
+// caller surfaces that as a conflict. autoPattern is the optional regexp used
+// to auto-collect later-discovered models; see aggregate_auto.go.
+func (db *DB) CreateAggregate(name string, routeID int64, note, autoPattern string) (int64, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return 0, fmt.Errorf("aggregate name required")
 	}
-	res, err := db.Exec(`INSERT INTO model_aggregates(name, route_id, note) VALUES(?,?,?)`,
-		name, routeID, note)
+	res, err := db.Exec(`INSERT INTO model_aggregates(name, route_id, note, auto_pattern) VALUES(?,?,?,?)`,
+		name, routeID, note, strings.TrimSpace(autoPattern))
 	if err != nil {
 		return 0, fmt.Errorf("aggregate create: %w", err)
 	}
@@ -47,13 +49,13 @@ func (db *DB) CreateAggregate(name string, routeID int64, note string) (int64, e
 // UpdateAggregate renames/re-notes an aggregate. The route is untouched: the
 // route's model_pattern only changes through the aggregate-create flow (which
 // sets both atomically) or the plain route editor.
-func (db *DB) UpdateAggregate(id int64, name, note string) error {
+func (db *DB) UpdateAggregate(id int64, name, note, autoPattern string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("aggregate name required")
 	}
-	res, err := db.Exec(`UPDATE model_aggregates SET name=?, note=?, updated_at=datetime('now') WHERE id=?`,
-		name, note, id)
+	res, err := db.Exec(`UPDATE model_aggregates SET name=?, note=?, auto_pattern=?, updated_at=datetime('now') WHERE id=?`,
+		name, note, strings.TrimSpace(autoPattern), id)
 	if err != nil {
 		return fmt.Errorf("aggregate update: %w", err)
 	}
@@ -104,7 +106,7 @@ func (db *DB) AggregateByRoute(routeID int64) (*Aggregate, error) {
 	if routeID <= 0 {
 		return nil, nil
 	}
-	row := db.QueryRow(`SELECT id,name,COALESCE(route_id,0),note,created_at,updated_at
+	row := db.QueryRow(`SELECT id,name,COALESCE(route_id,0),note,COALESCE(auto_pattern,''),created_at,updated_at
 		FROM model_aggregates WHERE route_id=?`, routeID)
 	agg, err := scanAggregateRow(row)
 	if err != nil {
@@ -118,20 +120,16 @@ func (db *DB) AggregateByRoute(routeID int64) (*Aggregate, error) {
 
 // AggregateByID returns one aggregate, or nil when the id is unknown.
 func (db *DB) AggregateByID(id int64) (*Aggregate, error) {
-	row := db.QueryRow(`SELECT id,name,COALESCE(route_id,0),note,created_at,updated_at
+	row := db.QueryRow(`SELECT id,name,COALESCE(route_id,0),note,COALESCE(auto_pattern,''),created_at,updated_at
 		FROM model_aggregates WHERE id=?`, id)
-	var a Aggregate
-	var createdAt, updatedAt string
-	err := row.Scan(&a.ID, &a.Name, &a.RouteID, &a.Note, &createdAt, &updatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+	agg, err := scanAggregateRow(row)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("aggregate get: %w", err)
 	}
-	a.CreatedAt = parseFlexibleTime(createdAt)
-	a.UpdatedAt = parseFlexibleTime(updatedAt)
-	return &a, nil
+	return agg, nil
 }
 
 // CreateRouteMember inserts one member through the DB handle — the admin
@@ -144,7 +142,7 @@ func (db *DB) CreateRouteMember(r *domain.RouteMember) (int64, error) {
 // ListAggregates returns every aggregate, oldest first. RouteID may point at a
 // route that has since been deleted; the handler resolves liveness per row.
 func (db *DB) ListAggregates() ([]Aggregate, error) {
-	rows, err := db.Query(`SELECT id,name,COALESCE(route_id,0),note,created_at,updated_at
+	rows, err := db.Query(`SELECT id,name,COALESCE(route_id,0),note,COALESCE(auto_pattern,''),created_at,updated_at
 		FROM model_aggregates ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate list: %w", err)
@@ -164,7 +162,7 @@ func (db *DB) ListAggregates() ([]Aggregate, error) {
 func scanAggregate(rows *sql.Rows) (*Aggregate, error) {
 	var a Aggregate
 	var createdAt, updatedAt string
-	if err := rows.Scan(&a.ID, &a.Name, &a.RouteID, &a.Note, &createdAt, &updatedAt); err != nil {
+	if err := rows.Scan(&a.ID, &a.Name, &a.RouteID, &a.Note, &a.AutoPattern, &createdAt, &updatedAt); err != nil {
 		return nil, fmt.Errorf("aggregate scan: %w", err)
 	}
 	finalizeAggregate(&a, createdAt, updatedAt)
@@ -174,7 +172,7 @@ func scanAggregate(rows *sql.Rows) (*Aggregate, error) {
 func scanAggregateRow(row *sql.Row) (*Aggregate, error) {
 	var a Aggregate
 	var createdAt, updatedAt string
-	if err := row.Scan(&a.ID, &a.Name, &a.RouteID, &a.Note, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&a.ID, &a.Name, &a.RouteID, &a.Note, &a.AutoPattern, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
 	finalizeAggregate(&a, createdAt, updatedAt)

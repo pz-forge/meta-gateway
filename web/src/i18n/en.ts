@@ -1896,6 +1896,15 @@ export const en: Dict = {
   "modelsPage.aggregates.name": "New model name",
   "modelsPage.aggregates.namePlaceholder": "e.g. hermes-model",
   "modelsPage.aggregates.note": "Note (optional)",
+  "modelsPage.aggregates.autoPattern": "Auto-collect (regexp, optional)",
+  "modelsPage.aggregates.autoPatternPlaceholder": "e.g. ^(mistral/)?deepseek-v4[-.]1-flash",
+  "modelsPage.aggregates.autoPatternHint":
+    "Any model later discovered on an auto-synced channel whose name matches this regexp (Go syntax) joins this aggregate automatically; each member still forwards its own upstream name. Empty = off.",
+  "modelsPage.aggregates.autoPatternOn": "Auto-collect: {pattern}",
+  "modelsPage.aggregates.autoPatternOff": "Auto-collect off",
+  "modelsPage.aggregates.autoPatternEdit": "Set auto-collect",
+  "modelsPage.aggregates.autoSaved": "Collected {n} model(s) right away.",
+  "modelsPage.aggregates.autoApplyFailed": "Saved, but the immediate collect failed: {error}",
   "modelsPage.aggregates.pickTitle": "Pick the models to aggregate",
   "modelsPage.aggregates.pickHint":
     "Picking a model attaches the enabled channels that serve it; expand a pick to narrow the channels. Each member still forwards its own upstream name.",
