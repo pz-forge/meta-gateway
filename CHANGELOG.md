@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.38.0] - 2026-12-19
+
+### Fixed
+
+- **出站请求丢弃空 text part（对标 axonhub #3215）**：Responses→Chat 的 `inputContentText` 在多模态（带图）分支不再把 `{"type":"text","text":""}` 塞进 content 数组；`ChatToAnthropicMessages` 不再为空 assistant 轮/无可用内容的工具轮生成空 text 块或 `content:""`（Anthropic 会报 "text content blocks must be non-empty"），空 user 轮也跳过。Gemini 出站早已用 `if text != ""` 挡住，无需改。避免严格上游因空文本块直接 400。
+- **Chat↔Responses 转换保留 cache 控制的可移植内核（对标 new-api #8376）**：`responsesRequest` 新增 `prompt_cache_options` 结构化字段；`ResponsesToChat` 在扁平 `prompt_cache_retention` 为空时，从 `prompt_cache_options`（`retention` / `ttl`）推导出 chat/completions 能表达的值（`24h`、`in_memory`；≥24h 的数值 TTL 归为 `24h`），其余 chat 无法表达的（explicit mode、sub-day TTL、prewarm、breakpoint、comparison id）一律忽略而非半转发，`prompt_cache_options` 本体绝不外泄到上游。注：new-api 原 PR 的 `prompt_cache_options` 是其 relaykit 私有结构，完整移植无对应语义，仅取「结构化缓存提示→chat retention」这一可移植内核。
+
 ## [v4.37.0] - 2026-12-18
 
 ### Fixed

@@ -91,6 +91,12 @@ type responsesRequest struct {
 	ServiceTier          string          `json:"service_tier"`
 	User                 string          `json:"user"`
 	Metadata             json.RawMessage `json:"metadata"`
+	// prompt_cache_options is a structured cache hint some OpenAI-compatible
+	// clients send instead of the flat prompt_cache_retention field. Only the
+	// subset chat/completions can express (a retention/TTL) is honored; the rest
+	// (explicit mode, prewarm, breakpoints, comparison ids) has no chat upstream
+	// equivalent and is ignored rather than forwarded half-way.
+	PromptCacheOptions json.RawMessage `json:"prompt_cache_options"`
 }
 
 type responsesTool struct {
@@ -235,7 +241,11 @@ func ResponsesToChatReport(body []byte) ([]byte, []string, error) {
 	if key := strings.TrimSpace(req.PromptCacheKey); key != "" {
 		out["prompt_cache_key"] = key
 	}
-	if retention := strings.TrimSpace(req.PromptCacheRetention); retention != "" {
+	retention := strings.TrimSpace(req.PromptCacheRetention)
+	if retention == "" {
+		retention = responsesCacheOptionsRetention(req.PromptCacheOptions)
+	}
+	if retention != "" {
 		out["prompt_cache_retention"] = retention
 	}
 	if tier := strings.TrimSpace(req.ServiceTier); tier != "" {
@@ -255,6 +265,54 @@ func ResponsesToChatReport(body []byte) ([]byte, []string, error) {
 		return nil, nil, fmt.Errorf("responses: encode chat body: %w", err)
 	}
 	return encoded, dropped, nil
+}
+
+// responsesCacheOptionsRetention extracts a chat/completions-compatible
+// prompt_cache_retention from a structured prompt_cache_options object. Only
+// values chat understands are returned ("24h" and "in_memory"); a numeric or
+// string TTL of at least 24h maps to "24h". Explicit mode, sub-day TTLs,
+// prewarm, breakpoints and comparison ids are not expressible on a chat
+// upstream and are dropped rather than forwarded half-way.
+func responsesCacheOptionsRetention(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var opts struct {
+		Retention string          `json:"retention"`
+		TTL       json.RawMessage `json:"ttl"`
+	}
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return ""
+	}
+	if r := normalizeChatRetention(opts.Retention); r != "" {
+		return r
+	}
+	if len(opts.TTL) == 0 || string(opts.TTL) == "null" {
+		return ""
+	}
+	var ttl string
+	if err := json.Unmarshal(opts.TTL, &ttl); err == nil {
+		return normalizeChatRetention(ttl)
+	}
+	var secs int
+	if err := json.Unmarshal(opts.TTL, &secs); err == nil && secs >= 86400 {
+		return "24h"
+	}
+	return ""
+}
+
+// normalizeChatRetention maps cache retention spellings onto the two values the
+// chat/completions prompt_cache_retention field accepts, or "" when the value
+// has no chat-compatible equivalent.
+func normalizeChatRetention(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "24h":
+		return "24h"
+	case "in_memory", "in-memory", "inmemory":
+		return "in_memory"
+	default:
+		return ""
+	}
 }
 
 // toolChoiceNamesDropped reports whether tool_choice forces one of the tools the
@@ -369,10 +427,16 @@ func inputContentText(raw json.RawMessage) (any, error) {
 		switch part.Type {
 		case "input_text", "text", "output_text":
 			builder.WriteString(part.Text)
-			content = append(content, map[string]any{"type": "text", "text": part.Text})
+			// Skip empty text so strict upstreams (Anthropic: "text content
+			// blocks must be non-empty") never receive a {"type":"text","text":""}.
+			if part.Text != "" {
+				content = append(content, map[string]any{"type": "text", "text": part.Text})
+			}
 		case "refusal":
 			builder.WriteString(part.Refusal)
-			content = append(content, map[string]any{"type": "text", "text": part.Refusal})
+			if part.Refusal != "" {
+				content = append(content, map[string]any{"type": "text", "text": part.Refusal})
+			}
 		case "input_image":
 			if part.ImageURL == "" {
 				return nil, fmt.Errorf("%w: image file IDs require a native Responses upstream", ErrUnsupportedFeature)

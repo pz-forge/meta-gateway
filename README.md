@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 105 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 106 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -127,6 +127,7 @@
 | v4.32.0 | **account_error 冷却整个渠道的所有 member + 不再计入连续失败（不自动禁用）**：account_error 是账号级失败，之前冷却只写到被命中的那一行 `route_members`（同渠道兄弟 member、其他 route 的 member 仍 `eligible:true`，下一个请求照样选回死账号再 403；生产 ch34 实锤 13:51→14:03、15:36→15:44）。新增 `RouteMemberStore.CoolByChannel` 把该 channel 所有 route 的所有 member 一起冷却（`fail_count` 沿用过期重置语义）；且 account_error 不再调 `recordChannelFailure`（不累 `consecutive_failures`、不触发 auto_disable 告警）——额度耗尽由 30m→24h 阶梯冷却兜底，恢复后自然回池，符合「降权不禁用」 |
 | v4.33.0 | **健康巡检降噪三件套**：① `probe_slow` 抖动去抖——Degraded ↔ Operational 需连续 2 次采样才翻转（Error 立即），不再因单次慢采样反复发「渠道性能降级/恢复」Telegram（24h 全站 138 次翻转、ch27 一家 57 次，29 段降级里 25 段只慢 1 次）；② `health_sweep` 的 job_runs 加最小样本门槛（`probed>=3` 才判 failed），不再出现「1 of 1 probes failed」把整轮标红；③ 清除单个 route member 健康时若其 `last_error=account_error`，顺带清同 channel 所有 account_error 成员（v4.32.0 全渠道冷却后点一次就能放出渠道） |
 | v4.34.0 | **model_change 告警指纹不再随 24h 窗口滚动**：指纹改用「全部 pending+confirmed removed 变更的渠道集合」（不看窗口），修复窗口滚动导致 `repeat_after_seconds=86400` 失效、同批渠道每小时重发（12-17 一天 13 轮 26 条，占当天全部告警）；顺带 `PruneSiteProbe` 清掉超期未刷新的 `site_probe_external` 陈旧快照（watchbot 403 后 122 行挂了一个多月还标 fresh） |
+| v4.38.0 | **出站丢弃空 text part + Chat↔Responses 保留 cache 控制内核**：① 对标 axonhub #3215，`ResponsesToChat` 多模态分支不再外泄 `{"type":"text","text":""}`，`ChatToAnthropicMessages` 不再生成空 text 块/`content:""`（空 assistant/空 user/无可用工具轮跳过），防严格上游 400；② 对标 new-api #8376，`responsesRequest` 加 `prompt_cache_options`，`ResponsesToChat` 从结构化缓存提示推导 chat 能表达的 `prompt_cache_retention`（`24h`/`in_memory`，`prompt_cache_options` 本体不外泄，explicit/prewarm/breakpoint 等忽略） |
 | v4.37.0 | **聚合自动收录三件套 + Sticky 迟到命中保护**：① 手动删除的自动收录成员记入新表 `aggregate_auto_skips`（迁移 165），下一轮对账不再重挂，直到重新保存 `auto_pattern` 才清空（`DeleteMemberGroup` 按 group 批量记墓碑）；② 自动成员判重改用「有效真实模型」（成员 `mapping_json.real` > 路由 `mapping_json.real` > `model_pattern`，`json_extract` 容忍空白 JSON），修复同名不同真实模型漏挂 / 同真实模型重复挂；③ 新增 `StickyStore.Refresh`，转发成功时仅当「选择时命中的条目仍在且仍指向同一渠道」才延长 TTL——飞行途中被并发 failover 改绑或已过期则不覆盖，避免慢请求迟到成功把会话从新渠道拽回旧渠道（对标 gpt-load #1055） |
 | v4.36.0 | **JSON path 通配符 `#` 补齐 set/delete**：`jsonPathSet`/`jsonPathDelete` 数组 `#` 逐元素递归（支持嵌套；末段 set 逐元素深拷贝、末段 delete 清空数组；缺失容器建空数组），修复 `payload_rules` / `post_body_overrides` / `upstream_map` 中 `messages.#.x` 的 delete 静默无操作与 set 整条被跳过（对标 axonhub #3238）；非通配路径行为不变 |
 | v4.35.1 | **依赖安全 + Responses→Chat 透传提示字段**：`react-router-dom` 锁文件 7.18.2 → 7.18.8（清 6 条 react-router 公告，`npm audit --omit=dev` 归零）；`ResponsesToChat` 透传 `prompt_cache_key` / `prompt_cache_retention` / `service_tier` / `user` / `metadata`（空值不输出），`prompt_cache_retention` 加入自适应丢弃参数 |

@@ -128,6 +128,11 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 			// Anthropic-compatible endpoint accepts; tool_calls force the block
 			// array, which is the only shape that can carry them.
 			if len(message.ToolCalls) == 0 {
+				if text == "" {
+					// An empty assistant turn carries nothing; Anthropic rejects
+					// empty content, so skip it instead of sending `content: ""`.
+					continue
+				}
 				messages = append(messages, map[string]any{"role": "assistant", "content": text})
 				continue
 			}
@@ -139,7 +144,10 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 			}
 			blocks = append(blocks, anthropicToolUseBlocks(message.ToolCalls)...)
 			if len(blocks) == 0 {
-				blocks = append(blocks, map[string]any{"type": "text", "text": ""})
+				// Every tool call was nameless and dropped; an empty text block is
+				// rejected by Anthropic ("text content blocks must be non-empty"),
+				// so skip the turn instead of emitting one.
+				continue
 			}
 			messages = append(messages, map[string]any{"role": "assistant", "content": blocks})
 		case "tool", "function":
@@ -153,6 +161,10 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 				}},
 			})
 		case "user", "":
+			if text == "" {
+				// Empty user content is rejected by Anthropic; skip the empty turn.
+				continue
+			}
 			messages = append(messages, map[string]any{
 				"role":    "user",
 				"content": text,
