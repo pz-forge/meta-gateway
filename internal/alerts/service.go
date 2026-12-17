@@ -284,6 +284,23 @@ func modelChangeWindow(rules []store.AlertRule) time.Duration {
 	return 24 * time.Hour
 }
 
+// confirmedRemovedChanges returns every pending, confirmed removal regardless
+// of when it was detected. Callers that need freshness apply their own window.
+func (s *Service) confirmedRemovedChanges() ([]store.ModelChange, error) {
+	changes, err := s.db.ModelChanges()
+	if err != nil {
+		return nil, err
+	}
+	items := make([]store.ModelChange, 0)
+	for _, it := range changes.Items {
+		if it.Kind != "removed" || it.Status != "pending" || !it.Confirmed {
+			continue
+		}
+		items = append(items, it)
+	}
+	return items, nil
+}
+
 // windowedModelChanges returns the confirmed pending removals detected inside
 // the rule window, their count, and the number of distinct routes they would
 // affect. A removal only counts once it has been missing from
@@ -292,17 +309,14 @@ func modelChangeWindow(rules []store.AlertRule) time.Duration {
 func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []store.ModelChange, error) {
 	window := modelChangeWindow(rules)
 	since := s.now().Add(-window)
-	changes, err := s.db.ModelChanges()
+	confirmed, err := s.confirmedRemovedChanges()
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	removed := 0
 	routes := map[int64]struct{}{}
 	items := make([]store.ModelChange, 0)
-	for _, it := range changes.Items {
-		if it.Kind != "removed" || it.Status != "pending" || !it.Confirmed {
-			continue
-		}
+	for _, it := range confirmed {
 		at, err := time.Parse(time.RFC3339Nano, it.DetectedAt)
 		if err != nil || at.Before(since) {
 			continue
@@ -317,15 +331,16 @@ func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []sto
 }
 
 // modelChangeFingerprint returns a stable repeat-suppression key for the
-// model_change rules: the sorted set of channel IDs with at least one confirmed
-// removal inside the window. It deliberately ignores which models are missing
-// and how many — both roll hour over hour with a churning upstream, which is
-// exactly the noise repeat_after_seconds exists to absorb. The same set of
+// model_change rules: the sorted set of channel IDs with at least one pending
+// confirmed removal. It deliberately ignores which models are missing, how
+// many, and — unlike the metric value — the rule window: the set has to stay
+// put while the 24h window slides, otherwise a channel dropping out of the
+// window flips the key and re-fires the alert every cooldown. The same set of
 // affected channels yields the same key, so an upstream that keeps dropping
 // different models re-pages once per repeat window rather than every tick; a
 // newly affected channel still changes the key and fires.
-func (s *Service) modelChangeFingerprint(rule store.AlertRule) string {
-	_, _, items, err := s.windowedModelChanges([]store.AlertRule{rule})
+func (s *Service) modelChangeFingerprint() string {
+	items, err := s.confirmedRemovedChanges()
 	if err != nil {
 		return ""
 	}
@@ -362,7 +377,7 @@ func joinChannelIDs(ids []int64) string {
 func (s *Service) repeatKey(rule store.AlertRule, message string) string {
 	switch rule.Metric {
 	case MetricModelChangeRemoved, MetricModelChangeRoutes:
-		return s.modelChangeFingerprint(rule)
+		return s.modelChangeFingerprint()
 	case MetricChannelError:
 		return joinChannelIDs(s.confirmedFailingChannelIDs())
 	case MetricChannelAvailability:

@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.34.0] - 2026-12-17
+
+### Fixed
+
+- **`model_change` 告警的重复抑制不再被 24h 窗口滚动破坏**：v4.28/v4.29 的 `modelChangeFingerprint` 取的是「**窗口内** confirmed removed 变更的渠道集合」，而规则窗口（86400s）一滚，早期渠道的 `detected_at` 掉出窗口、集合随之改变 → `repeat_after_seconds=86400` 失效，`cooldown_seconds=3600` 一到点就重发。生产 12-17 一天 `model_change_removed` + `model_change_affected_routes` 成对发了 **13 轮 26 条**（占当天全部告警；value 在 1→7→44→45→40→42 来回跳），12-16 也发了 32 条。现在指纹改用「**全部** pending+confirmed removed 变更的渠道集合」（不看窗口）：只有新渠道出现 confirmed removal、或用户处理/7 天自动忽略掉某渠道的 pending 才换 key；同一批渠道在重复窗口内只告警一次（v4.30 给 channel_error / channel_availability 换指纹时漏掉的就是这一条）。
+- **`PruneSiteProbe` 清理陈旧的 `site_probe_external` 快照**：这张「最新快照」表靠原地更新，第三方源（watchbot）从 11-13 起一直 403（v4.29.2 退避），122 行快照原样留了一个多月还标着 `fresh`，而 `PruneSiteProbe` 只清 runs/samples/heartbeats/external_history。现在超过 `SITE_PROBE_RETENTION_DAYS`（7 天）没有 `collected_at` 的行一并删除。
+
 ## [v4.33.0] - 2026-12-17
 
 ### Fixed

@@ -689,6 +689,13 @@ func (db *DB) PruneSiteProbe(retentionDays int) (runs int64, samples int64, err 
 	if _, err := tx.Exec(`DELETE FROM site_probe_external_history WHERE collected_at < ?`, cutoff); err != nil {
 		return 0, 0, fmt.Errorf("site probe: prune external history: %w", err)
 	}
+	// The live snapshot is refreshed in place on every successful collection. A
+	// source that goes dark (or sits behind a long 403 backoff) leaves its last
+	// snapshot behind still labelled fresh, so drop rows that have not been
+	// collected inside the retention window as well.
+	if _, err := tx.Exec(`DELETE FROM site_probe_external WHERE collected_at < ?`, cutoff); err != nil {
+		return 0, 0, fmt.Errorf("site probe: prune external: %w", err)
+	}
 	sampleResult, err := tx.Exec(`DELETE FROM site_probe_samples WHERE run_id IN (SELECT id FROM site_probe_runs WHERE started_at < ?)`, cutoff)
 	if err != nil {
 		return 0, 0, fmt.Errorf("site probe: prune samples: %w", err)
