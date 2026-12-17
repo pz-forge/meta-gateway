@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.36.0] - 2026-12-18
+
+### Fixed
+
+- **JSON path 通配符 `#` 现在对 set / delete 同样生效**（此前只有 match 条件用的 `jsonPathGet` 支持 `#`）：`jsonPathSet` / `jsonPathDelete` 的数组分支遇到 `#` 会对每个元素递归应用剩余路径——`messages.#.reasoning_content` 的 delete 不再静默无操作，set 也不再报 `non-numeric index "#" in array` 后被调用方吞掉。`#` 位于最后一段时 set 覆盖每个元素（逐元素深拷贝，避免多个元素共享同一个 map）、delete 清空数组；通配路径下缺失的容器自动建成空数组而不是字面 `#` 键。覆盖 `payload_rules` 的 set/delete、`post_body_overrides` 与 `upstream_map`；非通配路径行为不变。
+
 ## [v4.35.1] - 2026-12-17
 
 ### Security

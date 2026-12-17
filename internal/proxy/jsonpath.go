@@ -146,6 +146,31 @@ func jsonPathSetNode(node any, parts []string, value any) (any, error) {
 		n[head] = updated
 		return n, nil
 	case []any:
+		if head == "#" {
+			// Wildcard: apply the remaining path to every element. Elements
+			// that are not containers have no such field and are left alone,
+			// matching the delete path's "absent is a no-op" rule.
+			if len(parts) == 1 {
+				// "messages.#" sets every element (numeric "messages.0" sets
+				// one). Clone per element so they never share one mutable map.
+				out := make([]any, len(n))
+				for i := range n {
+					out[i] = cloneJSONValue(value)
+				}
+				return out, nil
+			}
+			for i, item := range n {
+				switch item.(type) {
+				case map[string]any, []any:
+					updated, err := jsonPathSetNode(item, parts[1:], cloneJSONValue(value))
+					if err != nil {
+						return nil, err
+					}
+					n[i] = updated
+				}
+			}
+			return n, nil
+		}
 		idx, err := strconv.Atoi(head)
 		if err != nil {
 			return nil, fmt.Errorf("non-numeric index %q in array", head)
@@ -191,6 +216,24 @@ func jsonPathDeleteNode(node any, parts []string) (any, error) {
 		n[head] = updated
 		return n, nil
 	case []any:
+		if head == "#" {
+			if len(parts) == 1 {
+				// "messages.#" deletes every element, the wildcard form of
+				// "messages.0" deleting one.
+				return []any{}, nil
+			}
+			for i, item := range n {
+				switch item.(type) {
+				case map[string]any, []any:
+					updated, err := jsonPathDeleteNode(item, parts[1:])
+					if err != nil {
+						return nil, err
+					}
+					n[i] = updated
+				}
+			}
+			return n, nil
+		}
 		idx, err := strconv.Atoi(head)
 		if err != nil || idx < 0 || idx >= len(n) {
 			return n, nil
@@ -210,10 +253,34 @@ func jsonPathDeleteNode(node any, parts []string) (any, error) {
 }
 
 func newContainerFor(nextPart string) any {
+	if nextPart == "#" {
+		return []any{}
+	}
 	if _, err := strconv.Atoi(nextPart); err == nil {
 		return []any{}
 	}
 	return map[string]any{}
+}
+
+// cloneJSONValue deep-copies a JSON value (maps and slices) so a wildcard set
+// with a composite value does not alias one mutable container across elements.
+func cloneJSONValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[k] = cloneJSONValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = cloneJSONValue(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func nextPart(parts []string, i int) string {
