@@ -997,7 +997,16 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// or the global default off with no override) must not leave a
 			// binding behind for when it opts back in.
 			if stickyStore != nil && decision.StickyActive && sessionKey != "" && !pinnedUpstream(req) {
-				stickyStore.Bind(sessionKey, candidate.Channel.ID, s.now())
+				// A success on the channel already bound at selection time just
+				// extends the existing entry (and only if it is still live and
+				// unchanged — a late success after expiry, eviction or a
+				// concurrent failover rebind must not resurrect/overwrite it).
+				// A miss or a success on another channel writes a fresh binding.
+				if decision.StickyHit && decision.StickyChannelID != nil && *decision.StickyChannelID == candidate.Channel.ID {
+					stickyStore.Refresh(sessionKey, candidate.Channel.ID, s.now())
+				} else {
+					stickyStore.Bind(sessionKey, candidate.Channel.ID, s.now())
+				}
 			}
 			// Hand the gate slot to the response body: the hard ceiling now
 			// covers the full stream lifetime (released when the handler closes

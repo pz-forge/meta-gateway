@@ -55,26 +55,80 @@ func loadAggregateAutoMatchers(ctx context.Context, q sqlQueryer) ([]aggregateAu
 	return out, rows.Err()
 }
 
-// ensureAggregateAutoMember attaches model to routeID for channelID unless a
-// member with the exact {"real": model} mapping already exists. It never
-// touches an existing member — the enabled flag stays the operator's call. The
-// INSERT ... WHERE NOT EXISTS keeps two concurrent passes from adding the same
-// mapping twice. Returns true when a member was inserted.
+// aggregateEffectiveModelSQL is the SQL expression for the upstream model a
+// member actually forwards: its own {"real": …} mapping, else the route-level
+// mapping when the member has no mapping of its own, else the route's literal
+// model pattern. Mirrors the expression member_stats.go uses.
+func aggregateEffectiveModelSQL(member, route string) string {
+	return `CASE
+		WHEN json_valid(` + member + `.mapping_json) AND COALESCE(json_extract(` + member + `.mapping_json, '$.real'), '') <> '' THEN json_extract(` + member + `.mapping_json, '$.real')
+		WHEN TRIM(COALESCE(` + member + `.mapping_json, '')) = '' AND json_valid(` + route + `.mapping_json) AND COALESCE(json_extract(` + route + `.mapping_json, '$.real'), '') <> '' THEN json_extract(` + route + `.mapping_json, '$.real')
+		ELSE ` + route + `.model_pattern END`
+}
+
+// ensureAggregateAutoMember attaches model to routeID for channelID unless the
+// channel already has a member forwarding that effective upstream model (any
+// mapping spelling, or an empty member mapping inheriting a route mapping) or
+// the operator removed this exact (route, channel, model) earlier (tombstone).
+// It never touches an existing member — the enabled flag stays the operator's
+// call. The INSERT ... WHERE NOT EXISTS keeps two concurrent passes from adding
+// the same mapping twice. Returns true when a member was inserted.
 func ensureAggregateAutoMember(ctx context.Context, q sqlQueryer, routeID, channelID int64, model string) (bool, error) {
 	encoded, err := json.Marshal(map[string]string{"real": model})
 	if err != nil {
 		return false, err
 	}
 	mapping := string(encoded)
+	effective := aggregateEffectiveModelSQL("rm", "r")
 	res, err := q.ExecContext(ctx, `INSERT INTO route_members (route_id, channel_id, priority, weight, enabled, auto, manual_override, mapping_json, group_name)
 		SELECT ?, ?, 0, 100, 1, 1, 0, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM route_members WHERE route_id = ? AND channel_id = ? AND mapping_json = ?)`,
-		routeID, channelID, mapping, domain.DefaultRouteGroup, routeID, channelID, mapping)
+		WHERE NOT EXISTS (
+			SELECT 1 FROM route_members rm JOIN routes r ON r.id = rm.route_id
+			WHERE rm.route_id = ? AND rm.channel_id = ? AND `+effective+` = ?
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM aggregate_auto_skips s
+			WHERE s.route_id = ? AND s.channel_id = ? AND s.model = ?
+		)`,
+		routeID, channelID, mapping, domain.DefaultRouteGroup,
+		routeID, channelID, model,
+		routeID, channelID, model)
 	if err != nil {
 		return false, fmt.Errorf("aggregate auto: attach member: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// recordAggregateAutoSkipForMember records a tombstone when memberID belongs to
+// an aggregate route, so removing that member is not undone by the next
+// discovery reconcile or pattern re-apply. Runs before the member row goes
+// away (the SELECT needs it). Members without a resolvable upstream model are
+// left alone.
+func recordAggregateAutoSkipForMember(ex sqlExecutor, memberID int64) error {
+	effective := aggregateEffectiveModelSQL("rm", "r")
+	if _, err := ex.Exec(`INSERT OR IGNORE INTO aggregate_auto_skips (route_id, channel_id, model)
+		SELECT rm.route_id, rm.channel_id, `+effective+`
+		FROM route_members rm
+		JOIN model_aggregates a ON a.route_id = rm.route_id
+		JOIN routes r ON r.id = rm.route_id
+		WHERE rm.id = ? AND TRIM(COALESCE(`+effective+`, '')) <> ''`, memberID); err != nil {
+		return fmt.Errorf("aggregate auto: record skip: %w", err)
+	}
+	return nil
+}
+
+// ResetAggregateAutoSkips clears the manual-removal tombstones for one
+// aggregate route. Saving a pattern is a fresh intent: models the operator
+// removed before are eligible for auto-collect again.
+func (db *DB) ResetAggregateAutoSkips(routeID int64) error {
+	if routeID <= 0 {
+		return nil
+	}
+	if _, err := db.ExecContext(context.Background(), `DELETE FROM aggregate_auto_skips WHERE route_id = ?`, routeID); err != nil {
+		return fmt.Errorf("aggregate auto: reset skips: %w", err)
+	}
+	return nil
 }
 
 // attachAggregateAutoMembers runs every aggregate's auto_pattern over one

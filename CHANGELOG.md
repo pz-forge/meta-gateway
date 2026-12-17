@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.37.0] - 2026-12-18
+
+### Fixed
+
+- **聚合自动收录：手动删掉的成员不再被下一轮对账重新挂回来（tombstone）**：新增 `aggregate_auto_skips` 表（迁移 165）。用户手动删除某个自动收录成员、或按 group 删除（`DeleteMemberGroup`）时，记下 `(route_id, channel_id, 有效模型)`；`attachAggregateAutoMembers` 挂载前会跳过这些墓碑，直到用户重新保存 `auto_pattern`（`ResetAggregateAutoSkips`）才清空——手动意图不再被反复覆盖。
+- **聚合自动成员按「有效真实模型」判重**：此前只按 `model_pattern` 比，成员若用 `mapping_json={"real":...}` 覆盖了真实模型（或路由级 `mapping_json` 兜底），同名不同真实模型的会被误判为重复而漏挂、同名同真实模型又可能重复挂。现在用 `aggregateEffectiveModelSQL` 计算「成员映射 > 路由映射 > model_pattern」的有效真实模型作为判重键（`json_extract`，容忍空白 JSON）。
+- **Sticky 会话粘滞的迟到成功不再抢回绑定**：新增 `StickyStore.Refresh(key, channelID, now)`。转发成功时，如果本次是粘滞命中（`StickyHit`）且命中的正是当前渠道，只在「选择时看到的条目仍在且仍指向同一渠道」时才延长 TTL；若请求在飞行途中会话已被并发 failover 改绑到别的渠道、或条目已过期，则**不**覆盖（只有 Miss 成功或 failover 成功的 `Bind` 才能新建绑定）。避免慢请求的迟到成功把会话从新渠道拽回旧渠道造成来回抖动。
+
 ## [v4.36.0] - 2026-12-18
 
 ### Fixed

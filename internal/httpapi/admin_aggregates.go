@@ -346,11 +346,15 @@ func (h *AdminHandler) updateAggregate(w http.ResponseWriter, r *http.Request) {
 			view.RouteAlive = rt != nil
 		}
 	}
-	// A saved pattern applies to the current snapshot right away, so the console
-	// can say "collected N models" without waiting for discovery. Re-saving the
-	// same pattern is idempotent but still runs: it picks up models discovered
-	// since the last apply.
-	if body.AutoPattern != nil && autoPattern != "" {
+	// Saving a pattern (even the same one) is a fresh intent: forget manual
+	// removal tombstones, then apply to the current snapshot right away so the
+	// console can say "collected N models" without waiting for discovery.
+	if body.AutoPattern != nil && updated.RouteID > 0 {
+		if resetErr := h.db.ResetAggregateAutoSkips(updated.RouteID); resetErr != nil {
+			view.AutoApplyError = resetErr.Error()
+		}
+	}
+	if body.AutoPattern != nil && autoPattern != "" && view.AutoApplyError == "" {
 		added, applyErr := h.db.ApplyAggregateAutoPattern(r.Context(), id)
 		if applyErr != nil {
 			view.AutoApplyError = applyErr.Error()
@@ -386,6 +390,14 @@ func (h *AdminHandler) deleteAggregate(w http.ResponseWriter, r *http.Request) {
 	}
 	if withRoute && existing.RouteID > 0 {
 		if err := h.db.Route.Delete(existing.RouteID); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+	}
+	if !withRoute && existing.RouteID > 0 {
+		// The route stays behind as a plain alias; drop the auto-collect
+		// tombstones that only made sense for the aggregate.
+		if err := h.db.ResetAggregateAutoSkips(existing.RouteID); err != nil {
 			writeStoreError(w, err)
 			return
 		}

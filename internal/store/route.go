@@ -799,7 +799,19 @@ func (s *RouteMemberStore) RenameMemberGroup(routeID int64, from, to string) (in
 
 // DeleteMemberGroup removes every member of one group of a route.
 func (s *RouteMemberStore) DeleteMemberGroup(routeID int64, name string) (int, error) {
-	res, err := s.db.Exec(`DELETE FROM route_members WHERE route_id = ? AND group_name = ?`, routeID, NormalizeMemberGroup(name))
+	group := NormalizeMemberGroup(name)
+	// On an aggregate route, removing a group is an explicit exclusion too:
+	// tombstone every effective upstream model in that group before deleting.
+	effective := aggregateEffectiveModelSQL("rm", "r")
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO aggregate_auto_skips (route_id, channel_id, model)
+		SELECT rm.route_id, rm.channel_id, `+effective+`
+		FROM route_members rm
+		JOIN model_aggregates a ON a.route_id = rm.route_id
+		JOIN routes r ON r.id = rm.route_id
+		WHERE rm.route_id = ? AND rm.group_name = ? AND TRIM(COALESCE(`+effective+`, '')) <> ''`, routeID, group); err != nil {
+		return 0, fmt.Errorf("route member group delete skip: %w", err)
+	}
+	res, err := s.db.Exec(`DELETE FROM route_members WHERE route_id = ? AND group_name = ?`, routeID, group)
 	if err != nil {
 		return 0, fmt.Errorf("route member group delete: %w", err)
 	}
@@ -1065,6 +1077,11 @@ func (s *RouteMemberStore) DeleteTx(tx *sql.Tx, id int64) error {
 }
 
 func deleteRouteMember(ex sqlExecutor, id int64) error {
+	// Removing a member from an aggregate route is an explicit exclusion:
+	// remember it so auto_pattern does not add the model straight back.
+	if err := recordAggregateAutoSkipForMember(ex, id); err != nil {
+		return err
+	}
 	// Deleting a pinned single-mode member exits that mode: the pin would be
 	// dangling otherwise. auto is the safe fallback (full candidate pool).
 	if _, err := ex.Exec(`UPDATE routes SET routing_mode='auto', single_member_id=NULL, updated_at=datetime('now') WHERE single_member_id = ?`, id); err != nil {

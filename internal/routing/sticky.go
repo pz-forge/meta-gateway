@@ -113,6 +113,30 @@ func (s *StickyStore) Bind(key string, channelID int64, now time.Time) {
 	s.binds.Add(1)
 }
 
+// Refresh extends the binding only when the entry observed at selection time
+// is still live and still points at the same channel. A success that lands
+// after the binding expired, was evicted, or was rebound elsewhere while the
+// request was in flight must not resurrect or overwrite it — only Bind (a
+// request that started without a hit, or a failover) may create a binding.
+func (s *StickyStore) Refresh(key string, channelID int64, now time.Time) bool {
+	if key == "" || channelID <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	entry, ok := s.entries[key]
+	if !ok || entry.ChannelID != channelID || !entry.ExpiresAt.After(now) {
+		if ok && !entry.ExpiresAt.After(now) {
+			delete(s.entries, key)
+		}
+		s.mu.Unlock()
+		return false
+	}
+	s.entries[key] = stickyEntry{ChannelID: channelID, ExpiresAt: now.Add(s.ttl)}
+	s.mu.Unlock()
+	s.binds.Add(1)
+	return true
+}
+
 // RecordHit counts a sticky hit; RecordEscape counts a bound session that had
 // to fail over (the bound channel was unavailable).
 func (s *StickyStore) RecordHit()    { s.hits.Add(1) }
