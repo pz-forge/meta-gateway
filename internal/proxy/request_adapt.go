@@ -35,6 +35,7 @@ var droppableRequestParams = []string{
 	"metadata",
 	"safety_identifier",
 	"prompt_cache_key",
+	"prompt_cache_retention",
 	"verbosity",
 	"thinking",
 	"web_search_options",

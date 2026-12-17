@@ -4,6 +4,16 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.35.1] - 2026-12-17
+
+### Security
+
+- **升级 `react-router-dom` 至 `^7.18.8`（锁文件 7.18.2 → 7.18.8）**：7.18.2 命中 6 条 react-router 公告（SSR 文档 route-manifest 无界展开 DoS、turbo-stream 反序列化原型污染、`matchPath` ReDoS 等 3 high + 3 moderate）；`npm audit --omit=dev` 归零，控制台其余依赖不动。
+
+### Fixed
+
+- **Responses→Chat 转换不再丢缓存/分档/归因字段**：`ResponsesToChat` 透传 `prompt_cache_key`、`prompt_cache_retention`、`service_tier`、`user`、`metadata`（空值/缺省不输出，严格上游不会拿到空串或 null）；`/v1/responses` 客户端（Codex 等）落到只支持 `chat/completions` 的渠道时，prompt cache 提示不再悄悄消失。`prompt_cache_retention` 同步加入自适应丢弃参数列表（上游拒收时按既有机制丢弃重试）。
+
 ## [v4.35.0] - 2026-12-17
 
 ### Added

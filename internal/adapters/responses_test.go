@@ -457,3 +457,56 @@ func itemContentText(item map[string]any) string {
 	}
 	return builder.String()
 }
+
+// A Responses-native client (Codex and friends) sends its cache/tier hints on
+// every turn; when the channel only speaks chat/completions they must survive
+// the conversion instead of silently disabling prompt caching.
+func TestResponsesToChatForwardsCacheAndTierHints(t *testing.T) {
+	body := []byte(`{
+		"model":"gpt-5",
+		"input":"hi",
+		"prompt_cache_key":"conv-123",
+		"prompt_cache_retention":"24h",
+		"service_tier":"priority",
+		"user":"u-1",
+		"metadata":{"trace":"abc","tenant":"gy"}
+	}`)
+	converted, err := ResponsesToChat(body)
+	if err != nil {
+		t.Fatalf("ResponsesToChat: %v", err)
+	}
+	var chat map[string]any
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatalf("converted chat body not JSON: %v (%s)", err, converted)
+	}
+	if chat["prompt_cache_key"] != "conv-123" {
+		t.Fatalf("prompt_cache_key lost: %v", chat["prompt_cache_key"])
+	}
+	if chat["prompt_cache_retention"] != "24h" {
+		t.Fatalf("prompt_cache_retention lost: %v", chat["prompt_cache_retention"])
+	}
+	if chat["service_tier"] != "priority" || chat["user"] != "u-1" {
+		t.Fatalf("service_tier/user lost: %v / %v", chat["service_tier"], chat["user"])
+	}
+	metadata, ok := chat["metadata"].(map[string]any)
+	if !ok || metadata["trace"] != "abc" || metadata["tenant"] != "gy" {
+		t.Fatalf("metadata lost or reshaped: %v", chat["metadata"])
+	}
+
+	// Blank or absent hints are omitted entirely so strict chat upstreams
+	// never receive empty strings or nulls.
+	plain := []byte(`{"model":"gpt-5","input":"hi","prompt_cache_key":"  ","prompt_cache_retention":""}`)
+	converted, err = ResponsesToChat(plain)
+	if err != nil {
+		t.Fatalf("ResponsesToChat plain: %v", err)
+	}
+	chat = map[string]any{}
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatalf("plain chat body not JSON: %v", err)
+	}
+	for _, key := range []string{"prompt_cache_key", "prompt_cache_retention", "service_tier", "user", "metadata"} {
+		if _, present := chat[key]; present {
+			t.Fatalf("%s must be omitted when blank/absent, got %v", key, chat[key])
+		}
+	}
+}

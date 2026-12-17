@@ -82,6 +82,15 @@ type responsesRequest struct {
 	Text *struct {
 		Format json.RawMessage `json:"format"`
 	} `json:"text"`
+	// Fields chat/completions understands as-is. Dropping them here made
+	// prompt caching, service tier and attribution silently vanish when a
+	// Responses-native client (Codex and friends) landed on a chat-only
+	// upstream — the caller sends them on every turn.
+	PromptCacheKey       string          `json:"prompt_cache_key"`
+	PromptCacheRetention string          `json:"prompt_cache_retention"`
+	ServiceTier          string          `json:"service_tier"`
+	User                 string          `json:"user"`
+	Metadata             json.RawMessage `json:"metadata"`
 }
 
 type responsesTool struct {
@@ -220,6 +229,23 @@ func ResponsesToChatReport(body []byte) ([]byte, []string, error) {
 		if format, ok := responsesTextFormat(req.Text.Format); ok {
 			out["response_format"] = format
 		}
+	}
+	// Forward the cache/tier/attribution hints that chat/completions also
+	// accepts (empty values are omitted so strict upstreams never see nulls).
+	if key := strings.TrimSpace(req.PromptCacheKey); key != "" {
+		out["prompt_cache_key"] = key
+	}
+	if retention := strings.TrimSpace(req.PromptCacheRetention); retention != "" {
+		out["prompt_cache_retention"] = retention
+	}
+	if tier := strings.TrimSpace(req.ServiceTier); tier != "" {
+		out["service_tier"] = tier
+	}
+	if user := strings.TrimSpace(req.User); user != "" {
+		out["user"] = user
+	}
+	if len(req.Metadata) > 0 && string(req.Metadata) != "null" {
+		out["metadata"] = json.RawMessage(req.Metadata)
 	}
 	if req.Stream {
 		out["stream_options"] = map[string]any{"include_usage": true}
