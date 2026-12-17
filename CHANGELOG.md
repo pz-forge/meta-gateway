@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.29.0] - 2026-12-17
+
+### Fixed
+
+- **model_change 告警 repeat 指纹降到渠道粒度**：v4.28 的内容指纹是「被移除的 channel+model 集合」，但对一个目录天天在变的公益站渠道（每轮都有新模型确认移除、旧模型出窗口、模型回炉），这个集合每小时都在变、指纹每次不同，`repeat_after_seconds` 仍形同虚设（生产里近 12 小时 rule 4/5 各发了 26 条）。现在 `modelChangeFingerprint` 改为「受影响渠道的去重集合」（只取 channelID），同一渠道持续掉模型在 repeat 窗口内只告警一次，新增受影响渠道才重新告警——告警量从 ~100 条/天降到 ~2 条/天。
+- **第三方目录 404/410 视为永久下线**：站点观测的第三方快照目录若回答 404/410（资源已删除，而非暂时不可达），`getBody` 现在返回 `permanentlyGoneError`，`recordExternalSync` 据此把重试退避拉到 24 小时且不递增 `externalFailures`——不再每 6 小时去敲一扇已经关掉的门；目录换新地址后下一轮照常能接上（`externalFailures` 没被拨高，回到正常间隔）。
+
 ## [v4.28.0] - 2026-12-17
 
 ### Fixed

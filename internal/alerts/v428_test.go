@@ -9,12 +9,13 @@ import (
 	"github.com/lan/meta-gateway/internal/store"
 )
 
-// TestModelChangeRepeatSuppressionUsesContentFingerprint pins the v4.28.0
-// change: repeat_after_seconds for model_change rules must compare the set of
-// removed (channel, model) pairs, not the rendered message. The rendered
-// message embeds miss_count ("连续缺失 N 次"), which keeps climbing while a
-// model stays missing, so an unchanged set would otherwise re-alert every
-// cooldown and spam the operator on top of a permanently churning upstream.
+// TestModelChangeRepeatSuppressionUsesContentFingerprint pins the repeat
+// suppression for model_change rules: repeat_after_seconds must compare a
+// content fingerprint, not the rendered message, and that fingerprint must be
+// at channel granularity. The rendered message embeds miss_count ("连续缺失 N
+// 次") which keeps climbing while a model stays missing, and a churning upstream
+// keeps adding new (channel, model) pairs — either would re-alert every cooldown
+// and spam the operator on top of a permanently churning upstream.
 func TestModelChangeRepeatSuppressionUsesContentFingerprint(t *testing.T) {
 	db, err := store.OpenTest(t.TempDir())
 	if err != nil {
@@ -63,10 +64,26 @@ func TestModelChangeRepeatSuppressionUsesContentFingerprint(t *testing.T) {
 		t.Fatalf("unchanged removal set re-alerted after miss_count bump: %d, want 1", len(rec.alerts))
 	}
 
-	// A genuinely new removal changes the fingerprint and must fire.
+	// A new model removed on the *same* channel must NOT re-alert: the
+	// fingerprint is at channel granularity, so a churning upstream that keeps
+	// dropping different models stays suppressed for the repeat window.
 	insert("gpt-4o-mini", store.ModelChangeConfirmSynces)
 	s.Tick(context.Background())
+	if len(rec.alerts) != 1 {
+		t.Fatalf("same-channel new removal re-alerted: %d, want 1", len(rec.alerts))
+	}
+
+	// A removal on a *different* channel changes the fingerprint and must fire.
+	otherID, err := db.Channel.Create(&domain.Channel{Name: "ch-other", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO model_changes(channel_id, model_name, kind, status, detected_at, candidates_json, miss_count, flap_count, partial_keys) VALUES(?, ?, 'removed', 'pending', ?, '[]', ?, 0, 0)`,
+		otherID, "claude-4", base.Format(time.RFC3339Nano), store.ModelChangeConfirmSynces); err != nil {
+		t.Fatal(err)
+	}
+	s.Tick(context.Background())
 	if len(rec.alerts) != 2 {
-		t.Fatalf("new removal did not fire: %d, want 2", len(rec.alerts))
+		t.Fatalf("new-channel removal did not fire: %d, want 2", len(rec.alerts))
 	}
 }

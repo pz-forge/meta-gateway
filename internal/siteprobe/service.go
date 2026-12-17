@@ -2,6 +2,7 @@ package siteprobe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -343,6 +344,18 @@ func (s *Service) recordExternalSync(catalogURL string, at time.Time, readings i
 	s.externalState.AttemptedAt = at
 	if cause != nil {
 		s.externalState.Error = cause.Error()
+		var gone *permanentlyGoneError
+		if errors.As(cause, &gone) {
+			// The directory answered 404/410: it has been removed, not just
+			// unreachable. Leave it alone for a day rather than stepping the
+			// transient backoff — the next poll is a fresh look (the operator
+			// may have repointed SITE_PROBE_CATALOG_URL), and a gone directory
+			// is not "failing harder", so externalFailures stays put.
+			next := at.Add(externalSyncGoneBackoff)
+			s.externalNextAt = next
+			s.externalState.NextRetryAt = next
+			return
+		}
 		s.externalFailures++
 		next := at.Add(externalSyncFailureBackoff(s.externalFailures))
 		s.externalNextAt = next
@@ -370,6 +383,12 @@ func externalSyncFailureBackoff(failures int) time.Duration {
 		return 6 * time.Hour
 	}
 }
+
+// externalSyncGoneBackoff is how long a permanently-removed directory (404/410)
+// is left alone before the scheduled round checks once more. It is deliberately
+// long — the directory is gone, so polling it is wasted traffic — but still
+// finite, so a repointed SITE_PROBE_CATALOG_URL gets picked up without a restart.
+const externalSyncGoneBackoff = 24 * time.Hour
 
 // NewService builds the collector. The HTTP client is separate from the relay's
 // outbound client on purpose: probe pages are plain public GETs and must not be

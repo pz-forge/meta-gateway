@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -317,20 +318,31 @@ func (s *Service) windowedModelChanges(rules []store.AlertRule) (int, int, []sto
 }
 
 // modelChangeFingerprint returns a stable repeat-suppression key for the
-// model_change rules: the sorted set of channel+model pairs currently in the
-// window, independent of the count (which rolls with the window) and of row
-// ordering. The same set of removals yields the same key so repeat_after_seconds
-// suppresses re-delivery even as the count fluctuates.
+// model_change rules: the sorted set of channel IDs with at least one confirmed
+// removal inside the window. It deliberately ignores which models are missing
+// and how many — both roll hour over hour with a churning upstream, which is
+// exactly the noise repeat_after_seconds exists to absorb. The same set of
+// affected channels yields the same key, so an upstream that keeps dropping
+// different models re-pages once per repeat window rather than every tick; a
+// newly affected channel still changes the key and fires.
 func (s *Service) modelChangeFingerprint(rule store.AlertRule) string {
 	_, _, items, err := s.windowedModelChanges([]store.AlertRule{rule})
 	if err != nil {
 		return ""
 	}
-	keys := make([]string, 0, len(items))
+	channels := make(map[int64]struct{}, len(items))
 	for _, it := range items {
-		keys = append(keys, fmt.Sprintf("%d:%s", it.ChannelID, it.ModelName))
+		channels[it.ChannelID] = struct{}{}
 	}
-	sort.Strings(keys)
+	ids := make([]int64, 0, len(channels))
+	for id := range channels {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	keys := make([]string, 0, len(ids))
+	for _, id := range ids {
+		keys = append(keys, strconv.FormatInt(id, 10))
+	}
 	return strings.Join(keys, "|")
 }
 

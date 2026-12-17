@@ -328,6 +328,20 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, out any)
 	return nil
 }
 
+// permanentlyGoneError marks an endpoint that answered 404 or 410: the resource
+// is gone for good, not merely unreachable. It renders as the same "answered N"
+// message so callers that only surface the error behave exactly as before;
+// callers that spread retries (the third-party directory sync) can tell it from
+// a transient failure and stop hammering a directory that has been removed.
+type permanentlyGoneError struct {
+	endpoint string
+	status   int
+}
+
+func (e *permanentlyGoneError) Error() string {
+	return fmt.Sprintf("probe source %s answered %d", e.endpoint, e.status)
+}
+
 // getBody performs a bounded public GET and returns the raw body.
 func getBody(ctx context.Context, client *http.Client, endpoint string) ([]byte, error) {
 	if client == nil {
@@ -350,6 +364,9 @@ func getBody(ctx context.Context, client *http.Client, endpoint string) ([]byte,
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return nil, &permanentlyGoneError{endpoint: endpoint, status: resp.StatusCode}
+		}
 		return nil, fmt.Errorf("probe source %s answered %d", endpoint, resp.StatusCode)
 	}
 	return body, nil
