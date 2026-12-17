@@ -985,6 +985,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				s.decayError(candidate.Channel.ID, req.UpstreamModel)
 				s.recordMemberSuccess(candidate.Channel.ID)
 				s.resetTransportFails(candidate.Member.ID)
+				s.resetAccountErrorFails(candidate.Channel.ID)
 				if s.latencyAware.Load() && result.LatencyMs > 0 {
 					s.observeLatency(candidate.Channel.ID, req.UpstreamModel, result.LatencyMs)
 				}
@@ -1085,11 +1086,14 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				if category == "account_error" {
 					// The upstream account itself is dead for now (out of
 					// quota/balance, not linked, suspended): the next request
-					// will fail the same way, so cool the whole channel down
-					// for accountErrorCooldown instead of the default window.
-					// A longer Retry-After still wins.
-					if penalty < accountErrorCooldown {
-						penalty = accountErrorCooldown
+					// will fail the same way, so cool the whole channel down.
+					// A dead account does not heal by itself, so a repeat after
+					// the cooldown expires escalates the window (30m -> 1h ->
+					// 2h -> ... -> 24h) instead of re-hitting it every half
+					// hour; a successful relay or a cleared health resets the
+					// streak. A longer Retry-After still wins.
+					if p := s.accountErrorPenalty(candidate.Channel.ID); p > penalty {
+						penalty = p
 					}
 					s.observeAccountError(result.StatusCode)
 				}

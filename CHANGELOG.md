@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.31.0] - 2026-12-17
+
+### Fixed
+
+- **account_error 连续失败时冷却阶梯升级**：上游账号额度/余额耗尽（403 `insufficient_user_quota`）不会自愈，固定 30 分钟 `accountErrorCooldown` 到期后路由又把该渠道选出来、再 403、再冷却 30 分钟——生产里 ch34 今天 13:16 / 13:51 / 14:03 / 14:31 各挨一枪，每次都靠 fallback 兜住但白等 4~13 秒。现在照 transport 失败 streak 的做法加 `accountFails`：同一渠道连续 account_error 的冷却 30m → 1h → 2h → 4h → 8h → 16h → 24h 封顶（`accountErrorPenalty`），任一成功请求清零（`resetAccountErrorFails`）；人工清健康（clear-health）后渠道照常可被选中，不禁用任何渠道。
+- **流式响应被截断时记 failed 并向客户端补一帧流内错误**：`observedWriter` 的 `sawTerminal`（v4.14，见 [DONE]/finish_reason/stop_reason/message_stop/response.completed）之前只在「读失败或客户端取消」时参与判定，干净 EOF 但没终止信号的截断流会被算成 `ok`，客户端那边也只是流悄悄结束——OpenAI SDK 会当正常结束。现在 ① `completed` 对 SSE 流要求必须看到终止信号；② `writeUpstreamResult` 返回后若流 2xx 结束仍无终止信号且客户端还在（ctx 未取消、无写错误），向流里追加一帧 `data: {"error":{"message":"upstream stream ended before completion","type":"server_error","code":"stream_interrupted","param":null}}`，让 SDK 抛错而不是把半截回答当完整答案。客户端取消的流不写这个帧。
+
 ## [v4.30.0] - 2026-12-17
 
 ### Fixed

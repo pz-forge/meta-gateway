@@ -74,6 +74,42 @@ func (s *Service) resetTransportFails(memberID int64) {
 	delete(s.transportFails, memberID)
 }
 
+// accountErrorMaxCooldown caps the escalating account-level cooldown.
+const accountErrorMaxCooldown = 24 * time.Hour
+
+// accountErrorPenalty advances the channel's consecutive account-error streak
+// and returns the cooldown for this failure: the first account_error keeps
+// accountErrorCooldown, each repeat after the cooldown expires doubles it up
+// to accountErrorMaxCooldown. A dead account (out of quota/balance) does not
+// heal on its own, so a fixed 30m cooldown would re-pick it every half hour
+// and fail again; the streak resets on a successful relay
+// (resetAccountErrorFails) or when the operator clears the member's health.
+func (s *Service) accountErrorPenalty(channelID int64) time.Duration {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	if s.accountFails == nil {
+		s.accountFails = make(map[int64]int)
+	}
+	s.accountFails[channelID]++
+	n := s.accountFails[channelID]
+	penalty := accountErrorCooldown
+	for i := 1; i < n && penalty < accountErrorMaxCooldown; i++ {
+		penalty *= 2
+		if penalty > accountErrorMaxCooldown {
+			penalty = accountErrorMaxCooldown
+		}
+	}
+	return penalty
+}
+
+// resetAccountErrorFails clears the channel's consecutive account-error streak
+// after a successful relay.
+func (s *Service) resetAccountErrorFails(channelID int64) {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	delete(s.accountFails, channelID)
+}
+
 // recordChannelFailure increments the channel consecutive-failure counter and
 // auto-disables the channel once the threshold is reached.
 func (s *Service) recordChannelFailure(channelID int64) {

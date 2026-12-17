@@ -170,6 +170,12 @@ type Service struct {
 	// a streak earns no cooldown — jitter stays free — while repeats do.
 	transportMu    sync.Mutex
 	transportFails map[int64]int
+	// accountFails tracks consecutive account-level failures (quota or
+	// balance exhausted) per channel. Repeats after the cooldown expires
+	// escalate the cooldown instead of re-hitting the dead account every
+	// half hour; a successful relay clears the streak.
+	accountMu    sync.Mutex
+	accountFails map[int64]int
 	// sticky is the optional session-affinity store; nil disables sticky routing.
 	sticky atomic.Pointer[routing.StickyStore]
 	// catalogPriceEstimate enables costing from the latest catalog reference

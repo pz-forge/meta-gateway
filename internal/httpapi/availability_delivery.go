@@ -121,6 +121,13 @@ func (b *observedBody) Read(data []byte) (int, error) {
 	return n, err
 }
 
+// streamInterruptedSSEFrame is appended to a streamed response that ended
+// without a protocol terminal signal (clean EOF after partial content, a
+// stalled upstream read, a dropped upstream). OpenAI-compatible SDKs raise an
+// in-stream {"error": ...} object as an exception, so the client learns the
+// answer is incomplete instead of treating the cut-off text as finished.
+var streamInterruptedSSEFrame = []byte(`data: {"error":{"message":"upstream stream ended before completion","type":"server_error","code":"stream_interrupted","param":null}}` + "\n\n")
+
 // Record final delivery separately from attempts: a recovered failover is one
 // successful request, while a stream broken after HTTP 200 is not a success.
 func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx context.Context,
@@ -137,11 +144,16 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		outcome = "failed"
 		// A completed SSE answer may still be followed by a client close or
 		// writer error (the client got its terminal event and hung up), so a
-		// sniffed terminal signal wins over the cancel/error heuristic.
+		// sniffed terminal signal wins over the cancel/error heuristic. It is
+		// also what distinguishes a finished stream from one that stopped
+		// cleanly but without [DONE]/finish_reason (the old formula only let
+		// read failures or cancels require it, so a silent truncation counted
+		// as ok).
 		terminal := tracked.sawTerminal.Load()
 		canceledErr := ctx != nil && errors.Is(ctx.Err(), context.Canceled) || tracked.writeErr != nil
 		completed := tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil &&
-			body != nil && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal)
+			body != nil && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal) &&
+			(!tracked.sniffSSE || terminal)
 		if completed {
 			outcome = "ok"
 		} else if canceledErr {
@@ -197,5 +209,15 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		}
 	}()
 	writeUpstreamResult(tracked, ctx, req.RequestID, result, stream, onUsage, onProgress, onStreamError, estimate...)
+	// A streamed answer that ended without a terminal signal was cut off (a
+	// clean EOF, a stalled read, a dropped upstream). Once bytes went out the
+	// upstream can no longer be retried, but the client should not mistake the
+	// partial text for a finished answer: append an in-stream error frame so
+	// OpenAI-compatible SDKs raise. Client cancels (ctx done / write error) are
+	// left alone — there is nobody to read the frame.
+	if stream && tracked.status >= 200 && tracked.status < 300 && !tracked.sawTerminal.Load() &&
+		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) {
+		_, _ = tracked.Write(streamInterruptedSSEFrame)
+	}
 	return
 }
