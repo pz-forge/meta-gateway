@@ -328,17 +328,17 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, out any)
 	return nil
 }
 
-// permanentlyGoneError marks an endpoint that answered 404 or 410: the resource
-// is gone for good, not merely unreachable. It renders as the same "answered N"
-// message so callers that only surface the error behave exactly as before;
-// callers that spread retries (the third-party directory sync) can tell it from
-// a transient failure and stop hammering a directory that has been removed.
-type permanentlyGoneError struct {
+// probeStatusError reports a non-2xx answer from a probe endpoint together with
+// the HTTP status. It renders as the same "probe source %s answered %d" message
+// as before, so callers that only surface the error are unaffected; callers that
+// apply status-specific retry policy (the third-party directory sync) can read
+// the status off the error instead of guessing from the message.
+type probeStatusError struct {
 	endpoint string
 	status   int
 }
 
-func (e *permanentlyGoneError) Error() string {
+func (e *probeStatusError) Error() string {
 	return fmt.Sprintf("probe source %s answered %d", e.endpoint, e.status)
 }
 
@@ -364,10 +364,7 @@ func getBody(ctx context.Context, client *http.Client, endpoint string) ([]byte,
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-			return nil, &permanentlyGoneError{endpoint: endpoint, status: resp.StatusCode}
-		}
-		return nil, fmt.Errorf("probe source %s answered %d", endpoint, resp.StatusCode)
+		return nil, &probeStatusError{endpoint: endpoint, status: resp.StatusCode}
 	}
 	return body, nil
 }

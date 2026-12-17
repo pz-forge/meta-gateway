@@ -27,7 +27,11 @@ func TestExternalSyncBackoffAndRecovery(t *testing.T) {
 	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		attempts.Add(1)
 		if !healthy.Load() {
-			w.WriteHeader(http.StatusForbidden)
+			// 500 is a genuine transient failure. (403/404/410 are handled as
+			// "directory unavailable" with a 24h backoff in v4.29.1 and are
+			// covered by v429_test.go; this test pins the stepped backoff for
+			// the remaining transient statuses.)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

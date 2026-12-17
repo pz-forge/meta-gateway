@@ -13,12 +13,12 @@ import (
 	"github.com/lan/meta-gateway/internal/store"
 )
 
-// TestExternalSyncGoneDirectoryBackoff pins the v4.29.0 change: a third-party
-// directory that answers 404/410 is gone for good, so the scheduled round must
-// back it off for a full day instead of stepping the transient failure backoff
-// (15m/1h/6h) — and it must NOT bump externalFailures, so a directory that
-// later flips to a transient error restarts at the normal interval.
-func TestExternalSyncGoneDirectoryBackoff(t *testing.T) {
+// TestExternalSyncUnavailableBackoff pins the v4.29.1 change: a third-party
+// directory that answers 403/404/410 is left alone for a full day instead of
+// stepping the transient failure backoff (15m/1h/6h), and it must NOT bump
+// externalFailures, so a directory that later flips to a genuine transient
+// error restarts at the normal interval.
+func TestExternalSyncUnavailableBackoff(t *testing.T) {
 	db, err := store.OpenTest(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -42,13 +42,12 @@ func TestExternalSyncGoneDirectoryBackoff(t *testing.T) {
 	svc := NewService(db, nil, nil)
 	svc.now = func() time.Time { return now }
 
-	// 410 Gone: fails, schedules the long "gone" backoff.
+	// 410 Gone: fails, schedules the long "unavailable" backoff.
 	if _, _, err := svc.SyncExternalIfDue(context.Background(), directory.URL, now); err == nil {
 		t.Fatal("gone attempt should fail")
 	}
-	st := svc.ExternalSyncState()
-	if got := st.NextRetryAt.Sub(now); got != externalSyncGoneBackoff {
-		t.Fatalf("NextRetryAt - now = %v, want %v", got, externalSyncGoneBackoff)
+	if got := svc.ExternalSyncState().NextRetryAt.Sub(now); got != externalSyncUnavailableBackoff {
+		t.Fatalf("410: NextRetryAt - now = %v, want %v", got, externalSyncUnavailableBackoff)
 	}
 
 	// Well inside the 24h window: still skipped, no extra HTTP attempt.
@@ -57,49 +56,53 @@ func TestExternalSyncGoneDirectoryBackoff(t *testing.T) {
 		t.Fatalf("mid-backoff attempt was not skipped: synced=%v err=%v", synced, err)
 	}
 	if got := attempts.Load(); got != 1 {
-		t.Fatalf("attempts during gone backoff = %d, want 1", got)
+		t.Fatalf("attempts during backoff = %d, want 1", got)
 	}
 
-	// Past the gone window the directory flips to a transient 403: the failures
-	// counter was never bumped by the gone response, so the next failure restarts
-	// at the normal interval, not the 6h cap.
+	// Past the window the directory now answers 403: also "unavailable", so it
+	// gets the same 24h backoff rather than the stepped one.
 	now = now.Add(12*time.Hour + time.Second)
 	status.Store(http.StatusForbidden)
 	if _, _, err := svc.SyncExternalIfDue(context.Background(), directory.URL, now); err == nil {
-		t.Fatal("transient attempt should fail")
+		t.Fatal("403 attempt should fail")
 	}
-	st = svc.ExternalSyncState()
-	if got := st.NextRetryAt.Sub(now); got != externalSyncInterval {
-		t.Fatalf("after gone->transient, NextRetryAt - now = %v, want %v", got, externalSyncInterval)
+	if got := svc.ExternalSyncState().NextRetryAt.Sub(now); got != externalSyncUnavailableBackoff {
+		t.Fatalf("403: NextRetryAt - now = %v, want %v", got, externalSyncUnavailableBackoff)
+	}
+
+	// A genuine transient 500 past that window restarts at the normal interval:
+	// the unavailable answers never bumped externalFailures.
+	now = now.Add(24*time.Hour + time.Second)
+	status.Store(http.StatusInternalServerError)
+	if _, _, err := svc.SyncExternalIfDue(context.Background(), directory.URL, now); err == nil {
+		t.Fatal("500 attempt should fail")
+	}
+	if got := svc.ExternalSyncState().NextRetryAt.Sub(now); got != externalSyncInterval {
+		t.Fatalf("after unavailable->500, NextRetryAt - now = %v, want %v", got, externalSyncInterval)
 	}
 }
 
-// TestGetBodyPermanentlyGoneError pins that 404/410 are surfaced as
-// *permanentlyGoneError (so retry spreaders can tell "removed" from "down"),
-// while transient statuses stay plain errors.
-func TestGetBodyPermanentlyGoneError(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+// TestGetBodyProbeStatusError pins that getBody surfaces any non-2xx status as a
+// *probeStatusError carrying the status code, so the directory sync can apply
+// status-specific retry policy. The rendered message is unchanged.
+func TestGetBodyProbeStatusError(t *testing.T) {
+	for _, status := range []int{
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusGone,
+		http.StatusInternalServerError,
+	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
 		}))
 		_, err := getBody(context.Background(), srv.Client(), srv.URL)
 		srv.Close()
-		var gone *permanentlyGoneError
-		if !errors.As(err, &gone) {
-			t.Fatalf("status %d: err = %v, want *permanentlyGoneError", status, err)
+		var se *probeStatusError
+		if !errors.As(err, &se) {
+			t.Fatalf("status %d: err = %v, want *probeStatusError", status, err)
 		}
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	_, err := getBody(context.Background(), srv.Client(), srv.URL)
-	srv.Close()
-	if err == nil {
-		t.Fatal("403 should be an error")
-	}
-	var gone *permanentlyGoneError
-	if errors.As(err, &gone) {
-		t.Fatalf("403 classified as permanently gone: %v", err)
+		if se.status != status {
+			t.Fatalf("status %d: carried status = %d", status, se.status)
+		}
 	}
 }

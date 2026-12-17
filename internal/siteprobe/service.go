@@ -344,17 +344,21 @@ func (s *Service) recordExternalSync(catalogURL string, at time.Time, readings i
 	s.externalState.AttemptedAt = at
 	if cause != nil {
 		s.externalState.Error = cause.Error()
-		var gone *permanentlyGoneError
-		if errors.As(cause, &gone) {
-			// The directory answered 404/410: it has been removed, not just
-			// unreachable. Leave it alone for a day rather than stepping the
-			// transient backoff — the next poll is a fresh look (the operator
-			// may have repointed SITE_PROBE_CATALOG_URL), and a gone directory
-			// is not "failing harder", so externalFailures stays put.
-			next := at.Add(externalSyncGoneBackoff)
-			s.externalNextAt = next
-			s.externalState.NextRetryAt = next
-			return
+		var st *probeStatusError
+		if errors.As(cause, &st) {
+			switch st.status {
+			case http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+				// The directory answered 403/404/410: it is refusing us or gone,
+				// not merely briefly unreachable. Leave it alone for a day rather
+				// than stepping the short failure backoff — the next poll is a
+				// fresh look (the operator may have repointed
+				// SITE_PROBE_CATALOG_URL), and a refused directory is not "failing
+				// harder", so externalFailures stays put.
+				next := at.Add(externalSyncUnavailableBackoff)
+				s.externalNextAt = next
+				s.externalState.NextRetryAt = next
+				return
+			}
 		}
 		s.externalFailures++
 		next := at.Add(externalSyncFailureBackoff(s.externalFailures))
@@ -384,11 +388,12 @@ func externalSyncFailureBackoff(failures int) time.Duration {
 	}
 }
 
-// externalSyncGoneBackoff is how long a permanently-removed directory (404/410)
-// is left alone before the scheduled round checks once more. It is deliberately
-// long — the directory is gone, so polling it is wasted traffic — but still
-// finite, so a repointed SITE_PROBE_CATALOG_URL gets picked up without a restart.
-const externalSyncGoneBackoff = 24 * time.Hour
+// externalSyncUnavailableBackoff is how long a refused/gone directory
+// (403/404/410) is left alone before the scheduled round checks once more. It is
+// deliberately long — a refused or removed directory means wasted polling every
+// time — but still finite, so a repointed SITE_PROBE_CATALOG_URL gets picked up
+// without a restart. The manual refresh path ignores the gate.
+const externalSyncUnavailableBackoff = 24 * time.Hour
 
 // NewService builds the collector. The HTTP client is separate from the relay's
 // outbound client on purpose: probe pages are plain public GETs and must not be

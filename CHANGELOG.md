@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.29.2] - 2026-12-17
+
+### Fixed
+
+- **第三方目录 403 一并按 24h 退避**：v4.29.1 只把 404/410 当「永久下线」，但实测 watchbot.cfd 对网关探测 UA 返回的是 403（对普通 UA 才 410）。`getBody` 现在把所有非 2xx 统一返回带状态码的 `probeStatusError`，`recordExternalSync` 对 403/404/410 一律拉到 24h 退避且不递增失败计数，其余（500 等真·瞬时错误）仍走 15m/1h/6h 阶梯。站点自身探测不受影响（只 surface error，不看状态策略）。
+
 ## [v4.29.1] - 2026-12-17
 
 ### Fixed
