@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.39.0] - 2026-12-19
+
+### Fixed
+
+- **畸形 DSML tool-call 泄露修复（流式 + 非流式）**：部分上游模型偶发把 DSML 工具调用标记（全角竖线 `U+FF5C` 的 `｜DSML｜` 写法）直接写进 `content` / `reasoning_content`（含孤儿闭标签链等畸形形态、`finish_reason=stop` 却没有 `tool_calls`），下游把标记当正文。新增 `internal/dsml` 包：`RepairCompletion` 从畸形文本解析完整 `invoke`（`string="true"` 取原值、`string="false"` 走 JSON 解码）恢复为标准 `tool_calls` + `finish_reason=tool_calls`，正文/推理只保留首个标记前的散文；已有 `tool_calls` 或 `finish_reason` 非 `stop` 时不动。`NewStreamGuard` 是透明流式守卫：跨 chunk 拼接嗅探标记（含跨 SSE 帧被切开的标签），发现后抽走标记起的全部内容，在流结束/`[DONE]` 前补发 tool_calls delta 与 `finish_reason=tool_calls`（没有可解析 invoke 时以 stop 收尾），干净流逐字节原样透传——不新增帧、不改 finish_reason、不伪造 `[DONE]`。集成于 `forward_convert.go`：聚合流/合成流/非流转换后修复，`chat/completions` 流式套守卫；修复后若只剩空回复仍按 `ErrEmptyCompletion` 走 failover。
+- **DSML 修复的测试覆盖**：`internal/dsml` 单测（marker 检测、畸形恢复、干净/已有 tool_calls 不动、逐 7 rune 切分的流式守卫修复、干净流与原生 tool_calls 流透传）+ `internal/proxy` 端到端集成测试（流式跨 chunk 修复与 `stream:false` 非流式修复，经真实 `setupProxy` + 上游 SSE 回放验证下游无标记泄露、散文保留、`tool_calls` 正确）。
+
 ## [v4.38.0] - 2026-12-19
 
 ### Fixed

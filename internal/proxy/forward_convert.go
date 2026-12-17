@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/lan/meta-gateway/internal/adapters"
+	"github.com/lan/meta-gateway/internal/dsml"
 	"github.com/lan/meta-gateway/internal/relay"
 	"github.com/lan/meta-gateway/internal/usage"
 )
@@ -57,6 +58,9 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 		if aggErr != nil {
 			result = &relay.Result{StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: fmt.Errorf("stream aggregation failed: %w", aggErr)}
 		} else {
+			if in.effectivePath == "chat/completions" {
+				aggregated, _ = dsml.RepairCompletion(aggregated)
+			}
 			result.Body = io.NopCloser(bytes.NewReader(aggregated))
 			if result.Header == nil {
 				result.Header = make(http.Header)
@@ -68,6 +72,9 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 		_ = result.Body.Close()
 		var synthesized []byte
 		if readErr == nil {
+			if in.effectivePath == "chat/completions" {
+				raw, _ = dsml.RepairCompletion(raw)
+			}
 			synthesized, readErr = synthesizeStreamFromCompletion(raw)
 		}
 		if readErr != nil {
@@ -109,9 +116,17 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 		}
 	} else if convertible && in.clientStream {
 		// Reshape native/upstream SSE into the downstream contract (the composed
-		// adapter pivots through OpenAI SSE internally).
+		// adapter pivots through OpenAI SSE internally), then guard chat SSE
+		// against a malformed DSML tool call leaking through as plain text.
 		result = wrapStreamBody(result, in.effectivePath, func() (io.ReadCloser, error) {
-			return in.adapter.WrapStream(in.effectivePath, result.Body)
+			wrapped, wrapErr := in.adapter.WrapStream(in.effectivePath, result.Body)
+			if wrapErr != nil {
+				return nil, wrapErr
+			}
+			if in.effectivePath == "chat/completions" {
+				return dsml.NewStreamGuard(wrapped), nil
+			}
+			return wrapped, nil
 		})
 	} else if convertible {
 		raw, failed := readBodyForConversion(result)
@@ -124,18 +139,24 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 				LatencyMs:  result.LatencyMs,
 				Err:        fmt.Errorf("proxy: %s response: %w", in.adapter.Name(), convErr),
 			}
-		} else if in.effectivePath == "chat/completions" && isEmptyChatSuccess(converted) {
-			// Empty-success check: a 2xx chat completion with no choices or an
-			// empty message is a silent upstream failure — fail over instead of
-			// returning emptiness.
-			result = &relay.Result{
-				StatusCode: result.StatusCode,
-				Header:     result.Header,
-				LatencyMs:  result.LatencyMs,
-				Err:        ErrEmptyCompletion,
-			}
 		} else {
-			result = replaceBody(result, in.effectivePath, in.adapter.Name(), converted)
+			if in.effectivePath == "chat/completions" {
+				converted, _ = dsml.RepairCompletion(converted)
+			}
+			if in.effectivePath == "chat/completions" && isEmptyChatSuccess(converted) {
+				// Empty-success check: a 2xx chat completion with no choices or an
+				// empty message is a silent upstream failure — fail over instead of
+				// returning emptiness. Runs after DSML repair so a response that was
+				// only malformed markup (stripped to empty) is retried, not returned.
+				result = &relay.Result{
+					StatusCode: result.StatusCode,
+					Header:     result.Header,
+					LatencyMs:  result.LatencyMs,
+					Err:        ErrEmptyCompletion,
+				}
+			} else {
+				result = replaceBody(result, in.effectivePath, in.adapter.Name(), converted)
+			}
 		}
 	}
 	return result
