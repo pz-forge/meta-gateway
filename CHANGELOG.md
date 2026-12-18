@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.46.0] - 2026-12-16
+
+### Fixed
+
+- **Chat 翻译成 Anthropic / Gemini 时忽略 `max_completion_tokens` / `max_output_tokens`**：现代 OpenAI SDK 用 `max_completion_tokens`，Responses 桥接/兼容层常用 `max_output_tokens`，但 `ChatToAnthropicMessages` 与 chat→Gemini 只读 `max_tokens`，请求的输出上限直接回落到默认值（Anthropic 默认上限 / 无 `maxOutputTokens`）。现在两条翻译都按 `max_tokens → max_completion_tokens → max_output_tokens` 取第一个正数生效，且不会把这两个别名字段原样透传给上游。
+- **Chat 多模态内容翻译成 Anthropic / Gemini 时图片被丢弃**：`ChatToAnthropicMessages` 的 user 消息只拼文本，`tool` 消息也只发字符串（`tool_result` 里带图的 content blocks 被丢掉）；chat→Gemini 同样只写 `Text` part。现在：
+  - chat→Anthropic：user / assistant / tool 消息的 content 数组里 `image_url` 转成 Anthropic `image` block（`data:` URL → `base64` source，`http(s)` → `url` source，`image/jpg` 归一为 `image/jpeg`）；user 有图时发 content blocks 数组，纯文本保持字符串；`tool_result` 的 `content` 含图时发 blocks 数组（文本 + image），不再只发字符串。
+  - chat→Gemini：user 消息的 `image_url` 转成 `inlineData`（data URL，带 `mimeType`）或 `fileData`（http/https URL，按扩展名猜 `mimeType`，`png/jpg/jpeg/gif/webp`），文本 part 照旧。
+- **Anthropic → OpenAI Chat 翻译丢弃 `image` block**：`MessagesToOpenAIChat` 的 user 分支之前只取 `text` block，Anthropic 消息里的图片直接消失。现在 `image` block 转成 OpenAI `image_url` part（`base64` source 拼回 `data:<media_type>;base64,<data>`，`url` source 原样），消息 content 变成 parts 数组；纯文本消息仍是字符串。`tool_result` 继续走 `tool` 消息逻辑。
+
+### 说明
+
+- 本轮先查了生产日志与现有翻译层：日志里的 5xx 均为渠道上游网络问题（dial timeout / context canceled / 522）与 `model_not_found`，400 是俄语上游的未知模型，无新 bug；对标 new-api / gpt-load / axonhub / bifrost / CLIProxyAPI 近期 PR，未见值得借鉴且本项目尚未覆盖的项，故从自查翻译层一致性入手补了以上三条。
+- 测试：`internal/adapters` 新增 `TestChatToAnthropicMessagesHonorsMaxCompletionTokens`、`TestChatToAnthropicMessagesForwardsImages`、`TestChatToGeminiHonorsMaxCompletionTokens`、`TestChatToGeminiForwardsImages`、`TestMessagesToOpenAIChatForwardsImages`。
+
 ## [v4.45.0] - 2026-12-16
 
 ### Fixed

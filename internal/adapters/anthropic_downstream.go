@@ -24,15 +24,44 @@ type anthropicRequestMessage struct {
 // reuses the array shape for text, tool_use and tool_result blocks, so the
 // struct carries the union of the fields those blocks use: flattening to text
 // only (as this used to) loses whole tool turns.
+// anthropicImageSource is the source of an Anthropic image content block: a
+// base64 payload with its media type, or a URL.
+type anthropicImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+	URL       string `json:"url"`
+}
+
 type anthropicContentBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text"`
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Input     json.RawMessage `json:"input"`
-	ToolUseID string          `json:"tool_use_id"`
-	Content   json.RawMessage `json:"content"`
-	IsError   bool            `json:"is_error"`
+	Type      string                `json:"type"`
+	Text      string                `json:"text"`
+	ID        string                `json:"id"`
+	Name      string                `json:"name"`
+	Input     json.RawMessage       `json:"input"`
+	ToolUseID string                `json:"tool_use_id"`
+	Content   json.RawMessage       `json:"content"`
+	IsError   bool                  `json:"is_error"`
+	Source    *anthropicImageSource `json:"source"`
+}
+
+// imageURL turns an Anthropic image block's source into the URL form OpenAI
+// chat content parts use: a data URL for base64 payloads, or the URL itself.
+func (b anthropicContentBlock) imageURL() string {
+	if b.Source == nil {
+		return ""
+	}
+	switch b.Source.Type {
+	case "base64":
+		if b.Source.MediaType == "" || b.Source.Data == "" {
+			return ""
+		}
+		return "data:" + b.Source.MediaType + ";base64," + b.Source.Data
+	case "url":
+		return strings.TrimSpace(b.Source.URL)
+	default:
+		return ""
+	}
 }
 
 // anthropicTool is one Anthropic tool declaration (input_schema → parameters).
@@ -93,11 +122,13 @@ func MessagesToOpenAIChat(body []byte) ([]byte, error) {
 			messages = append(messages, entry)
 		case "user":
 			// tool_result blocks become the role:tool messages that pair with
-			// the assistant's tool_calls; the rest of the turn stays user text.
-			toolMessages, text := anthropicUserBlocks(message.Content)
+			// the assistant's tool_calls; the rest of the turn stays user
+			// content (string for text-only turns, parts array when images
+			// are present).
+			toolMessages, content, hasContent := anthropicUserBlocks(message.Content)
 			messages = append(messages, toolMessages...)
-			if text != "" || len(toolMessages) == 0 {
-				messages = append(messages, map[string]any{"role": "user", "content": text})
+			if hasContent || len(toolMessages) == 0 {
+				messages = append(messages, map[string]any{"role": "user", "content": content})
 			}
 		default:
 			// Unknown roles carry text only; OpenAI chat has no equivalent.
@@ -225,14 +256,26 @@ func anthropicAssistantBlocks(raw json.RawMessage) (string, []map[string]any) {
 
 // anthropicUserBlocks turns tool_result blocks into OpenAI tool messages (the
 // only shape an OpenAI upstream pairs with tool_calls) and returns the user's
-// own text separately.
-func anthropicUserBlocks(raw json.RawMessage) ([]map[string]any, string) {
+// own content separately: a string for text-only turns, or an array of
+// text/image_url parts when the turn contains images.
+func anthropicUserBlocks(raw json.RawMessage) ([]map[string]any, any, bool) {
 	var tools []map[string]any
 	var builder strings.Builder
+	var parts []map[string]any
+	hasImage := false
 	for _, block := range anthropicBlocks(raw) {
 		switch block.Type {
 		case "text", "":
+			if strings.TrimSpace(block.Text) == "" {
+				continue
+			}
 			builder.WriteString(block.Text)
+			parts = append(parts, map[string]any{"type": "text", "text": block.Text})
+		case "image":
+			if url := block.imageURL(); url != "" {
+				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}})
+				hasImage = true
+			}
 		case "tool_result":
 			id := strings.TrimSpace(block.ToolUseID)
 			if id == "" {
@@ -245,7 +288,11 @@ func anthropicUserBlocks(raw json.RawMessage) ([]map[string]any, string) {
 			})
 		}
 	}
-	return tools, builder.String()
+	if hasImage {
+		return tools, parts, len(parts) > 0
+	}
+	text := builder.String()
+	return tools, text, text != ""
 }
 
 // anthropicToolResultText flattens a tool_result payload (string or block

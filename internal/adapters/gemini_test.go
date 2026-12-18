@@ -307,3 +307,91 @@ func TestGeminiToOpenAIStreamTruncatedOmitsDone(t *testing.T) {
 		t.Fatalf("truncated stream must not fabricate finish_reason: %s", text)
 	}
 }
+
+func TestChatToGeminiHonorsMaxCompletionTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{
+			name: "max_completion_tokens",
+			body: `{"model":"gemini-2.5-pro","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":8192}`,
+			want: 8192,
+		},
+		{
+			name: "max_output_tokens",
+			body: `{"model":"gemini-2.5-pro","messages":[{"role":"user","content":"hi"}],"max_output_tokens":2048}`,
+			want: 2048,
+		},
+		{
+			name: "max_tokens wins over aliases",
+			body: `{"model":"gemini-2.5-pro","messages":[{"role":"user","content":"hi"}],"max_tokens":512,"max_completion_tokens":8192}`,
+			want: 512,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, converted, err := chatToGemini([]byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req struct {
+				GenerationConfig struct {
+					MaxOutputTokens int `json:"maxOutputTokens"`
+				} `json:"generationConfig"`
+			}
+			if err := json.Unmarshal(converted, &req); err != nil {
+				t.Fatalf("decode converted: %v (%s)", err, converted)
+			}
+			if req.GenerationConfig.MaxOutputTokens != tc.want {
+				t.Fatalf("maxOutputTokens=%d want %d (%s)", req.GenerationConfig.MaxOutputTokens, tc.want, converted)
+			}
+		})
+	}
+}
+
+func TestChatToGeminiForwardsImages(t *testing.T) {
+	_, converted, err := chatToGemini([]byte(`{
+		"model":"gemini-2.5-pro",
+		"messages":[{"role":"user","content":[
+			{"type":"text","text":"describe"},
+			{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
+			{"type":"image_url","image_url":{"url":"https://example.com/pic.webp?x=1"}}
+		]}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				Text       string `json:"text"`
+				InlineData *struct {
+					MimeType string `json:"mimeType"`
+					Data     string `json:"data"`
+				} `json:"inlineData"`
+				FileData *struct {
+					MimeType string `json:"mimeType"`
+					FileURI  string `json:"fileUri"`
+				} `json:"fileData"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+	if err := json.Unmarshal(converted, &req); err != nil {
+		t.Fatalf("decode converted: %v (%s)", err, converted)
+	}
+	if len(req.Contents) != 1 || len(req.Contents[0].Parts) != 3 {
+		t.Fatalf("want text + 2 image parts, got %s", converted)
+	}
+	parts := req.Contents[0].Parts
+	if parts[0].Text != "describe" {
+		t.Fatalf("text part wrong: %+v", parts[0])
+	}
+	if parts[1].InlineData == nil || parts[1].InlineData.MimeType != "image/png" || parts[1].InlineData.Data != "AAAA" {
+		t.Fatalf("inlineData part wrong: %+v", parts[1])
+	}
+	if parts[2].FileData == nil || parts[2].FileData.FileURI != "https://example.com/pic.webp?x=1" || parts[2].FileData.MimeType != "image/webp" {
+		t.Fatalf("fileData part wrong: %+v", parts[2])
+	}
+}

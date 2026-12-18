@@ -498,3 +498,46 @@ func TestOpenAIStreamToAnthropicStreamDoneWithoutFinishStillCompletes(t *testing
 		t.Fatalf("clean [DONE] must not emit an error: %s", text)
 	}
 }
+
+func TestMessagesToOpenAIChatForwardsImages(t *testing.T) {
+	body := []byte(`{
+		"model":"claude-3-5-sonnet-latest",
+		"max_tokens":256,
+		"messages":[{"role":"user","content":[
+			{"type":"text","text":"what is this?"},
+			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},
+			{"type":"image","source":{"type":"url","url":"https://example.com/cat.jpg"}}
+		]}]
+	}`)
+	converted, err := MessagesToOpenAIChat(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chat struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content any    `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatalf("decode converted: %v (%s)", err, converted)
+	}
+	if len(chat.Messages) != 1 || chat.Messages[0].Role != "user" {
+		t.Fatalf("messages wrong: %s", converted)
+	}
+	parts, ok := chat.Messages[0].Content.([]any)
+	if !ok || len(parts) != 3 {
+		t.Fatalf("image content must stay a parts array: %s", converted)
+	}
+	textPart, _ := parts[0].(map[string]any)
+	if textPart["type"] != "text" || textPart["text"] != "what is this?" {
+		t.Fatalf("text part wrong: %+v", textPart)
+	}
+	for i, want := range []string{"data:image/png;base64,AAAA", "https://example.com/cat.jpg"} {
+		part, _ := parts[i+1].(map[string]any)
+		imageURL, _ := part["image_url"].(map[string]any)
+		if part["type"] != "image_url" || imageURL["url"] != want {
+			t.Fatalf("image part %d wrong: %+v", i, part)
+		}
+	}
+}

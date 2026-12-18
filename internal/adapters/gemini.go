@@ -117,8 +117,20 @@ var _ ForwardAdapter = GeminiForwardAdapter{}
 
 // ---- request conversion ----
 
+type geminiInlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+type geminiFileData struct {
+	MimeType string `json:"mimeType,omitempty"`
+	FileURI  string `json:"fileUri"`
+}
+
 type geminiContentPart struct {
-	Text string `json:"text,omitempty"`
+	Text       string            `json:"text,omitempty"`
+	InlineData *geminiInlineData `json:"inlineData,omitempty"`
+	FileData   *geminiFileData   `json:"fileData,omitempty"`
 }
 
 type geminiContent struct {
@@ -140,14 +152,16 @@ type geminiGenerateRequest struct {
 }
 
 type openAIChatPayload struct {
-	Model       string            `json:"model"`
-	Stream      bool              `json:"stream"`
-	Tools       []json.RawMessage `json:"tools"`
-	Temperature *float64          `json:"temperature"`
-	TopP        *float64          `json:"top_p"`
-	MaxTokens   *int              `json:"max_tokens"`
-	Stop        any               `json:"stop"`
-	Messages    []struct {
+	Model               string            `json:"model"`
+	Stream              bool              `json:"stream"`
+	Tools               []json.RawMessage `json:"tools"`
+	Temperature         *float64          `json:"temperature"`
+	TopP                *float64          `json:"top_p"`
+	MaxTokens           *int              `json:"max_tokens"`
+	MaxCompletionTokens *int              `json:"max_completion_tokens"`
+	MaxOutputTokens     *int              `json:"max_output_tokens"`
+	Stop                any               `json:"stop"`
+	Messages            []struct {
 		Role    string `json:"role"`
 		Content any    `json:"content"`
 	} `json:"messages"`
@@ -185,8 +199,8 @@ func chatToGemini(body []byte) (string, []byte, error) {
 		case "tool":
 			return "", nil, fmt.Errorf("%w: tool messages are not supported", ErrUnsupportedFeature)
 		default: // user
-			if text != "" {
-				req.Contents = append(req.Contents, geminiContent{Role: "user", Parts: []geminiContentPart{{Text: text}}})
+			if parts := contentToGeminiParts(message.Content); len(parts) > 0 {
+				req.Contents = append(req.Contents, geminiContent{Role: "user", Parts: parts})
 			}
 		}
 	}
@@ -204,8 +218,8 @@ func chatToGemini(body []byte) (string, []byte, error) {
 		config.TopP = payload.TopP
 		hasConfig = true
 	}
-	if payload.MaxTokens != nil && *payload.MaxTokens > 0 {
-		config.MaxOutputTokens = payload.MaxTokens
+	if limit := effectiveMaxTokens(payload.MaxTokens, payload.MaxCompletionTokens, payload.MaxOutputTokens); limit != nil {
+		config.MaxOutputTokens = limit
 		hasConfig = true
 	}
 	if stops, ok := openAIStops(payload.Stop); ok && len(stops) > 0 {
@@ -244,6 +258,87 @@ func contentToText(content any) string {
 		return builder.String()
 	case nil:
 		return ""
+	default:
+		return ""
+	}
+}
+
+// contentToGeminiParts converts OpenAI user content into Gemini parts. Text
+// parts become text parts and image_url parts become inlineData (base64 data
+// URLs) or fileData (http/https URLs); unsupported parts are skipped.
+func contentToGeminiParts(content any) []geminiContentPart {
+	switch value := content.(type) {
+	case string:
+		if value == "" {
+			return nil
+		}
+		return []geminiContentPart{{Text: value}}
+	case []any:
+		parts := make([]geminiContentPart, 0, len(value))
+		for _, entry := range value {
+			object, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			if text, ok := object["text"].(string); ok && text != "" {
+				parts = append(parts, geminiContentPart{Text: text})
+				continue
+			}
+			if typ, _ := object["type"].(string); typ == "image_url" {
+				if part, ok := geminiImagePart(object["image_url"]); ok {
+					parts = append(parts, part)
+				}
+			}
+		}
+		return parts
+	case nil:
+		return nil
+	default:
+		return nil
+	}
+}
+
+func geminiImagePart(raw any) (geminiContentPart, bool) {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return geminiContentPart{}, false
+	}
+	url, _ := object["url"].(string)
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return geminiContentPart{}, false
+	}
+	lower := strings.ToLower(url)
+	if strings.HasPrefix(lower, "data:") {
+		mediaType, data, ok := parseImageDataURL(url)
+		if !ok {
+			return geminiContentPart{}, false
+		}
+		return geminiContentPart{InlineData: &geminiInlineData{MimeType: mediaType, Data: data}}, true
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return geminiContentPart{FileData: &geminiFileData{FileURI: url, MimeType: imageMimeFromURL(url)}}, true
+	}
+	return geminiContentPart{}, false
+}
+
+// imageMimeFromURL guesses the media type from a URL's extension so Gemini's
+// fileData carries a mimeType when one is obvious.
+func imageMimeFromURL(rawURL string) string {
+	path := rawURL
+	if cut, _, found := strings.Cut(path, "?"); found {
+		path = cut
+	}
+	lower := strings.ToLower(path)
+	switch {
+	case strings.HasSuffix(lower, ".png"):
+		return "image/png"
+	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(lower, ".gif"):
+		return "image/gif"
+	case strings.HasSuffix(lower, ".webp"):
+		return "image/webp"
 	default:
 		return ""
 	}

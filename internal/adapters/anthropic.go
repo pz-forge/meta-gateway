@@ -86,16 +86,18 @@ func firstNonEmpty(values ...string) string {
 // ChatToAnthropicMessages converts an OpenAI chat/completions body into Anthropic Messages JSON.
 func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 	var incoming struct {
-		Model       string          `json:"model"`
-		Messages    []chatMessage   `json:"messages"`
-		MaxTokens   *int            `json:"max_tokens"`
-		Temperature *float64        `json:"temperature"`
-		TopP        *float64        `json:"top_p"`
-		Stream      bool            `json:"stream"`
-		Stop        json.RawMessage `json:"stop"`
-		System      json.RawMessage `json:"system"`
-		Tools       json.RawMessage `json:"tools"`
-		ToolChoice  json.RawMessage `json:"tool_choice"`
+		Model               string          `json:"model"`
+		Messages            []chatMessage   `json:"messages"`
+		MaxTokens           *int            `json:"max_tokens"`
+		MaxCompletionTokens *int            `json:"max_completion_tokens"`
+		MaxOutputTokens     *int            `json:"max_output_tokens"`
+		Temperature         *float64        `json:"temperature"`
+		TopP                *float64        `json:"top_p"`
+		Stream              bool            `json:"stream"`
+		Stop                json.RawMessage `json:"stop"`
+		System              json.RawMessage `json:"system"`
+		Tools               json.RawMessage `json:"tools"`
+		ToolChoice          json.RawMessage `json:"tool_choice"`
 	}
 	if err := json.Unmarshal(openaiBody, &incoming); err != nil {
 		return nil, fmt.Errorf("anthropic: decode chat body: %w", err)
@@ -153,14 +155,31 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 		case "tool", "function":
 			// Anthropic carries a tool result as a tool_result block inside a
 			// user message; without the pairing the upstream never sees what its
-			// own tool call returned.
+			// own tool call returned. Array content with images becomes block
+			// content so multimodal tool results survive the pivot.
+			text, blocks := chatContentToAnthropicBlocks(message.Content)
+			var resultContent any = text
+			if hasImageBlock(blocks) {
+				resultContent = blocks
+			}
 			messages = append(messages, map[string]any{
 				"role": "user",
 				"content": []map[string]any{{
-					"type": "tool_result", "tool_use_id": message.ToolCallID, "content": text,
+					"type": "tool_result", "tool_use_id": message.ToolCallID, "content": resultContent,
 				}},
 			})
 		case "user", "":
+			text, blocks := chatContentToAnthropicBlocks(message.Content)
+			if hasImageBlock(blocks) {
+				// Mixed text/image content must keep its block order (Anthropic
+				// rejects empty text blocks, which chatContentToAnthropicBlocks
+				// already drops).
+				messages = append(messages, map[string]any{
+					"role":    "user",
+					"content": blocks,
+				})
+				continue
+			}
 			if text == "" {
 				// Empty user content is rejected by Anthropic; skip the empty turn.
 				continue
@@ -171,6 +190,10 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 			})
 		default:
 			// Unknown roles keep their text for best effort.
+			text, _ := chatContentToAnthropicBlocks(message.Content)
+			if text == "" {
+				continue
+			}
 			messages = append(messages, map[string]any{
 				"role":    "user",
 				"content": text,
@@ -182,8 +205,8 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 	}
 
 	maxTokens := DefaultAnthropicMaxTokens
-	if incoming.MaxTokens != nil && *incoming.MaxTokens > 0 {
-		maxTokens = *incoming.MaxTokens
+	if limit := effectiveMaxTokens(incoming.MaxTokens, incoming.MaxCompletionTokens, incoming.MaxOutputTokens); limit != nil {
+		maxTokens = *limit
 	}
 
 	outbound := map[string]any{
@@ -296,6 +319,120 @@ type chatMessage struct {
 	Content    json.RawMessage `json:"content"`
 	ToolCalls  []chatConvCall  `json:"tool_calls"`
 	ToolCallID string          `json:"tool_call_id"`
+}
+
+// effectiveMaxTokens picks the first positive token limit among the OpenAI
+// aliases (max_tokens, max_completion_tokens, max_output_tokens). Modern SDKs
+// send max_completion_tokens, which the plain MaxTokens field used to ignore
+// and fall back to the default cap.
+func effectiveMaxTokens(values ...*int) *int {
+	for _, value := range values {
+		if value != nil && *value > 0 {
+			return value
+		}
+	}
+	return nil
+}
+
+// parseImageDataURL parses a base64 image data URL
+// (data:<media-type>;base64,<data>).
+func parseImageDataURL(raw string) (mediaType, data string, ok bool) {
+	if !strings.HasPrefix(strings.ToLower(raw), "data:") {
+		return "", "", false
+	}
+	meta, payload, found := strings.Cut(raw, ",")
+	if !found {
+		return "", "", false
+	}
+	meta = meta[len("data:"):]
+	if !strings.Contains(strings.ToLower(meta), ";base64") {
+		return "", "", false
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(meta, ";", 2)[0]))
+	if mediaType == "image/jpg" {
+		mediaType = "image/jpeg"
+	}
+	if mediaType == "" || payload == "" {
+		return "", "", false
+	}
+	return mediaType, payload, true
+}
+
+func hasImageBlock(blocks []map[string]any) bool {
+	for _, block := range blocks {
+		if typ, _ := block["type"].(string); typ == "image" {
+			return true
+		}
+	}
+	return false
+}
+
+func anthropicImageBlock(raw any) map[string]any {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	url, _ := object["url"].(string)
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return nil
+	}
+	lower := strings.ToLower(url)
+	if strings.HasPrefix(lower, "data:") {
+		mediaType, data, ok := parseImageDataURL(url)
+		if !ok {
+			return nil
+		}
+		return map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type": "base64", "media_type": mediaType, "data": data,
+			},
+		}
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return map[string]any{
+			"type":   "image",
+			"source": map[string]any{"type": "url", "url": url},
+		}
+	}
+	return nil
+}
+
+// chatContentToAnthropicBlocks decomposes OpenAI chat content (a string or an
+// array of content parts) into Anthropic text/image content blocks. It returns
+// the concatenated text and the full block list (text and image blocks in
+// source order). Unsupported part types are ignored, matching the previous
+// text-only behaviour for them.
+func chatContentToAnthropicBlocks(raw json.RawMessage) (string, []map[string]any) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		return asString, nil
+	}
+	var parts []map[string]any
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return strings.TrimSpace(string(raw)), nil
+	}
+	var text strings.Builder
+	var blocks []map[string]any
+	for _, part := range parts {
+		typ, _ := part["type"].(string)
+		switch typ {
+		case "text", "input_text", "output_text":
+			if value, ok := part["text"].(string); ok && strings.TrimSpace(value) != "" {
+				text.WriteString(value)
+				blocks = append(blocks, map[string]any{"type": "text", "text": value})
+			}
+		case "image_url":
+			if block := anthropicImageBlock(part["image_url"]); block != nil {
+				blocks = append(blocks, block)
+			}
+		}
+	}
+	return text.String(), blocks
 }
 
 func messageContentText(raw json.RawMessage) string {
