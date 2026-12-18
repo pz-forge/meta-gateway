@@ -66,6 +66,24 @@ type ChatStreamToResponsesStream struct {
 	nextOutputIndex int
 	toolCalls       []*streamedToolCall
 	toolCallByIndex map[int]*streamedToolCall
+
+	// Chat upstreams stream their scratchpad as delta.reasoning_content (or
+	// delta.reasoning). Responses clients render it as a reasoning output item
+	// with one summary part (response.reasoning_summary_* events), the same
+	// shape OpenAI sends for reasoning models. Allocated lazily in first-seen
+	// order like the message item.
+	reasoningIndex     int
+	reasoningItemID    string
+	reasoningAnnounced bool
+	reasoningText      strings.Builder
+
+	// sawFinish records that the upstream chat stream actually reached a
+	// terminal marker — a choice finish_reason or [DONE]. Without it the stream
+	// was cut off mid-flight: finish() must report response.failed and never
+	// fabricate response.completed, which would turn a truncated (or
+	// retry-truncated) answer into a successful final one. Responses clients
+	// (Codex) treat a missing terminal as transient and retry the turn.
+	sawFinish bool
 }
 
 // NewChatStreamToResponsesStream wraps an OpenAI chat-completion SSE body.
@@ -79,6 +97,8 @@ func NewChatStreamToResponsesStream(source io.ReadCloser) *ChatStreamToResponses
 		completed:       false,
 		usage:           map[string]any{},
 		msgIndex:        -1,
+		reasoningIndex:  -1,
+		reasoningItemID: "rs_" + hexString(randomIDBytes(12)),
 		toolCallByIndex: map[int]*streamedToolCall{},
 	}
 }
@@ -131,7 +151,11 @@ type chatStreamToolCall struct {
 
 func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 	data = strings.TrimSpace(data)
-	if data == "" || data == "[DONE]" {
+	if data == "" {
+		return
+	}
+	if data == "[DONE]" {
+		s.sawFinish = true
 		return
 	}
 	var frame struct {
@@ -139,9 +163,11 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 		Model   string `json:"model"`
 		Choices []struct {
 			Delta struct {
-				Role      *string              `json:"role"`
-				Content   any                  `json:"content"`
-				ToolCalls []chatStreamToolCall `json:"tool_calls"`
+				Role             *string              `json:"role"`
+				Content          any                  `json:"content"`
+				ReasoningContent string               `json:"reasoning_content"`
+				Reasoning        string               `json:"reasoning"`
+				ToolCalls        []chatStreamToolCall `json:"tool_calls"`
 			} `json:"delta"`
 			FinishReason *string `json:"finish_reason"`
 		} `json:"choices"`
@@ -180,6 +206,13 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 	}
 	for _, choice := range frame.Choices {
 		delta := choice.Delta
+		reasoning := delta.ReasoningContent
+		if reasoning == "" {
+			reasoning = delta.Reasoning
+		}
+		if reasoning != "" {
+			s.appendReasoning(reasoning)
+		}
 		for _, call := range delta.ToolCalls {
 			s.appendToolCall(call)
 		}
@@ -212,8 +245,48 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 			})
 		}
 		if choice.FinishReason != nil {
+			s.sawFinish = true
 			s.preamble()
 		}
+	}
+}
+
+// appendReasoning streams one reasoning delta as the Responses reasoning item
+// with a single summary part. The item is announced on first use so the
+// reasoning summary appears ahead of the answer text it leads up to.
+func (s *ChatStreamToResponsesStream) appendReasoning(delta string) {
+	if !s.reasoningAnnounced {
+		s.reasoningAnnounced = true
+		s.reasoningIndex = s.allocOutputIndex()
+		s.preamble()
+		s.pending.WriteString("event: response.output_item.added\n")
+		s.writeData(map[string]any{
+			"type": "response.output_item.added", "sequence_number": s.nextSeq(),
+			"output_index": s.reasoningIndex,
+			"item": map[string]any{
+				"id": s.reasoningItemID, "type": "reasoning", "summary": []any{},
+			},
+		})
+		s.pending.WriteString("event: response.reasoning_summary_part.added\n")
+		s.writeData(map[string]any{
+			"type": "response.reasoning_summary_part.added", "sequence_number": s.nextSeq(),
+			"item_id": s.reasoningItemID, "output_index": s.reasoningIndex, "summary_index": 0,
+			"part": map[string]any{"type": "summary_text", "text": ""},
+		})
+	}
+	s.reasoningText.WriteString(delta)
+	s.pending.WriteString("event: response.reasoning_summary_text.delta\n")
+	s.writeData(map[string]any{
+		"type": "response.reasoning_summary_text.delta", "sequence_number": s.nextSeq(),
+		"item_id": s.reasoningItemID, "output_index": s.reasoningIndex, "summary_index": 0,
+		"delta": delta,
+	})
+}
+
+func (s *ChatStreamToResponsesStream) reasoningItem(text string) map[string]any {
+	return map[string]any{
+		"id": s.reasoningItemID, "type": "reasoning",
+		"summary": []any{map[string]any{"type": "summary_text", "text": text}},
 	}
 }
 
@@ -337,7 +410,16 @@ func (s *ChatStreamToResponsesStream) finish() {
 	}
 	s.finished = true
 	s.preamble()
-	if !s.msgAnnounced && len(s.toolCalls) == 0 {
+	if !s.sawFinish {
+		// The chat stream ended without a finish_reason or [DONE]. Never
+		// fabricate response.completed here: that would hand the client a
+		// successful looking (possibly empty or cut-off) final answer. Report
+		// a retryable failure instead — the Responses stream must terminate
+		// with response.failed when the upstream did not finish.
+		s.failStream("upstream stream ended before completion")
+		return
+	}
+	if !s.msgAnnounced && len(s.toolCalls) == 0 && !s.reasoningAnnounced {
 		// Nothing streamed at all: still emit the message shape so the
 		// document carries an output item (ChatToResponses does the same).
 		s.announceMessage()
@@ -348,7 +430,23 @@ func (s *ChatStreamToResponsesStream) finish() {
 		index int
 		item  map[string]any
 	}
-	items := make([]outputItem, 0, len(s.toolCalls)+1)
+	items := make([]outputItem, 0, len(s.toolCalls)+2)
+	if s.reasoningAnnounced {
+		reasoning := s.reasoningText.String()
+		s.pending.WriteString("event: response.reasoning_summary_text.done\n")
+		s.writeData(map[string]any{
+			"type": "response.reasoning_summary_text.done", "sequence_number": s.nextSeq(),
+			"item_id": s.reasoningItemID, "output_index": s.reasoningIndex, "summary_index": 0,
+			"text": reasoning,
+		})
+		s.pending.WriteString("event: response.reasoning_summary_part.done\n")
+		s.writeData(map[string]any{
+			"type": "response.reasoning_summary_part.done", "sequence_number": s.nextSeq(),
+			"item_id": s.reasoningItemID, "output_index": s.reasoningIndex, "summary_index": 0,
+			"part": map[string]any{"type": "summary_text", "text": reasoning},
+		})
+		items = append(items, outputItem{index: s.reasoningIndex, item: s.reasoningItem(reasoning)})
+	}
 	if s.msgAnnounced {
 		s.pending.WriteString("event: response.output_text.done\n")
 		s.writeData(map[string]any{
@@ -415,6 +513,25 @@ func (s *ChatStreamToResponsesStream) finish() {
 			"status": "completed", "model": s.model,
 			"output": output,
 			"usage":  usage,
+		},
+	})
+	s.completed = true
+}
+
+// failStream terminates the Responses stream with response.failed. The error
+// code is deliberately generic/unknown to Responses clients' terminal-error
+// classifiers so they treat it as retryable (Codex, for one, retries a turn
+// that failed with an unrecognised stream error).
+func (s *ChatStreamToResponsesStream) failStream(message string) {
+	s.pending.WriteString("event: response.failed\n")
+	s.writeData(map[string]any{
+		"type": "response.failed", "sequence_number": s.nextSeq(),
+		"response": map[string]any{
+			"id": s.respID, "object": "response", "created_at": s.started,
+			"status": "failed", "model": s.model,
+			"error": map[string]any{
+				"code": "stream_disconnected", "message": message, "type": "server_error",
+			},
 		},
 	})
 	s.completed = true

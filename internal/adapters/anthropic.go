@@ -327,11 +327,12 @@ func AnthropicMessagesToChat(anthropicBody []byte) ([]byte, error) {
 		Model   string `json:"model"`
 		Role    string `json:"role"`
 		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			ID    string          `json:"id"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Thinking string          `json:"thinking"`
+			ID       string          `json:"id"`
+			Name     string          `json:"name"`
+			Input    json.RawMessage `json:"input"`
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
 		Usage      struct {
@@ -345,11 +346,16 @@ func AnthropicMessagesToChat(anthropicBody []byte) ([]byte, error) {
 		return nil, fmt.Errorf("anthropic: decode messages response: %w", err)
 	}
 	var content strings.Builder
+	var reasoning strings.Builder
 	var toolCalls []map[string]any
 	for _, part := range incoming.Content {
 		switch part.Type {
 		case "text", "":
 			content.WriteString(part.Text)
+		case "thinking":
+			// Surface extended thinking as reasoning_content for OpenAI
+			// clients. redacted_thinking is encrypted (no text) and stays out.
+			reasoning.WriteString(part.Thinking)
 		case "tool_use":
 			// A tool_use block is the OpenAI tool_calls entry; dropping it
 			// leaves the client with finish_reason=tool_calls and no call.
@@ -373,6 +379,9 @@ func AnthropicMessagesToChat(anthropicBody []byte) ([]byte, error) {
 		finishReason = "tool_calls"
 	}
 	message := map[string]any{"role": "assistant", "content": content.String()}
+	if reasoning.Len() > 0 {
+		message["reasoning_content"] = reasoning.String()
+	}
 	if len(toolCalls) > 0 {
 		message["tool_calls"] = toolCalls
 		if content.Len() == 0 {

@@ -29,6 +29,11 @@ type observedWriter struct {
 	sniffSSE    bool
 	tail        []byte
 	sawTerminal atomic.Bool
+	// sawFailure records a protocol-level *failed* terminal event
+	// (Responses API response.failed). Unlike sawTerminal it must never make
+	// the attempt count as completed, but it does end the SSE stream: no
+	// generic stream_interrupted error frame may be appended after it.
+	sawFailure atomic.Bool
 }
 
 // WriteHeader records the status. Write records errors and, when sniffSSE is
@@ -45,7 +50,7 @@ func (w *observedWriter) Write(data []byte) (int, error) {
 	if err != nil {
 		w.writeErr = err
 	}
-	if w.sniffSSE && !w.sawTerminal.Load() {
+	if w.sniffSSE && !w.sawTerminal.Load() && !w.sawFailure.Load() {
 		w.scanTerminal(data)
 	}
 	return n, err
@@ -61,6 +66,11 @@ func (w *observedWriter) scanTerminal(data []byte) {
 		window = make([]byte, 0, len(w.tail)+len(data))
 		window = append(window, w.tail...)
 		window = append(window, data...)
+	}
+	if sseFailureSignal(window) {
+		w.sawFailure.Store(true)
+		w.tail = nil
+		return
 	}
 	if sseTerminalSignal(window) {
 		w.sawTerminal.Store(true)
@@ -86,6 +96,21 @@ func sseTerminalSignal(buf []byte) bool {
 		return true
 	}
 	return jsonStringFieldPresent(buf, "finish_reason") || jsonStringFieldPresent(buf, "stop_reason")
+}
+
+// sseFailureSignal reports whether the SSE window contains a protocol-level
+// failed event: a Responses API response.failed, an Anthropic `error` event
+// (data {"type":"error",...}), or an OpenAI-style in-stream error frame
+// (data {"error":{...}}). Translation layers emit these on truncation or
+// upstream errors, so the delivery layer has to count them as failed
+// terminals instead of appending yet another stream_interrupted frame after
+// them. Scanning the raw bytes is safe: real content lives inside JSON
+// strings where quotes are escaped (\"error\":{), so it cannot match.
+func sseFailureSignal(buf []byte) bool {
+	return bytes.Contains(buf, []byte("response.failed")) ||
+		bytes.Contains(buf, []byte(`"type":"error"`)) ||
+		bytes.Contains(buf, []byte(`"error":{`)) ||
+		bytes.Contains(buf, []byte(`"error": {`))
 }
 
 // jsonStringFieldPresent reports whether the buffer contains `"field" : "..."`,
@@ -153,18 +178,23 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		// read failures or cancels require it, so a silent truncation counted
 		// as ok).
 		terminal := tracked.sawTerminal.Load()
+		failedEvent := tracked.sawFailure.Load()
 		canceledErr := ctx != nil && errors.Is(ctx.Err(), context.Canceled) || tracked.writeErr != nil
 		completed := tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil &&
-			body != nil && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal) &&
+			body != nil && !failedEvent && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal) &&
 			(!tracked.sniffSSE || terminal)
-		// A duplicate-reasoning stream is truncated on purpose (no finish /
-		// [DONE]) so the client retries on another member; make sure the
-		// attempt is recorded as a failure even if the client hung up right
-		// after the guard dropped the fake content.
+		// A protocol-level failure event (Responses response.failed) is a
+		// terminal the client understands, but it is never a completed
+		// attempt. A duplicate-reasoning stream is truncated on purpose (no
+		// finish / [DONE]) so the client retries on another member; make sure
+		// the attempt is recorded as a failure even if the client hung up
+		// right after the guard dropped the fake content.
 		if result != nil && result.StreamAnomaly {
 			outcome = "failed"
 		} else if completed {
 			outcome = "ok"
+		} else if failedEvent {
+			outcome = "failed"
 		} else if canceledErr {
 			outcome = "canceled"
 		}
@@ -225,7 +255,7 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 	// partial text for a finished answer: append an in-stream error frame so
 	// OpenAI-compatible SDKs raise. Client cancels (ctx done / write error) are
 	// left alone — there is nobody to read the frame.
-	if stream && tracked.status >= 200 && tracked.status < 300 && !tracked.sawTerminal.Load() &&
+	if stream && tracked.status >= 200 && tracked.status < 300 && !tracked.sawTerminal.Load() && !tracked.sawFailure.Load() &&
 		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) &&
 		(result == nil || !result.StreamAnomaly) {
 		_, _ = tracked.Write(streamInterruptedSSEFrame)

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -358,5 +359,67 @@ func TestNonStreamDuplicateReasoningFailsOverToNextMember(t *testing.T) {
 	}
 	if len(r.calls) != 2 {
 		t.Fatalf("relay calls = %d, want 2 (duplicate then healthy member)", len(r.calls))
+	}
+}
+
+// The Responses API path pivots a Responses client onto a chat/completions
+// upstream through a Translation. The same chat-stream guards must run before
+// the translator: duplicate reasoning must not be accepted (the translated
+// stream must fail instead of completing with the copied text).
+func TestStreamingDuplicateReasoningCoveredOnResponsesTranslationPath(t *testing.T) {
+	registry := adapters.NewTranslationRegistry()
+	tr, ok := registry.Lookup("responses", "openai")
+	if !ok {
+		t.Fatal("responses→openai translation missing")
+	}
+	sse := dupGuardStream(t,
+		dsmlChunk(t, map[string]any{"role": "assistant"}, nil),
+		dsmlChunk(t, map[string]any{"reasoning_content": "plan it"}, nil),
+		dsmlChunk(t, map[string]any{"content": "plan it"}, nil),
+		dsmlChunk(t, map[string]any{}, "stop"),
+		"data: [DONE]\n\n",
+	)
+	anomalies := 0
+	result := &relay.Result{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}
+	converted := convertSuccessBody(result, convertInput{
+		effectivePath:        "chat/completions",
+		translation:          &tr,
+		clientStream:         true,
+		onDuplicateReasoning: func() { anomalies++ },
+	})
+	out, err := io.ReadAll(converted.Body)
+	_ = converted.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 1 || !converted.StreamAnomaly {
+		t.Fatalf("translation path guard anomalies=%d StreamAnomaly=%v, want 1/true", anomalies, converted.StreamAnomaly)
+	}
+	events := string(out)
+	if strings.Contains(events, "event: response.completed") {
+		t.Fatalf("duplicate reasoning must not translate into response.completed:\n%s", events)
+	}
+	if !strings.Contains(events, "event: response.failed") {
+		t.Fatalf("expected response.failed after guard truncation:\n%s", events)
+	}
+	if strings.Contains(events, "output_text") {
+		t.Fatalf("copied fake text leaked into Responses output:\n%s", events)
+	}
+}
+
+func TestNonStreamDuplicateReasoningCoveredOnResponsesTranslationPath(t *testing.T) {
+	registry := adapters.NewTranslationRegistry()
+	tr, ok := registry.Lookup("responses", "openai")
+	if !ok {
+		t.Fatal("responses→openai translation missing")
+	}
+	raw := `{"id":"cmpl-1","model":"m","choices":[{"finish_reason":"stop","message":{"role":"assistant","reasoning_content":"plan it","content":"plan it"}}]}`
+	result := &relay.Result{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(raw))}
+	converted := convertSuccessBody(result, convertInput{
+		effectivePath: "chat/completions",
+		translation:   &tr,
+	})
+	if !errors.Is(converted.Err, ErrDuplicateReasoning) {
+		t.Fatalf("converted.Err = %v, want ErrDuplicateReasoning", converted.Err)
 	}
 }

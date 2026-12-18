@@ -114,3 +114,47 @@ func TestAnthropicMessagesToChat(t *testing.T) {
 		t.Fatalf("missing text: %s", out)
 	}
 }
+
+func TestAnthropicMessagesToChatKeepsThinkingAsReasoningContent(t *testing.T) {
+	body := []byte(`{
+		"id":"msg_2",
+		"type":"message",
+		"role":"assistant",
+		"model":"claude-3-7-sonnet",
+		"content":[
+			{"type":"thinking","thinking":"check the file first","signature":"sig"},
+			{"type":"redacted_thinking","data":"opaque"},
+			{"type":"text","text":"done"}
+		],
+		"stop_reason":"end_turn",
+		"usage":{"input_tokens":3,"output_tokens":1}
+	}`)
+	out, err := adapters.AnthropicMessagesToChat(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Choices []struct {
+			Message struct {
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(out, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Choices) != 1 {
+		t.Fatalf("choices=%s", out)
+	}
+	msg := decoded.Choices[0].Message
+	if msg.ReasoningContent != "check the file first" {
+		t.Fatalf("reasoning_content=%q out=%s", msg.ReasoningContent, out)
+	}
+	if msg.Content != "done" {
+		t.Fatalf("content=%q", msg.Content)
+	}
+	if strings.Contains(string(out), "opaque") {
+		t.Fatalf("redacted_thinking leaked: %s", out)
+	}
+}

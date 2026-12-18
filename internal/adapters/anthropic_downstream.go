@@ -481,6 +481,12 @@ type OpenAIStreamToAnthropicStream struct {
 	text      *anthropicStreamBlock         // the text block (created on demand)
 	tools     map[int]*anthropicStreamBlock // upstream tool-call index → block
 
+	// sawDone records an upstream [DONE] sentinel. Along with stopSet (a
+	// finish_reason) it is the only thing that lets EOF finish the message:
+	// an EOF without either is a truncated stream and must surface as an
+	// Anthropic error event, not as a synthetic end_turn.
+	sawDone bool
+
 	// Usage and finish_reason are collected as they arrive and emitted once, in
 	// the single message_delta the protocol expects (Anthropic sends exactly one).
 	stopReason       string
@@ -518,7 +524,11 @@ func (s *OpenAIStreamToAnthropicStream) Read(p []byte) (int, error) {
 	for s.pending.Len() == 0 && !s.done {
 		if err := s.pullEvent(); err != nil {
 			if err == io.EOF {
-				s.finish()
+				if s.stopSet || s.sawDone {
+					s.finish()
+				} else {
+					s.failStream("upstream stream ended before completion")
+				}
 				break
 			}
 			s.sourceErr = err
@@ -551,12 +561,14 @@ func (s *OpenAIStreamToAnthropicStream) handleFrame(data string) {
 		return
 	}
 	if data == "[DONE]" {
+		s.sawDone = true
 		s.finish()
 		return
 	}
 	var payload struct {
-		ID      string `json:"id"`
-		Model   string `json:"model"`
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
+		Error   json.RawMessage `json:"error"`
 		Choices []struct {
 			Delta struct {
 				Role      string               `json:"role"`
@@ -577,6 +589,13 @@ func (s *OpenAIStreamToAnthropicStream) handleFrame(data string) {
 	}
 	if err := json.Unmarshal([]byte(data), &payload); err != nil {
 		return // skip non-JSON lines
+	}
+	if len(payload.Error) > 0 && string(payload.Error) != "null" {
+		// An in-stream OpenAI error frame (rate limit, overload, upstream
+		// fault) used to fall through with no choices and get a normal
+		// end_turn finish on EOF — the client saw a complete answer.
+		s.failStream(chatStreamErrorMessage(payload.Error))
+		return
 	}
 	if payload.ID != "" && s.messageID == "" {
 		s.messageID = payload.ID
@@ -784,10 +803,9 @@ func (s *OpenAIStreamToAnthropicStream) resolvedStopReason() string {
 	return mapOpenAIStopReason(s.stopReason)
 }
 
-// finish closes the stream: last open block, message_delta, message_stop. It
-// runs on [DONE] and on upstream EOF alike, and emits message_start first when
-// the upstream produced no frame at all, so the client always sees a
-// well-ordered (if empty) message.
+// finish closes a completed stream: last open block, message_delta,
+// message_stop. It runs on [DONE] and on EOF once a finish_reason was seen.
+// A truncated upstream (EOF with neither) goes through failStream instead.
 func (s *OpenAIStreamToAnthropicStream) finish() {
 	if s.done {
 		return
@@ -797,6 +815,39 @@ func (s *OpenAIStreamToAnthropicStream) finish() {
 	s.closeOpenBlock()
 	s.writeMessageDelta()
 	s.writeEvent("message_stop", map[string]any{})
+}
+
+// failStream ends an incomplete or errored upstream stream with an Anthropic
+// `error` event. Closing with message_delta+message_stop instead (the old
+// behavior on every EOF) told the client the cut-off answer was a finished
+// end_turn message, so nothing retried.
+func (s *OpenAIStreamToAnthropicStream) failStream(message string) {
+	if s.done {
+		return
+	}
+	s.done = true
+	s.writeEvent("error", map[string]any{
+		"error": map[string]any{
+			"type":    "api_error",
+			"message": message,
+		},
+	})
+}
+
+// chatStreamErrorMessage pulls a printable message out of an in-stream OpenAI
+// error object, which is {"error":{"message":...}} or occasionally a string.
+func chatStreamErrorMessage(raw json.RawMessage) string {
+	var detail struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &detail); err == nil && strings.TrimSpace(detail.Message) != "" {
+		return detail.Message
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil && strings.TrimSpace(text) != "" {
+		return text
+	}
+	return "upstream chat stream error"
 }
 
 func (s *OpenAIStreamToAnthropicStream) writeEvent(eventType string, payload map[string]any) {

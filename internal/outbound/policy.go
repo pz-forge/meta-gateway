@@ -156,6 +156,38 @@ func (p *Policy) ValidateURL(raw string) error {
 	return nil
 }
 
+// ValidateProxyURL validates an explicit outbound proxy URL. HTTP(S) proxies
+// obey the same rules as ValidateURL. SOCKS5 proxies (socks5://, socks5h://)
+// are also accepted: net/http's Transport dials them natively and resolves
+// the target on the proxy for both spellings. userinfo is allowed only for
+// SOCKS5, where it carries username/password authentication.
+func (p *Policy) ValidateProxyURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !u.IsAbs() || u.Host == "" {
+		return ErrBlocked
+	}
+	switch u.Scheme {
+	case "http", "https":
+		if u.User != nil {
+			return ErrBlocked
+		}
+	case "socks5", "socks5h":
+		// optional username/password auth rides in u.User
+	default:
+		return ErrBlocked
+	}
+	if u.Hostname() == "" {
+		return ErrBlocked
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return ErrBlocked
+		}
+	}
+	return nil
+}
+
 // ValidateDestination validates a URL that will be resolved by an explicit
 // HTTP(S) proxy.  In direct mode DialContext resolves and pins the destination
 // IP itself.  A proxy, however, receives the hostname and performs its own
@@ -165,7 +197,25 @@ func (p *Policy) ValidateURL(raw string) error {
 // addresses; all other hostnames must resolve exclusively to allowed
 // addresses, since a proxy could choose any answer returned by DNS.
 func (p *Policy) ValidateDestination(ctx context.Context, u *url.URL) error {
-	if u == nil || p == nil || p.ValidateURL(u.String()) != nil {
+	return p.validateDestination(ctx, u, false)
+}
+
+// ValidateProxyDestination is ValidateDestination applied to the proxy hop
+// itself: the same hostname/IP allowlist covers the proxy URL, but SOCKS5
+// schemes and their auth userinfo are permitted (see ValidateProxyURL).
+func (p *Policy) ValidateProxyDestination(ctx context.Context, u *url.URL) error {
+	return p.validateDestination(ctx, u, true)
+}
+
+func (p *Policy) validateDestination(ctx context.Context, u *url.URL, proxy bool) error {
+	if u == nil || p == nil {
+		return ErrBlocked
+	}
+	check := p.ValidateURL
+	if proxy {
+		check = p.ValidateProxyURL
+	}
+	if check(u.String()) != nil {
 		return ErrBlocked
 	}
 	host := normalizeHost(u.Hostname())
@@ -467,7 +517,7 @@ func (t validatingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			if err := t.policy.ValidateDestination(req.Context(), req.URL); err != nil {
 				return nil, err
 			}
-			if err := t.policy.ValidateDestination(req.Context(), proxyURL); err != nil {
+			if err := t.policy.ValidateProxyDestination(req.Context(), proxyURL); err != nil {
 				return nil, err
 			}
 			// The wrapped transport.Proxy hook recognizes this context value and

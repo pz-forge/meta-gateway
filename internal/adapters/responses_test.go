@@ -510,3 +510,94 @@ func TestResponsesToChatForwardsCacheAndTierHints(t *testing.T) {
 		}
 	}
 }
+
+func TestChatToResponsesKeepsReasoningAndProseWithToolCalls(t *testing.T) {
+	chat := []byte(`{"id":"cmpl-1","model":"m","choices":[{"finish_reason":"tool_calls","message":{
+		"role":"assistant","reasoning_content":"plan the edit","content":"I will edit the file.",
+		"tool_calls":[{"id":"call_1","type":"function","function":{"name":"Edit","arguments":"{}"}}]}}]}`)
+	converted, err := ChatToResponses(chat)
+	if err != nil {
+		t.Fatalf("ChatToResponses: %v", err)
+	}
+	var resp struct {
+		Output []map[string]any `json:"output"`
+	}
+	if err := json.Unmarshal(converted, &resp); err != nil {
+		t.Fatalf("responses body not JSON: %v", err)
+	}
+	var sawReasoning, sawMessage, sawCall bool
+	for _, item := range resp.Output {
+		switch item["type"] {
+		case "reasoning":
+			sawReasoning = true
+			raw, _ := json.Marshal(item)
+			if !strings.Contains(string(raw), "plan the edit") {
+				t.Fatalf("reasoning summary missing: %s", raw)
+			}
+		case "message":
+			sawMessage = true
+			raw, _ := json.Marshal(item)
+			if !strings.Contains(string(raw), "I will edit the file.") {
+				t.Fatalf("message prose missing: %s", raw)
+			}
+		case "function_call":
+			sawCall = true
+		}
+	}
+	if !sawReasoning || !sawMessage || !sawCall {
+		t.Fatalf("expected reasoning+message+function_call, got %s", converted)
+	}
+}
+
+func TestChatStreamToResponsesStreamMapsReasoningSummary(t *testing.T) {
+	source := "data: {\"id\":\"cmpl-1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"think \"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"more\"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	wrapped := NewChatStreamToResponsesStream(io.NopCloser(strings.NewReader(source)))
+	defer wrapped.Close()
+	out, err := io.ReadAll(wrapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := string(out)
+	for _, want := range []string{
+		"event: response.reasoning_summary_part.added",
+		"event: response.reasoning_summary_text.delta",
+		"\"delta\":\"think \"",
+		"\"delta\":\"more\"",
+		"event: response.reasoning_summary_text.done",
+		"\"text\":\"think more\"",
+		"event: response.reasoning_summary_part.done",
+		"event: response.completed",
+	} {
+		if !strings.Contains(events, want) {
+			t.Fatalf("missing %q in stream:\n%s", want, events)
+		}
+	}
+	if strings.Count(events, "event: response.completed") != 1 {
+		t.Fatalf("expected exactly one completed event:\n%s", events)
+	}
+}
+
+func TestChatStreamToResponsesStreamTruncatedEmitsFailed(t *testing.T) {
+	// No finish_reason and no [DONE]: the upstream stream was cut off (or the
+	// proxy duplicate-reasoning guard deliberately dropped the terminal). The
+	// translator must report a retryable failure, never fabricate completed.
+	source := "data: {\"id\":\"cmpl-1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n"
+	wrapped := NewChatStreamToResponsesStream(io.NopCloser(strings.NewReader(source)))
+	defer wrapped.Close()
+	out, err := io.ReadAll(wrapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := string(out)
+	if strings.Contains(events, "event: response.completed") {
+		t.Fatalf("truncated stream must not emit response.completed:\n%s", events)
+	}
+	if !strings.Contains(events, "event: response.failed") || !strings.Contains(events, "\"code\":\"stream_disconnected\"") {
+		t.Fatalf("truncated stream should emit response.failed with stream_disconnected:\n%s", events)
+	}
+}

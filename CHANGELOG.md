@@ -4,6 +4,23 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.43.0] - 2026-12-16
+
+### Fixed
+
+- **翻译层丢 reasoning / 工具轮正文**：
+  - `ChatToResponses`（非流式 chat → Responses 翻译）此前完全不读 `reasoning_content`/`reasoning`，且 `tool_calls` 存在时直接 `continue` 把同一轮的正文也丢了。现在先输出 reasoning item（`{"type":"reasoning","id":"rs_…","summary":[{"type":"summary_text","text":…}]}`），再输出 assistant message item（`output_text`，有正文时），最后输出 `function_call` items；纯文本/纯工具轮行为不变。
+  - `ChatStreamToResponsesStream`（流式 chat SSE → Responses SSE）此前同样丢弃 reasoning delta。现在首见推理内容时发 `response.output_item.added`（reasoning item）+ `response.reasoning_summary_part.added`，逐段发 `response.reasoning_summary_text.delta`，收尾补 `response.reasoning_summary_text.done` / `response.reasoning_summary_part.done` 并把 reasoning item 放进 `response.completed` 的 output；带 reasoning 的空流不再被当成空流丢弃。
+  - `AnthropicMessagesToChat` 现在把 Anthropic `thinking` 块落为 `reasoning_content`（`redacted_thinking` 是密文，跳过）；`AnthropicToOpenAIStream` 把 `thinking_delta` 转发为 OpenAI `reasoning_content` delta（`signature_delta`/`citations_delta` 仍忽略）。此前 OpenAI 客户端走 Anthropic 渠道时模型的整段思考被静默丢弃。
+- **Responses 流翻译截断伪造 `response.completed`**：`ChatStreamToResponsesStream` 以前不论上游有没有 `finish_reason`/`[DONE]`，EOF 都发 `response.completed`——上游断流时 Responses 客户端会把半截回答当完成、不重试。现在跟踪 `sawFinish`：截断时改发 `event: response.failed`（`{"type":"response.failed","response":{"status":"failed","error":{"code":"stream_disconnected","type":"server_error","message":"upstream stream ended before completion"}}}`），不再有 completed。
+- **翻译路径绕过 chat 守卫**：`convertSuccessBody` 的翻译分支（`clientStream && translation.Stream`、`!clientStream && translation.Response`）此前没有套 v4.40.0/v4.42.0 的 chat 守卫，导致 Responses / Anthropic 客户端经过 chat 翻译时 DSML 修复和 duplicate-reasoning 兜底全部失效。现在 `chat/completions` 翻译流先 `dsml.NewStreamGuard(normalizeStreamErrorFrames(body))` 再 `newDuplicateReasoningGuard(...)`（同样打 `StreamAnomaly`、member 冷却 5 分钟、不改写正文）；非流翻译先 `dsml.RepairCompletion` 再 `isDuplicateReasoningCompletion` → `ErrDuplicateReasoning`。
+- **投递层识别协议级失败事件**：`observedWriter` 新增 `sawFailure`。除了 `response.failed`，现在也识别 Anthropic `error` 事件（`"type":"error"`）和 OpenAI 风格流内错误帧（`"error":{` / `"error": {`；正文里的同类文本已被 JSON 转义成 `\"error\":{`，不会误命中）。命中后：outcome 记 `failed`（`completed` 必须 `!failedEvent`）、不再追加重复的 `stream_interrupted` 帧。
+- **翻译流截断伪造终止信号（Anthropic / Gemini → OpenAI）**：`AnthropicToOpenAIStream` 与 `GeminiToOpenAIStream` 以前 EOF 一律补 `[DONE]`（且 Gemini 还会把截断流当正常结束），投递层嗅到 `[DONE]` 就把请求记成 `ok`、客户端也不重试。现在只有真的见到终止信号（Anthropic：`message_stop`、非空 `stop_reason` 或 `[DONE]`；Gemini：`finishReason` 或 `[DONE]`）才发 `[DONE]`；截断 EOF 什么都不补，由投递层追加带 `status:502` 的 `stream_interrupted` 帧并记 `failed`，客户端可自行重试。
+- **Anthropic 流内 `error` 事件被吞**：`AnthropicToOpenAIStream` 以前把 `event: error` 直接跳过，随后 EOF 发 `[DONE]`，上游 overload/限流错误在 OpenAI 客户端看来是「正常完成」。现在转成 OpenAI 风格错误帧（`{"error":{"message":…,"type":…,"code":…,"status":502}}`）并结束流，不发 `[DONE]`、不发 `finish_reason`。
+- **OpenAI → Anthropic 流翻译同样不再伪造完成**：`OpenAIStreamToAnthropicStream` 以前任何 EOF 都发 `message_delta` + `message_stop`，且上游流内 `data: {"error":…}` 帧（无 `choices`）被无视后按 `end_turn` 正常收尾。现在：EOF 时没有 `finish_reason` 也没有 `[DONE]` → 只发 `event: error`（`{"type":"error","error":{"type":"api_error","message":"upstream stream ended before completion"}}`）并停，不发 `message_delta`/`message_stop`；流内错误帧立刻转成 Anthropic `error` 事件（带上游 message）并停。只带 `[DONE]` 不带 `finish_reason` 的宿主仍正常收尾。
+- **出站代理支持 SOCKS5 / SOCKS5H（参考 tbphp/gpt-load #1044）**：`outbound` 代理校验此前只接受 `http`/`https`。现在全局代理与渠道级 `proxy_url` 都可填 `socks5://` / `socks5h://`（Go `net/http.Transport` 原生拨号，两种写法都按代理端解析目标域名；`socks5` 可带 `user:pass@` 作为用户名密码认证，HTTP(S) 代理仍拒绝 userinfo）。新增 `Policy.ValidateProxyURL` / `ValidateProxyDestination`：代理跳本身仍走同一套主机/IP 白名单，目标地址仍用原来的严格校验。控制台中英文提示与 `docs/reference/runtime-settings.md` 同步更新。
+- **测试**：`internal/adapters` 新增 Responses 非流 reasoning+正文+工具调用、流式 reasoning summary、截断 `response.failed`；Anthropic 流截断无 `[DONE]`、`error` 事件转错误帧、thinking → `reasoning_content`；`AnthropicMessagesToChat` 保留 thinking（`redacted_thinking` 不泄露）；OpenAI→Anthropic 截断发 `error`、流内错误帧发 `error`、仅 `[DONE]` 仍正常收尾；Gemini 截断无 `[DONE]`。`internal/httpapi` 新增 `TestSSEFailureSignal`、投递表新增 Anthropic error / OpenAI error frame 两例、`response.failed` 不追加 `stream_interrupted` 且记 `failed`。`internal/proxy` 新增 Responses 翻译路径上的 duplicate-reasoning 守卫触发（流式截断 + 非流 `ErrDuplicateReasoning`）。`internal/outbound` / `internal/httpapi` 补 socks5/socks5h 接受与保存用例，`ftp://` 仍被拒。
+
 ## [v4.42.0] - 2026-12-16
 
 ### Fixed

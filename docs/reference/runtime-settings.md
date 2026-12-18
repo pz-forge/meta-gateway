@@ -37,7 +37,7 @@
 | `routing_concurrency_enabled` | RoutingConcurrencyEnabled | bool | RoutingConcurrencyEnabled enables the in-flight burst guard. |
 | `routing_concurrency_limit` | RoutingConcurrencyLimit | int | RoutingConcurrencyLimit is the per-channel in-flight ceiling. |
 | `webhook_url` | WebhookURL | string | WebhookURL is the operational notification endpoint ("" disables). |
-| `proxy_url` | ProxyURL | string | ProxyURL is the global outbound HTTP(S) proxy; "" = direct. Channels with their own proxy_url override it. |
+| `proxy_url` | ProxyURL | string | ProxyURL is the global outbound HTTP(S)/SOCKS5 proxy; "" = direct. Channels with their own proxy_url override it. |
 | `webhook_throttle_seconds` | WebhookThrottleSeconds | int | WebhookThrottleSeconds coalesces repeated events within the window. |
 | `stable_first_enabled` | StableFirstEnabled | bool | StableFirstEnabled gates the 1/N grayscale pool. |
 | `stable_first_denominator` | StableFirstDenominator | int | StableFirstDenominator is the draw base (25 = grayscale gets 1/25). |

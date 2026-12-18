@@ -24,6 +24,11 @@ type GeminiToOpenAIStream struct {
 	roleSent  bool
 	done      bool
 	sourceErr error
+	// sawFinish records that the upstream actually completed the turn (a
+	// finishReason or an explicit [DONE]). Without it an EOF is a cut-off
+	// stream: emitting [DONE] there told the client the partial answer was
+	// complete, so aionrs-style retries never fired.
+	sawFinish bool
 }
 
 func NewGeminiToOpenAIStream(source io.ReadCloser) *GeminiToOpenAIStream {
@@ -52,7 +57,11 @@ func (s *GeminiToOpenAIStream) Read(p []byte) (int, error) {
 	for s.pending.Len() == 0 && !s.done {
 		if err := s.pullEvent(); err != nil {
 			if err == io.EOF {
-				s.writeDone()
+				if s.sawFinish {
+					s.writeDone()
+				} else {
+					s.done = true
+				}
 				break
 			}
 			s.sourceErr = err
@@ -85,6 +94,7 @@ func (s *GeminiToOpenAIStream) pullEvent() error {
 		line = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 	}
 	if line == "[DONE]" {
+		s.sawFinish = true
 		s.writeDone()
 		return nil
 	}
@@ -127,6 +137,9 @@ func (s *GeminiToOpenAIStream) pullEvent() error {
 			}
 		}
 		finishReason = mapGeminiFinishReason(candidate.FinishReason)
+		if finishReason != "" {
+			s.sawFinish = true
+		}
 	}
 	var usage map[string]any
 	if payload.UsageMetadata != nil {

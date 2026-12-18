@@ -111,21 +111,43 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 	if convertible && in.translation != nil {
 		if in.clientStream && in.translation.Stream != nil {
 			result = wrapStreamBody(result, in.effectivePath, func() (io.ReadCloser, error) {
-				return in.translation.Stream(in.effectivePath, result.Body)
+				body := result.Body
+				if in.effectivePath == "chat/completions" {
+					// The upstream is a chat SSE stream being translated for a
+					// Responses/Messages client: run the same chat guards
+					// (numeric error frames, DSML repair, duplicate-reasoning)
+					// before the translator so those protections do not stop
+					// at the native chat/completions path.
+					guard := dsml.NewStreamGuard(normalizeStreamErrorFrames(body))
+					body = newDuplicateReasoningGuard(guard, func() {
+						result.StreamAnomaly = true
+						if in.onDuplicateReasoning != nil {
+							in.onDuplicateReasoning()
+						}
+					})
+				}
+				return in.translation.Stream(in.effectivePath, body)
 			})
 		} else if !in.clientStream && in.translation.Response != nil {
 			raw, failed := readBodyForConversion(result)
 			if failed != nil {
 				result = failed
-			} else if converted, convErr := in.translation.Response(in.effectivePath, raw); convErr != nil {
-				result = &relay.Result{
-					StatusCode: adapterErrorStatus(convErr, http.StatusBadGateway),
-					Header:     result.Header,
-					LatencyMs:  result.LatencyMs,
-					Err:        fmt.Errorf("proxy: anthropic response: %w", convErr),
-				}
 			} else {
-				result = replaceBody(result, in.effectivePath, in.adapter.Name(), converted)
+				if in.effectivePath == "chat/completions" {
+					raw, _ = dsml.RepairCompletion(raw)
+				}
+				if in.effectivePath == "chat/completions" && isDuplicateReasoningCompletion(raw) {
+					result = &relay.Result{StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: ErrDuplicateReasoning}
+				} else if converted, convErr := in.translation.Response(in.effectivePath, raw); convErr != nil {
+					result = &relay.Result{
+						StatusCode: adapterErrorStatus(convErr, http.StatusBadGateway),
+						Header:     result.Header,
+						LatencyMs:  result.LatencyMs,
+						Err:        fmt.Errorf("proxy: anthropic response: %w", convErr),
+					}
+				} else {
+					result = replaceBody(result, in.effectivePath, in.adapter.Name(), converted)
+				}
 			}
 		}
 	} else if convertible && in.clientStream {

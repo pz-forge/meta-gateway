@@ -83,8 +83,19 @@ func TestChannelProxyRoutesThroughProxy(t *testing.T) {
 		t.Fatalf("proxy_url not cleared: %q", cleared.ProxyURL)
 	}
 
+	// SOCKS5 proxies (with optional auth userinfo) are accepted at save time.
+	put(t, fmt.Sprintf("%s/admin/channels/%d", serverURL, channelID), map[string]any{"proxy_url": "socks5h://user:pass@127.0.0.1:1080"})
+	var socks struct {
+		ProxyURL string `json:"proxy_url"`
+	}
+	json.Unmarshal(get(t, fmt.Sprintf("%s/admin/channels/%d", serverURL, channelID)), &socks)
+	if socks.ProxyURL != "socks5h://user:pass@127.0.0.1:1080" {
+		t.Fatalf("socks proxy_url not persisted: %q", socks.ProxyURL)
+	}
+	put(t, fmt.Sprintf("%s/admin/channels/%d", serverURL, channelID), map[string]any{"proxy_url": ""})
+
 	// An invalid proxy URL is rejected at save time.
-	payload, _ := json.Marshal(map[string]any{"proxy_url": "socks5://bad:1080"})
+	payload, _ := json.Marshal(map[string]any{"proxy_url": "ftp://bad:1080"})
 	req, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/admin/channels/%d", serverURL, channelID), strings.NewReader(string(payload)))
 	req.Header.Set("Authorization", "Bearer admin-test")
 	req.Header.Set("Content-Type", "application/json")

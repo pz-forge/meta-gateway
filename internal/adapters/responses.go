@@ -19,10 +19,12 @@ import (
 // chatConvMessage mirrors the chat messages shape used by this converter —
 // the pivot format the composed adapters exchange.
 type chatConvMessage struct {
-	Role       string         `json:"role"`
-	Content    any            `json:"content,omitempty"`
-	ToolCalls  []chatConvCall `json:"tool_calls,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
+	Role             string         `json:"role"`
+	Content          any            `json:"content,omitempty"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	Reasoning        string         `json:"reasoning,omitempty"`
+	ToolCalls        []chatConvCall `json:"tool_calls,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
 }
 
 type chatConvCall struct {
@@ -570,7 +572,38 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 	output := make([]any, 0, 2)
 	for _, choice := range chat.Choices {
 		message := choice.Message
+		reasoning := strings.TrimSpace(message.ReasoningContent)
+		if reasoning == "" {
+			reasoning = strings.TrimSpace(message.Reasoning)
+		}
+		if reasoning != "" {
+			output = append(output, map[string]any{
+				"id":   "rs_" + hex.EncodeToString(randomIDBytes(12)),
+				"type": "reasoning",
+				"summary": []any{map[string]any{
+					"type": "summary_text",
+					"text": reasoning,
+				}},
+			})
+		}
+		text := messageContent(message.Content)
 		if len(message.ToolCalls) > 0 {
+			// A chat turn may carry both prose and tool calls; keep the prose
+			// as a message item instead of dropping it with the early
+			// continue.
+			if strings.TrimSpace(text) != "" {
+				output = append(output, map[string]any{
+					"id":     "msg_" + hex.EncodeToString(randomIDBytes(12)),
+					"type":   "message",
+					"status": "completed",
+					"role":   "assistant",
+					"content": []any{map[string]any{
+						"type":        "output_text",
+						"text":        text,
+						"annotations": []any{},
+					}},
+				})
+			}
 			for _, call := range message.ToolCalls {
 				call.ID = strings.TrimSpace(call.ID)
 				if call.ID == "" {
@@ -594,7 +627,7 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 			"role":   "assistant",
 			"content": []any{map[string]any{
 				"type":        "output_text",
-				"text":        messageContent(message.Content),
+				"text":        text,
 				"annotations": []any{},
 			}},
 		})

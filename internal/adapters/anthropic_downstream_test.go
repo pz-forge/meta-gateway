@@ -429,3 +429,72 @@ func TestOpenAIChatToMessagesContentParts(t *testing.T) {
 		t.Fatalf("array content must flatten: %s", converted)
 	}
 }
+
+func TestOpenAIStreamToAnthropicStreamTruncatedEmitsError(t *testing.T) {
+	// EOF without a finish_reason or [DONE] is a cut-off stream. The old EOF
+	// path synthesized message_delta+message_stop, so Anthropic clients saw a
+	// complete end_turn answer and never retried.
+	upstream := strings.NewReader(
+		"data: {\"id\":\"chatcmpl-t\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+			"data: {\"id\":\"chatcmpl-t\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"cut\"}}]}\n\n",
+	)
+	stream := NewOpenAIStreamToAnthropicStream(io.NopCloser(upstream))
+	raw, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "event: error") || !strings.Contains(text, `"type":"error"`) {
+		t.Fatalf("truncated stream must end with an Anthropic error event: %s", text)
+	}
+	if strings.Contains(text, "event: message_stop") || strings.Contains(text, "event: message_delta") {
+		t.Fatalf("truncated stream must not fake a completed message: %s", text)
+	}
+	if !strings.Contains(text, `"text":"cut"`) {
+		t.Fatalf("partial content before the error was lost: %s", text)
+	}
+}
+
+func TestOpenAIStreamToAnthropicStreamUpstreamErrorFrameBecomesError(t *testing.T) {
+	// An in-stream OpenAI error frame used to slip through as an empty
+	// choice-less chunk and EOF then finished it as end_turn.
+	upstream := strings.NewReader(
+		"data: {\"id\":\"chatcmpl-e\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"type\":\"server_error\"}}\n\n" +
+			"data: [DONE]\n\n",
+	)
+	stream := NewOpenAIStreamToAnthropicStream(io.NopCloser(upstream))
+	raw, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "event: error") || !strings.Contains(text, `"upstream overloaded"`) {
+		t.Fatalf("upstream error frame must become an Anthropic error event: %s", text)
+	}
+	if strings.Contains(text, "event: message_stop") {
+		t.Fatalf("errored stream must not end with message_stop: %s", text)
+	}
+}
+
+func TestOpenAIStreamToAnthropicStreamDoneWithoutFinishStillCompletes(t *testing.T) {
+	// Hosts that omit finish_reason but send [DONE] still ended the turn, so
+	// the stream must close normally (not as truncated).
+	upstream := strings.NewReader(
+		"data: {\"id\":\"chatcmpl-d\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+			"data: {\"id\":\"chatcmpl-d\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+			"data: [DONE]\n\n",
+	)
+	stream := NewOpenAIStreamToAnthropicStream(io.NopCloser(upstream))
+	raw, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "event: message_stop") || !strings.Contains(text, `"text":"ok"`) {
+		t.Fatalf("[DONE] must complete the message: %s", text)
+	}
+	if strings.Contains(text, "event: error") {
+		t.Fatalf("clean [DONE] must not emit an error: %s", text)
+	}
+}

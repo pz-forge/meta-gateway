@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 )
 
-// errProxyScheme/errProxyHost guard the proxy URL shape (http/https only,
-// host required) before it is ever handed to the transport.
+// errProxyScheme/errProxyHost guard the proxy URL shape (http/https/socks5/
+// socks5h only, host required) before it is ever handed to the transport.
 var (
-	errProxyScheme = fmt.Errorf("outbound: proxy URL must be http or https")
+	errProxyScheme = fmt.Errorf("outbound: proxy URL must be http, https, socks5 or socks5h")
 	errProxyHost   = fmt.Errorf("outbound: proxy URL must include a host")
 )
 
@@ -73,8 +73,8 @@ func NewGlobalProxy() *GlobalProxy {
 }
 
 // Set updates the global proxy. An empty raw clears it. The URL must be an
-// http/https absolute URL; validation reuses the SSRF policy so a proxy can
-// never point at a host outside the allowed network.
+// http/https or socks5/socks5h absolute URL; validation reuses the SSRF
+// policy so a proxy can never point at a host outside the allowed network.
 func (g *GlobalProxy) Set(raw string, policy *Policy) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -120,14 +120,18 @@ func parseAndValidate(raw string, policy *Policy) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
 		return nil, errProxyScheme
 	}
 	if u.Host == "" {
 		return nil, errProxyHost
 	}
 	if policy != nil {
-		if err := policy.ValidateURL(raw); err != nil {
+		// ValidateProxyURL (not ValidateURL) so SOCKS5 schemes and their
+		// userinfo auth reach net/http, which dials socks5/socks5h natively.
+		if err := policy.ValidateProxyURL(raw); err != nil {
 			return nil, err
 		}
 	}

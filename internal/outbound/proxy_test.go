@@ -15,7 +15,7 @@ func TestGlobalProxySetAndResolve(t *testing.T) {
 		t.Fatalf("default proxy = %v err=%v, want direct", u, err)
 	}
 	// Invalid schemes are rejected.
-	for _, raw := range []string{"ftp://proxy:8080", "socks5://proxy:1080", "http://", "not a url"} {
+	for _, raw := range []string{"ftp://proxy:8080", "socks5://", "http://", "not a url"} {
 		if err := g.Set(raw, nil); err == nil {
 			t.Fatalf("Set(%q) accepted, want error", raw)
 		}
@@ -36,7 +36,7 @@ func TestGlobalProxySetAndResolve(t *testing.T) {
 		t.Fatalf("override proxy = %v err=%v", u, err)
 	}
 	// Invalid override is rejected (never silently routed).
-	bad := WithChannelProxy(req.Context(), "socks5://bad:1080")
+	bad := WithChannelProxy(req.Context(), "ftp://bad:1080")
 	_, err = g.ForRequest(req.WithContext(bad), nil)
 	if err == nil {
 		t.Fatal("invalid override accepted")
@@ -54,6 +54,20 @@ func TestGlobalProxySetAndResolve(t *testing.T) {
 	u, err = g.ForRequest(req, nil)
 	if err != nil || u != nil {
 		t.Fatalf("cleared proxy = %v err=%v", u, err)
+	}
+	// SOCKS5 proxies are accepted (auth rides in userinfo); net/http's
+	// transport dials socks5/socks5h natively.
+	for _, tc := range []struct{ raw, host string }{
+		{"socks5://proxy.example:1080", "proxy.example:1080"},
+		{"socks5h://user:pass@proxy.example:1080", "proxy.example:1080"},
+	} {
+		if err := g.Set(tc.raw, nil); err != nil {
+			t.Fatalf("Set(%q): %v", tc.raw, err)
+		}
+		u, err = g.ForRequest(req, nil)
+		if err != nil || u == nil || u.Host != tc.host {
+			t.Fatalf("socks proxy for %q = %v err=%v", tc.raw, u, err)
+		}
 	}
 }
 

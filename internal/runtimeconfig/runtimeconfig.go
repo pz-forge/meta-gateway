@@ -83,8 +83,8 @@ type Editable struct {
 	RoutingConcurrencyLimit int `json:"routing_concurrency_limit"`
 	// WebhookURL is the operational notification endpoint ("" disables).
 	WebhookURL string `json:"webhook_url"`
-	// ProxyURL is the global outbound HTTP(S) proxy; "" = direct. Channels
-	// with their own proxy_url override it.
+	// ProxyURL is the global outbound HTTP(S)/SOCKS5 proxy; "" = direct.
+	// Channels with their own proxy_url override it.
 	ProxyURL string `json:"proxy_url"`
 	// WebhookThrottleSeconds coalesces repeated events within the window.
 	WebhookThrottleSeconds int `json:"webhook_throttle_seconds"`

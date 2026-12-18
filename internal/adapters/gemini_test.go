@@ -283,3 +283,27 @@ func TestGeminiToOpenAIStream(t *testing.T) {
 		t.Fatalf("missing [DONE]: %s", text)
 	}
 }
+
+func TestGeminiToOpenAIStreamTruncatedOmitsDone(t *testing.T) {
+	// A cut-off stream (EOF without finishReason or [DONE]) must not be turned
+	// into a completed chat stream by a synthetic [DONE]; the delivery layer
+	// then appends its stream_interrupted frame and the client can retry.
+	upstream := strings.NewReader(
+		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hal\"}]}}]}\n\n",
+	)
+	stream := NewGeminiToOpenAIStream(io.NopCloser(upstream))
+	raw, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `"content":"Hal"`) {
+		t.Fatalf("missing content delta: %s", text)
+	}
+	if strings.Contains(text, "[DONE]") {
+		t.Fatalf("truncated stream must not emit [DONE]: %s", text)
+	}
+	if strings.Contains(text, "finish_reason") {
+		t.Fatalf("truncated stream must not fabricate finish_reason: %s", text)
+	}
+}

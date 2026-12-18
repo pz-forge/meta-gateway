@@ -107,3 +107,105 @@ func TestAnthropicToOpenAIStreamCacheUsage(t *testing.T) {
 		t.Fatalf("missing cache_creation passthrough: %s", text)
 	}
 }
+
+func TestAnthropicToOpenAIStreamTruncatedOmitsDone(t *testing.T) {
+	// EOF without stop_reason/message_stop is a truncated stream. Emitting
+	// [DONE] here made the gateway classify the request as completed and the
+	// client never retried the cut-off answer.
+	anthropicSSE := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_t","type":"message","role":"assistant","model":"claude-3-5","content":[]}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`,
+		"",
+	}, "\n")
+	stream := adapters.NewAnthropicToOpenAIStream(io.NopCloser(strings.NewReader(anthropicSSE)))
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, `"content":"partial"`) {
+		t.Fatalf("missing partial content: %s", text)
+	}
+	if strings.Contains(text, "[DONE]") {
+		t.Fatalf("truncated stream must not emit [DONE]: %s", text)
+	}
+}
+
+func TestAnthropicToOpenAIStreamErrorEventBecomesOpenAIError(t *testing.T) {
+	anthropicSSE := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_e","type":"message","role":"assistant","model":"claude-3-5","content":[]}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}`,
+		"",
+		"event: error",
+		`data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+	stream := adapters.NewAnthropicToOpenAIStream(io.NopCloser(strings.NewReader(anthropicSSE)))
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, `"message":"Overloaded"`) || !strings.Contains(text, `"code":"overloaded_error"`) {
+		t.Fatalf("missing translated error frame: %s", text)
+	}
+	if !strings.Contains(text, `"status":502`) {
+		t.Fatalf("missing retryable status: %s", text)
+	}
+	if strings.Contains(text, "[DONE]") || strings.Contains(text, `"finish_reason":"stop"`) {
+		t.Fatalf("error event must not end as a completed stream: %s", text)
+	}
+}
+
+func TestAnthropicToOpenAIStreamThinkingBecomesReasoningContent(t *testing.T) {
+	anthropicSSE := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_r","type":"message","role":"assistant","model":"claude-3-7","content":[]}}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me think"}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"type":"content_block_stop","index":0}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"answer"}}`,
+		"",
+		"event: message_delta",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+	stream := adapters.NewAnthropicToOpenAIStream(io.NopCloser(strings.NewReader(anthropicSSE)))
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, `"reasoning_content":"Let me think"`) {
+		t.Fatalf("thinking delta was not mapped to reasoning_content: %s", text)
+	}
+	if strings.Contains(text, "signature") || strings.Contains(text, "sig") {
+		t.Fatalf("signature delta leaked into chunks: %s", text)
+	}
+	if !strings.Contains(text, `"content":"answer"`) {
+		t.Fatalf("text after thinking was lost: %s", text)
+	}
+}

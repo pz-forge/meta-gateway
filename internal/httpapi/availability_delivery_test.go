@@ -87,6 +87,8 @@ func TestObservedDeliveryCountsTerminalSSEAsOKDespiteCancel(t *testing.T) {
 		{"sse-anthropic-stop", "ok", "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"},
 		{"sse-responses", "ok", "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"},
 		{"sse-partial", "canceled", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"},
+		{"sse-anthropic-error", "failed", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"},
+		{"sse-openai-error-frame", "failed", "data: {\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}\n\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -128,6 +130,28 @@ func TestSSETerminalSignal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := sseTerminalSignal([]byte(tc.buf)); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSSEFailureSignal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		buf  string
+		want bool
+	}{
+		{"responses failed", "event: response.failed\ndata: {\"type\":\"response.failed\"}", true},
+		{"anthropic error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}", true},
+		{"openai error frame", `data: {"error":{"message":"boom"}}`, true},
+		{"openai error spaced", `data: {"error": {"message":"boom"}}`, true},
+		{"escaped content", `{"delta":{"content":"{\"error\":{\"message\":\"x\"}}"}}`, false},
+		{"null error", `{"response":{"error":null}}`, false},
+		{"normal chunk", `data: {"choices":[{"delta":{"content":"hi"}}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sseFailureSignal([]byte(tc.buf)); got != tc.want {
 				t.Fatalf("got %v want %v", got, tc.want)
 			}
 		})

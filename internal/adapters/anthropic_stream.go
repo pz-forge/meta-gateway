@@ -25,6 +25,11 @@ type AnthropicToOpenAIStream struct {
 	roleSent  bool
 	done      bool
 	sourceErr error
+	// sawFinish records that the upstream declared the turn complete
+	// (stop_reason, message_stop or [DONE]) before EOF. Without it the EOF
+	// path must not emit [DONE]: faking completion hid truncated streams from
+	// retrying clients (and marked the request ok).
+	sawFinish bool
 
 	// tools maps an Anthropic content-block index onto the OpenAI tool_calls
 	// index its arguments belong to. Without the content_block_start that
@@ -59,7 +64,9 @@ func (s *AnthropicToOpenAIStream) Read(p []byte) (int, error) {
 	if s.sourceErr != nil {
 		if s.sourceErr == io.EOF {
 			if !s.done {
-				s.emitDone()
+				if s.sawFinish {
+					s.emitDone()
+				}
 				s.done = true
 				if s.pending.Len() > 0 {
 					n, _ := s.pending.Read(p)
@@ -84,7 +91,11 @@ func (s *AnthropicToOpenAIStream) pullEvent() error {
 
 func (s *AnthropicToOpenAIStream) handleEvent(eventType, data string) {
 	data = strings.TrimSpace(data)
-	if data == "" || data == "[DONE]" {
+	if data == "" {
+		return
+	}
+	if data == "[DONE]" {
+		s.sawFinish = true
 		return
 	}
 	var payload map[string]any
@@ -109,10 +120,13 @@ func (s *AnthropicToOpenAIStream) handleEvent(eventType, data string) {
 	case "message_delta":
 		s.onMessageDelta(payload)
 	case "message_stop":
+		s.sawFinish = true
 		s.emitDone()
 		s.done = true
-	case "ping", "error":
-		// skip ping; errors still surface via HTTP status on non-2xx bodies
+	case "error":
+		s.onError(payload)
+	case "ping":
+		// keepalive
 	default:
 		// Some hosts only send data without event lines; try type inside.
 		if typ, ok := payload["type"].(string); ok && typ != eventType {
@@ -221,7 +235,13 @@ func (s *AnthropicToOpenAIStream) onContentBlockDelta(payload map[string]any) {
 	case "input_json_delta":
 		s.onInputJSONDelta(payload, delta)
 		return
-	case "thinking_delta", "signature_delta", "citations_delta":
+	case "thinking_delta":
+		thinking, _ := delta["thinking"].(string)
+		if thinking != "" {
+			s.writeReasoningDelta(thinking)
+		}
+		return
+	case "signature_delta", "citations_delta":
 		// No OpenAI chat equivalent in this reshape.
 		return
 	}
@@ -239,12 +259,56 @@ func (s *AnthropicToOpenAIStream) onContentBlockDelta(payload map[string]any) {
 	}
 }
 
+// writeReasoningDelta forwards Anthropic thinking text as OpenAI
+// reasoning_content deltas (what reasoning-aware chat clients render).
+// Thinking used to be dropped here, so every OpenAI client routed to an
+// Anthropic channel silently lost the model's reasoning.
+func (s *AnthropicToOpenAIStream) writeReasoningDelta(text string) {
+	if !s.roleSent {
+		s.roleSent = true
+		s.writeChunk(map[string]any{"role": "assistant", "reasoning_content": text}, nil, nil)
+		return
+	}
+	s.writeChunk(map[string]any{"reasoning_content": text}, nil, nil)
+}
+
+// onError turns an Anthropic SSE error event into an OpenAI-style error frame
+// and ends the stream. The event used to be skipped, after which EOF emitted
+// [DONE]: an upstream overload/rate-limit error read as a completed answer,
+// so clients neither retried nor surfaced the failure.
+func (s *AnthropicToOpenAIStream) onError(payload map[string]any) {
+	detail, _ := payload["error"].(map[string]any)
+	message, _ := detail["message"].(string)
+	errType, _ := detail["type"].(string)
+	if errType == "" {
+		errType = "api_error"
+	}
+	if message == "" {
+		message = "upstream anthropic stream error"
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"message": message,
+			"type":    errType,
+			"code":    errType,
+			"status":  502,
+		},
+	})
+	if err == nil {
+		s.pending.WriteString("data: ")
+		s.pending.Write(encoded)
+		s.pending.WriteString("\n\n")
+	}
+	s.done = true
+}
+
 func (s *AnthropicToOpenAIStream) onMessageDelta(payload map[string]any) {
 	delta, _ := payload["delta"].(map[string]any)
 	var finishReason any
 	if delta != nil {
 		if stop, ok := delta["stop_reason"].(string); ok && stop != "" {
 			finishReason = mapAnthropicStopReason(stop)
+			s.sawFinish = true
 		}
 	}
 	var usage map[string]any

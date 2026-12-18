@@ -1351,7 +1351,7 @@ export const en: Dict = {
   "channels.mapValueBool": "Boolean",
   "channels.mapValueNull": "null",
   "channels.proxyUrlHint":
-    "HTTP(S) proxy for this channel's upstream requests. Empty = inherit the global proxy (settings page).",
+    "HTTP(S) or SOCKS5 proxy for this channel's upstream requests. Empty = inherit the global proxy (settings page).",
   "channels.callPolicy": "Call policy",
   "channels.callPolicyInheritUnknown": "Follow the site",
   "channels.callPolicyHint":
@@ -3098,7 +3098,7 @@ export const en: Dict = {
   "ops.runtime.webhookURL": "Operational webhook URL",
   "ops.runtime.proxyURL": "Global outbound proxy",
   "ops.runtime.proxyURLHint":
-    "HTTP(S) proxy for all upstream requests (channels with their own proxy_url override it). Empty = direct. Example: http://127.0.0.1:7897",
+    "HTTP(S) or SOCKS5 proxy for all upstream requests (channels with their own proxy_url override it). Empty = direct. Example: http://127.0.0.1:7897 or socks5://127.0.0.1:1080",
   "ops.runtime.outboundLimits": "Outbound timeouts & connection pool",
   "ops.runtime.outboundLimitsHint":
     "0 uses the deployment default (the effective value is in Deployment parameters). Saved live — no container rebuild.",

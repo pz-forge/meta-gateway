@@ -192,3 +192,47 @@ func TestDuplicateReasoningStreamSkipsInterruptedFrameAndMarksFailed(t *testing.
 		t.Fatalf("error_brief = %q, want duplicate_reasoning_content", brief)
 	}
 }
+
+// Responses API streams end with response.failed when the upstream chat
+// stream died before finish_reason/[DONE]. That event is terminal for the
+// Responses client (no generic chat-style stream_interrupted frame may be
+// appended after it) and must be recorded as a failed attempt, never ok.
+func TestResponsesFailedEventSkipsInterruptedFrameAndMarksFailed(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+
+	body := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n" +
+		"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"status\":\"failed\",\"error\":{\"code\":\"stream_disconnected\",\"message\":\"upstream stream ended before completion\"}}}\n\n"
+	const reqID = "responses-failed"
+	logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: reqID, ChannelID: 8, MemberID: 9, RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.writeObservedUpstreamResult(rec, context.Background(),
+		proxy.Request{RequestID: reqID, Model: "alias", OpenAIPath: "responses"},
+		&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+		&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, true, nil, nil, nil)
+
+	if got := rec.Body.String(); got != body {
+		t.Fatalf("response.failed stream body = %q, want unchanged (no stream_interrupted appended)", got)
+	}
+	var outcome, logOutcome string
+	if err := db.QueryRow(`SELECT outcome FROM route_request_outcomes WHERE request_id=?`, reqID).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT completion_outcome FROM proxy_logs WHERE request_id=?`, reqID).Scan(&logOutcome); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "failed" || logOutcome != "failed" {
+		t.Fatalf("outcome=%s log=%s, want failed/failed", outcome, logOutcome)
+	}
+}
