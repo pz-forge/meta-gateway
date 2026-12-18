@@ -7,7 +7,7 @@
 「字段」列是 Go 结构体字段名，用于在代码里定位该设置；「键」列是持久化与 API 使用的名字。
 没有出现在这张表里的开关只存在于环境变量层——想彻底关掉某个后台任务，两处都要看。
 
-共 **66** 个运行设置键。
+共 **68** 个运行设置键。
 
 | 键 | 字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
@@ -58,6 +58,8 @@
 | `health_sweep_timeout_seconds` | HealthSweepTimeoutSeconds | int | — |
 | `health_sweep_max_interval_seconds` | HealthSweepMaxIntervalSeconds | int | — |
 | `channel_retry_times` | ChannelRetryTimes | int | ChannelRetryTimes is how many times the same upstream key is re-sent after a retryable failure before moving to the next key/channel (0-5). |
+| `exhaust_channel_failover_enabled` | ExhaustChannelFailoverEnabled | bool | ExhaustChannelFailoverEnabled is the "keep walking" switch: when on, an opted-in relay excludes only the failed member (channel x real model) and keeps trying the remaining candidates — other models on the same site and other sites — instead of stopping at retry_times. Off is the shipped contract: nothing changes until an operator turns it on. Only retry-safe relays with cross-channel failover on are affected. |
+| `failover_budget_seconds` | FailoverBudgetSeconds | int | FailoverBudgetSeconds caps one exhausted walk in wall-clock seconds. 0 means no extra cap: walk until the candidate pool is empty, the client goes away, or the per-attempt timeouts run out (0-86400). |
 | `images_failover_enabled` | ImagesFailoverEnabled | bool | ImagesFailoverEnabled lets an image write (images/edits, images/generations, variations) fail over. Off is the shipped contract: a billable generation must never be replayed. On, only the failures that provably preceded generation (429/503/529/530 and outright request rejections) are replayed; 5xx, 504 and timeouts still stop after one try. |
 | `images_failover_include_ambiguous` | ImagesFailoverIncludeAmbiguous | bool | ImagesFailoverIncludeAmbiguous is the warned tier of that hatch: also replay 5xx answers other than 504, which may arrive after the picture was generated and billed. Inert unless ImagesFailoverEnabled is on. |
 | `images_failover_include_uncertain` | ImagesFailoverIncludeUncertain | bool | ImagesFailoverIncludeUncertain is the blunt tier: also replay 504, transport timeouts, dead streams and empty 2xx, i.e. every failure where the upstream may already hold a finished picture and a charge. Inert unless ImagesFailoverEnabled is on. |

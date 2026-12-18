@@ -4,10 +4,13 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -425,4 +428,77 @@ func retryAfterCooldown(header http.Header, now time.Time, base time.Duration) t
 		return penalty
 	}
 	return base
+}
+
+// isRequestShapedClientError reports whether a 4xx status is about the request
+// body/shape rather than the upstream being unhealthy: the same request will be
+// rejected the same way everywhere it is sent verbatim, so under the exhausted
+// walk we move to the next candidate without cooling this member.
+func isRequestShapedClientError(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
+// isConnectionPhaseTransportError reports whether a transport failure happened
+// while establishing the connection (DNS, TCP dial, proxy CONNECT, TLS
+// handshake) — before any HTTP request bytes reached the upstream. Such a
+// failure says the whole site is unreachable, not just this model, so the
+// exhausted walk may short-circuit the entire channel. Timeouts or read
+// failures after the request was sent are not connection-phase: sibling models
+// on the same site may still answer.
+func isConnectionPhaseTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return true
+	}
+	var hostErr x509.HostnameError
+	if errors.As(err, &hostErr) {
+		return true
+	}
+	var unknownAuthority x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuthority) {
+		return true
+	}
+	var recordErr tls.RecordHeaderError
+	if errors.As(err, &recordErr) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") || strings.Contains(lower, "proxyconnect")
+}
+
+// exhaustFailoverChannelWide reports whether a failure in exhausted-walk mode
+// speaks for the entire channel rather than just the member (channel × real
+// model) that failed: an account-level error, the anti-probe block, a 401 auth
+// failure, or a connection-phase transport failure. Everything else —
+// 429/5xx/403/4xx/408, attempt timeouts, mid-stream deaths, empty answers,
+// stream error frames, missing models — retires only this member and keeps
+// walking the site's sibling variants before moving to the next site.
+func exhaustFailoverChannelWide(result *relay.Result, category string) bool {
+	switch category {
+	case "account_error", "upstream_probe_blocked":
+		return true
+	}
+	if result == nil {
+		return false
+	}
+	if result.Err == nil {
+		return result.StatusCode == http.StatusUnauthorized
+	}
+	return category == "transport" && isConnectionPhaseTransportError(result.Err)
 }

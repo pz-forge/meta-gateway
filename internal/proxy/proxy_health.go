@@ -27,7 +27,13 @@ import (
 // a production channel because someone pressed 试调 would be a self-inflicted
 // outage, and it would lock the operator out of retrying that same row for the
 // length of the cooldown.
-func (s *Service) recordMemberFailure(req Request, memberID, channelID int64, model string, cooldown time.Duration, category string) {
+// recordMemberFailure cools and tallies one failed route member. countChannel
+// controls the channel-level consecutive-failure tally that feeds auto-disable:
+// the exhausted candidate walk can fail over many members of the same channel
+// inside one request, and counting each of them would let a single bad request
+// trip the channel auto-disable threshold, so the walk passes false after the
+// first failure recorded for that channel in the request.
+func (s *Service) recordMemberFailure(req Request, memberID, channelID int64, model string, cooldown time.Duration, category string, countChannel bool) {
 	if req.Probe || req.Diagnostic {
 		return
 	}
@@ -37,7 +43,9 @@ func (s *Service) recordMemberFailure(req Request, memberID, channelID int64, mo
 	if err := s.db.RouteMember.RecordFailure(memberID, s.now(), cooldown, category); err != nil {
 		log.Printf("proxy: record failure member_id=%d: %v", memberID, err)
 	}
-	s.recordChannelFailure(channelID)
+	if countChannel {
+		s.recordChannelFailure(channelID)
+	}
 	s.observeError(channelID, model)
 }
 

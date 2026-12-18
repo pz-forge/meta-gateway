@@ -119,6 +119,12 @@ type Service struct {
 	retryTimes                  atomic.Int64
 	channelRetryTimes           atomic.Int64
 	crossChannelFailoverEnabled atomic.Bool
+	// exhaustChannelFailoverEnabled opts a retry-safe relay into walking every
+	// remaining candidate member instead of stopping at retry_times. Off by
+	// default; see ForwardWithMeta.
+	exhaustChannelFailoverEnabled atomic.Bool
+	// failoverBudgetNs caps one exhausted walk; 0 = no extra wall-clock cap.
+	failoverBudgetNs atomic.Int64
 	// imagesFailoverEnabled opts IMAGE mutations into the key/channel walk that
 	// the retry-safety gate otherwise denies them. Off by default: an image is
 	// billed on acceptance, and a replay cannot be de-duplicated across keys or
@@ -799,4 +805,30 @@ func (s *Service) SetChannelRetryTimes(times int) {
 		times = 0
 	}
 	s.channelRetryTimes.Store(int64(times))
+}
+
+// SetExhaustChannelFailover hot-applies the exhausted candidate walk. When
+// enabled, a retry-safe cross-channel relay excludes only the failed member
+// (channel x real model) after most failures and keeps walking every remaining
+// candidate — other models on the same site included — until one succeeds, the
+// pool is empty, the client leaves, or the optional wall-clock budget runs out
+// (0 = no extra cap). Off keeps the retry_times contract untouched.
+func (s *Service) SetExhaustChannelFailover(enabled bool, budget time.Duration) {
+	s.exhaustChannelFailoverEnabled.Store(enabled)
+	if budget < 0 {
+		budget = 0
+	}
+	s.failoverBudgetNs.Store(int64(budget))
+}
+
+// ExhaustChannelFailoverEnabled reports whether the exhausted candidate walk is
+// currently armed. Used by the settings surface and its tests.
+func (s *Service) ExhaustChannelFailoverEnabled() bool {
+	return s.exhaustChannelFailoverEnabled.Load()
+}
+
+// FailoverBudget returns the wall-clock budget for one exhausted walk (0 = no
+// extra cap).
+func (s *Service) FailoverBudget() time.Duration {
+	return time.Duration(s.failoverBudgetNs.Load())
 }

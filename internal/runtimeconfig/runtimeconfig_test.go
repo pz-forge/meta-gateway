@@ -837,3 +837,82 @@ func TestSiteNewsCadenceOffSurvivesRestart(t *testing.T) {
 		t.Fatal("90000s passed validation, want an error")
 	}
 }
+
+// The exhausted candidate walk ships off and budget 0 (no extra cap); a save
+// must reach the proxy, survive a restart, and hand back to the defaults when
+// the override is cleared.
+func TestExhaustFailoverHotReloadsIntoProxy(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := &config.Config{
+		HTTPAddr:                    ":4100",
+		DataDir:                     "./data",
+		RetryTimes:                  2,
+		CrossChannelFailoverEnabled: true,
+		Cooldown:                    30 * time.Second,
+		CheckinCron:                 "0 8 * * *",
+		StableFirstDenominator:      25,
+		StableFirstPromoteRequests:  100,
+		RoutingConcurrencyLimit:     64,
+		WebhookThrottleSeconds:      300,
+	}
+	service := proxy.New(nil, nil, nil, nil, 2, 30*time.Second)
+	controller := New(cfg, db.RuntimeSettings, Appliers{Proxy: service})
+	if err := controller.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if service.ExhaustChannelFailoverEnabled() || service.FailoverBudget() != 0 {
+		t.Fatal("the exhausted walk must start off with no extra cap")
+	}
+
+	next := controller.Snapshot().Editable
+	next.ExhaustChannelFailoverEnabled = true
+	next.FailoverBudgetSeconds = 300
+	snapshot, err := controller.Update(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !service.ExhaustChannelFailoverEnabled() || service.FailoverBudget() != 300*time.Second {
+		t.Fatalf("not applied to the proxy: enabled=%v budget=%v",
+			service.ExhaustChannelFailoverEnabled(), service.FailoverBudget())
+	}
+	persisted, err := db.RuntimeSettings.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.ExhaustChannelFailoverEnabled != 1 || persisted.FailoverBudgetSeconds != 300 {
+		t.Fatalf("persisted mismatch: %+v", persisted)
+	}
+
+	// A fresh controller over the same row is a container restart.
+	restarted := New(cfg, db.RuntimeSettings, Appliers{Proxy: proxy.New(nil, nil, nil, nil, 2, 30*time.Second)})
+	if err := restarted.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if !restarted.Snapshot().Editable.ExhaustChannelFailoverEnabled ||
+		restarted.Snapshot().Editable.FailoverBudgetSeconds != 300 {
+		t.Fatal("stored exhausted-walk overrides did not survive a restart")
+	}
+	cleared, err := restarted.ClearOverride()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Editable.ExhaustChannelFailoverEnabled || cleared.Editable.FailoverBudgetSeconds != 0 {
+		t.Fatal("clearing the override must restore the defaults (off, no cap)")
+	}
+
+	// 0 (no extra cap) validates; past a day does not.
+	base := snapshot.Editable
+	base.FailoverBudgetSeconds = 0
+	if err := Validate(base); err != nil {
+		t.Fatalf("0 (no cap) failed validation: %v", err)
+	}
+	tooLong := base
+	tooLong.FailoverBudgetSeconds = 90000
+	if err := Validate(tooLong); err == nil {
+		t.Fatal("90000s budget passed validation, want an error")
+	}
+}

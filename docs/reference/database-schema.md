@@ -6,7 +6,7 @@
 引擎是 SQLite（WAL 模式），迁移脚本是 `internal/store/NNN_*.sql`，按文件名的数字序执行。
 本页由生成器**实际迁移一个临时数据库再读回 schema**得出，所以它反映的是代码最终产生的结构，而不是对 SQL 文本的解析结果。
 
-当前：`internal/store/` 下 **167** 个 `.sql` 文件，其中 **167** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
+当前：`internal/store/` 下 **168** 个 `.sql` 文件，其中 **168** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
 
 ## 迁移铁律
 
@@ -817,7 +817,7 @@
 | `sticky_session` | INTEGER | — | — | — |
 | `fallback_models` | TEXT | 是 | '' | — |
 
-### runtime_settings · 77 列
+### runtime_settings · 79 列
 
 | 列 | 类型 | NOT NULL | 默认值 | 主键 |
 | --- | --- | --- | --- | --- |
@@ -898,6 +898,8 @@
 | `images_failover_include_ambiguous` | INTEGER | — | — | — |
 | `images_failover_include_uncertain` | INTEGER | — | — | — |
 | `health_sweep_max_interval_seconds` | INTEGER | — | — | — |
+| `exhaust_channel_failover_enabled` | INTEGER | — | — | — |
+| `failover_budget_seconds` | INTEGER | — | — | — |
 
 ### schema_migrations · 2 列
 

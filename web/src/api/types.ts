@@ -1502,6 +1502,19 @@ export interface RuntimeEditableSettings {
   health_sweep_max_interval_seconds: number;
   channel_retry_times: number;
   /**
+   * Exhausted candidate walk. Off by default: with it on, a retry-safe relay
+   * excludes only the failed member (channel × real model) and keeps walking
+   * the remaining candidates — sibling real models on the same site included —
+   * until one succeeds or the pool is empty, instead of stopping at
+   * `retry_times`. Only applies while `cross_channel_failover_enabled` is on.
+   */
+  exhaust_channel_failover_enabled: boolean;
+  /**
+   * Soft wall-clock cap (seconds) for one exhausted walk, checked between
+   * candidates; 0 = no extra cap. Inert unless the switch above is on.
+   */
+  failover_budget_seconds: number;
+  /**
    * Replay image writes (images/edits, images/generations, variations) across
    * keys and channels. Off by default: a billable generation must never be
    * replayed, because the first upstream may already have charged it. On, only

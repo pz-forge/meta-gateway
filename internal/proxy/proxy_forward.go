@@ -217,6 +217,30 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		maxAttempts = 0
 	}
 	maxAttempts = req.TeamAccess.LimitRetries(maxAttempts)
+	// Exhausted candidate walk (v4.41.0, opt-in, off by default): instead of
+	// stopping after retry_times rounds, keep walking the remaining candidates —
+	// sibling real models on the same site first, then the other sites — until
+	// one succeeds, the pool is empty, the client leaves, or the optional
+	// wall-clock budget runs out. Retry-safe only: non-idempotent writes, images
+	// and pinned/probe traffic (and DisableFailover teams) never get here, and
+	// with the switch off the retry_times contract is unchanged.
+	exhaustFailover := retrySafe && allowCrossChannelRetries && s.exhaustChannelFailoverEnabled.Load()
+	// The budget is a soft cap checked between candidates: an attempt already
+	// in flight is allowed to finish instead of being aborted mid-answer.
+	var exhaustDeadline time.Time
+	if exhaustFailover {
+		if budget := time.Duration(s.failoverBudgetNs.Load()); budget > 0 {
+			exhaustDeadline = s.now().Add(budget)
+		}
+	}
+	// Per-request bookkeeping for the exhausted walk. exhaustTried dedups the
+	// same (channel, real upstream model) reached through two route members, and
+	// exhaustChannelCounted keeps the channel-level failure tally that feeds
+	// auto-disable at +1 per channel per request, so one bad request walking
+	// many variants on the same site cannot count as five failures.
+	exhaustTried := make(map[string]struct{})
+	exhaustChannelCounted := make(map[int64]bool)
+	const exhaustMaxAttempts = 500
 	// Evaluate prompt guards once per request. Re-running them for every
 	// channel retry caused repeated DB reads and could apply masking/exclusion
 	// differently after the first attempt.
@@ -253,7 +277,19 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	// have allowed cross-channel retries.
 	var retryOverride *int
 	var channelRetryOverride *int
-	for attempt := 0; attempt <= maxAttempts; attempt++ {
+	for attempt := 0; ; attempt++ {
+		if exhaustFailover {
+			// Hard safety ceiling: no route has this many members, so hitting it
+			// means a selector bug, not a legitimate walk.
+			if attempt >= exhaustMaxAttempts {
+				break
+			}
+			if !exhaustDeadline.IsZero() && !s.now().Before(exhaustDeadline) {
+				break
+			}
+		} else if attempt > maxAttempts {
+			break
+		}
 		// refreshed tracks whether a 401 triggered a credential refresh for
 		// this request; a successful replay is logged as refresh_retry.
 		refreshed := false
@@ -454,6 +490,19 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			}
 			continue
 		}
+		if exhaustFailover {
+			// One send per (channel, real upstream model) per request: a route
+			// can list the same variant twice or two members can map to the same
+			// upstream name; the duplicate is not a new candidate.
+			triedKey := fmt.Sprintf("%d\x00%s", candidate.Channel.ID, effectiveModel)
+			if _, seen := exhaustTried[triedKey]; seen {
+				excludedMembers[candidate.Member.ID] = struct{}{}
+				constraint.PreferChannel = candidate.Channel.ID
+				attempt--
+				continue
+			}
+			exhaustTried[triedKey] = struct{}{}
+		}
 		// Burst guard: reserve one in-flight slot for the whole attempt sequence
 		// on this channel (all keys + retries), so the selector sees real
 		// occupancy while the request is in flight.
@@ -550,7 +599,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// (req.UpstreamModel), not the client-facing alias: an alias route
 			// reaching "cn:x" and "global:x" must keep two records, or a fast
 			// variant's failures would cool the slow one and vice versa.
-			s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, cooldown, category)
+			s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, cooldown, category, true)
 
 			excludedChannels[candidate.Channel.ID] = struct{}{}
 			constraint.PreferChannel = 0
@@ -600,6 +649,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// there. The budget is the same same-key budget ordinary requests get
 			// (CHANNEL_RETRY_TIMES, or the route's override).
 			if !retrySafe && !imagesReplayAmbiguous && !imagesReplayUncertain {
+				keyRetries = 0
+			}
+			if exhaustFailover {
+				// Exhausted walk: one send per (channel, real model, key). No
+				// same-key re-send — the walk moves to the next candidate instead
+				// of hammering a failing key. Other pooled keys are still walked
+				// once each: they are different credentials, not a retry.
 				keyRetries = 0
 			}
 			for keyAttempt := 0; ; keyAttempt++ {
@@ -776,8 +832,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					result = s.applyResponseHook(ctx, &req, &candidate, effectiveModel, attempt+1, result, interceptor)
 				}
 				streamInterrupted := false
+				streamErrorFrameFound := false
+				var streamErrFrame streamErrorFrame
 				if req.Stream && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
 					first, silent, peekErr := peekStreamStartWithTimeout(result.Body, timeouts.FirstByte)
+					if peekErr == nil && !silent {
+						streamErrFrame, streamErrorFrameFound = firstFrameStreamError(first)
+					}
 					switch {
 					case peekErr != nil:
 						// Upstream answered 200 and then died before emitting any
@@ -804,6 +865,27 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 							Err:        fmt.Errorf("proxy: stream ended silently before any content: %w", ErrEmptyCompletion),
 						}
 						streamInterrupted = true
+					case streamErrorFrameFound:
+						// Upstream answered 200 and opened the stream with an error
+						// frame before any content. The client has not received a byte
+						// yet, so this candidate failed: close it and let the retry /
+						// failover walk pick the next candidate instead of committing
+						// the error frame to the client.
+						_ = result.Body.Close()
+						status := streamErrFrame.Status
+						if status < 400 || status > 599 {
+							status = http.StatusBadGateway
+						}
+						msg := streamErrFrame.Message
+						if msg == "" {
+							msg = "upstream stream error"
+						}
+						result = &relay.Result{
+							StatusCode: status,
+							Header:     result.Header,
+							LatencyMs:  result.LatencyMs,
+							Err:        fmt.Errorf("proxy: stream opened with an error frame: %s", msg),
+						}
 					default:
 						// Replay the buffered prefix, then continue streaming the rest.
 						result.Body = &replayReadCloser{
@@ -875,6 +957,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					if !errors.Is(result.Err, ErrEmptyCompletion) {
 						category = "stream_interrupted"
 					}
+					retryable = true
+				}
+				if streamErrorFrameFound && !localAdapterFailure {
+					// A 200 stream that opened with an error frame before any
+					// content is a clean candidate failure: retryable, member-scoped.
+					category = "stream_error_frame"
 					retryable = true
 				}
 				// Image replay gate (opt-in only). Every failure is re-judged once
@@ -1038,8 +1126,18 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// A dead request context (client gone, request deadline) or our own
 		// per-attempt patience cap ends the walk. Transport-level timeouts with
 		// a still-waiting client were reclassified above and keep failing over.
-		if ctx.Err() != nil || errors.Is(result.Err, context.Canceled) || attemptDeadlineFired {
+		if ctx.Err() != nil || errors.Is(result.Err, context.Canceled) {
 			return result, meta
+		}
+		if attemptDeadlineFired {
+			if !exhaustFailover {
+				return result, meta
+			}
+			// Exhausted walk: our per-attempt patience cap fired while the client
+			// is still waiting. That is this candidate's failure, not the end of
+			// the walk — retire it and try the next one.
+			retryable = true
+			category = "transport"
 		}
 		// Configurable error passthrough rules (error_passthrough_rules)
 		// override the default 4xx behavior for ALL 4xx responses — including
@@ -1128,7 +1226,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					// the channel.
 					s.recordAccountError(req, candidate.Channel.ID, req.UpstreamModel, penalty, category)
 				} else {
-					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, penalty, category)
+					countChannel := true
+					if exhaustFailover {
+						if exhaustChannelCounted[candidate.Channel.ID] {
+							countChannel = false
+						} else {
+							exhaustChannelCounted[candidate.Channel.ID] = true
+						}
+					}
+					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, penalty, category, countChannel)
 				}
 			}
 			if modelScoped {
@@ -1151,7 +1257,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// channel-wide: every model served by this channel shares the
 				// account, so exclude the whole channel, not just this member.
 				memberScopedFailure = false
-			case category == "stream_interrupted":
+			case category == "stream_interrupted", category == "stream_error_frame":
 				memberScopedFailure = true
 			case errors.Is(result.Err, ErrEmptyCompletion):
 				// An empty 2xx (body or stream) still speaks for this name's
@@ -1204,7 +1310,14 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// 4xx here is information, not a fault, so member cooldown and
 				// error bookkeeping stay untouched (recordMemberFailure guards the
 				// same way on the retryable path).
-				if !req.Probe && !req.Diagnostic {
+				// Exhausted walk: request-shaped 4xx (bad body, too large, bad
+				// content type, unprocessable) say the request does not fit this
+				// model, not that the channel is unhealthy. Walk to the next
+				// candidate without cooling this member — the same request was
+				// already rejected, so the cooldown would only punish the next
+				// healthy caller. 404 model_not_found still blocks + cools.
+				skipRequestShapedCooldown := exhaustFailover && !notFound && isRequestShapedClientError(result.StatusCode)
+				if !req.Probe && !req.Diagnostic && !skipRequestShapedCooldown {
 					if s.faultProtectionEnabled.Load() {
 						if err := s.db.RouteMember.RecordFailure(candidate.Member.ID, s.now(), cooldown, category); err != nil {
 							log.Printf("proxy: record 4xx member failure member_id=%d: %v", candidate.Member.ID, err)
@@ -1225,6 +1338,14 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		}
 
 	nextCandidate:
+		if exhaustFailover && !memberScopedFailure && !exhaustFailoverChannelWide(result, category) {
+			// Exhausted walk: only truly channel-wide failures (connection phase,
+			// 401, account_error, probe block) retire the whole site. Everything
+			// else — 429/5xx/403, attempt timeouts, mid-stream deaths, empty
+			// answers — is this variant's problem: keep the prefer-channel bias
+			// and try the sibling models on the same site next.
+			memberScopedFailure = true
+		}
 		if memberScopedFailure {
 			excludedMembers[candidate.Member.ID] = struct{}{}
 			constraint.PreferChannel = candidate.Channel.ID

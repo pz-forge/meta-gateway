@@ -258,3 +258,168 @@ func jsonFieldStrings(fields map[string]json.RawMessage, keys ...string) string 
 	}
 	return b.String()
 }
+
+// streamErrorFrame is the parsed shape of an upstream error frame that opened
+// a 200 SSE stream before any content.
+type streamErrorFrame struct {
+	Status  int
+	Message string
+}
+
+// firstFrameStreamError inspects the buffered prefix of a 200 SSE stream and
+// reports the error when the stream opened with an error frame and has not
+// produced any content yet. The client has received nothing at this point, so
+// the candidate can fail over like a plain upstream error instead of
+// committing the error frame to the client.
+//
+// Fail-open: content frames, non-JSON payloads, events without "choices" and
+// without "error" (other stream dialects), and mixed content+error frames
+// return ok=false and the stream is handled exactly as before.
+func firstFrameStreamError(prefix []byte) (streamErrorFrame, bool) {
+	normalized := bytes.ReplaceAll(prefix, []byte("\r\n"), []byte("\n"))
+	frames := bytes.Split(normalized, []byte("\n\n"))
+	if len(frames) > 0 {
+		// The trailing element is either empty or a partial frame; neither can
+		// be trusted as a complete event.
+		frames = frames[:len(frames)-1]
+	}
+	found := false
+	var frameErr streamErrorFrame
+	for _, frame := range frames {
+		payload, ok := singleDataPayload(frame)
+		if !ok || strings.TrimSpace(payload) == "" || payload == "[DONE]" {
+			continue
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(payload), &body); err != nil {
+			return streamErrorFrame{}, false
+		}
+		errRaw, hasErrField := body["error"]
+		hasErr := hasErrField && !isJSONNull(errRaw)
+		choicesRaw, hasChoices := body["choices"]
+		if !hasChoices {
+			if !hasErr {
+				// JSON without choices and without error: another stream dialect
+				// (Anthropic-style events, usage-only frames) — never judge it.
+				return streamErrorFrame{}, false
+			}
+			if !found {
+				frameErr = parseStreamErrorFrame(body, errRaw)
+				found = true
+			}
+			continue
+		}
+		if streamChoicesHaveContent(choicesRaw) {
+			// A frame carrying real content: the stream is a real answer, not a
+			// pure error prefix.
+			return streamErrorFrame{}, false
+		}
+		if hasErr && !found {
+			frameErr = parseStreamErrorFrame(body, errRaw)
+			found = true
+		}
+	}
+	if !found {
+		return streamErrorFrame{}, false
+	}
+	return frameErr, true
+}
+
+// streamChoicesHaveContent reports whether an OpenAI-style "choices" array
+// carries real content (delta or message text, tool calls, reasoning, or a
+// finish_reason). Role-only headers, empty deltas and "choices": [] are not
+// content. Unparseable shapes fail open as content.
+func streamChoicesHaveContent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var choices []struct {
+		Delta struct {
+			Content          json.RawMessage   `json:"content"`
+			ToolCalls        []json.RawMessage `json:"tool_calls"`
+			FunctionCall     json.RawMessage   `json:"function_call"`
+			ReasoningContent json.RawMessage   `json:"reasoning_content"`
+		} `json:"delta"`
+		Message struct {
+			Content      json.RawMessage   `json:"content"`
+			ToolCalls    []json.RawMessage `json:"tool_calls"`
+			FunctionCall json.RawMessage   `json:"function_call"`
+			Refusal      json.RawMessage   `json:"refusal"`
+		} `json:"message"`
+		FinishReason json.RawMessage `json:"finish_reason"`
+	}
+	if err := json.Unmarshal(trimmed, &choices); err != nil {
+		return true
+	}
+	for _, choice := range choices {
+		if jsonValuePresent(choice.Delta.Content) || len(choice.Delta.ToolCalls) > 0 ||
+			jsonValuePresent(choice.Delta.FunctionCall) || jsonValuePresent(choice.Delta.ReasoningContent) ||
+			jsonValuePresent(choice.Message.Content) || len(choice.Message.ToolCalls) > 0 ||
+			jsonValuePresent(choice.Message.FunctionCall) || jsonValuePresent(choice.Message.Refusal) ||
+			jsonValuePresent(choice.FinishReason) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseStreamErrorFrame extracts the numeric status and a readable message from
+// an error frame payload. A numeric 400-599 status/code the upstream already
+// sent wins; otherwise streamErrorStatus infers 429/504/502 from the text.
+func parseStreamErrorFrame(body map[string]json.RawMessage, errRaw json.RawMessage) streamErrorFrame {
+	out := streamErrorFrame{Status: 502}
+	trimmed := bytes.TrimSpace(errRaw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var errObj map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &errObj) == nil {
+			out.Status = streamErrorStatus(errObj)
+			for _, key := range []string{"status", "code"} {
+				if raw, ok := errObj[key]; ok {
+					if n, ok := numericHTTPStatusCode(raw); ok {
+						out.Status = n
+						break
+					}
+				}
+			}
+			out.Message = strings.TrimSpace(jsonFieldStrings(errObj, "message", "type", "code"))
+			return out
+		}
+	}
+	out.Status = streamErrorStatus(body)
+	if raw, ok := body["status"]; ok {
+		if n, ok := numericHTTPStatusCode(raw); ok {
+			out.Status = n
+		}
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		out.Message = strings.TrimSpace(s)
+	} else {
+		out.Message = strings.TrimSpace(string(trimmed))
+	}
+	return out
+}
+
+// numericHTTPStatusCode parses a numeric or numeric-string 4xx/5xx status.
+func numericHTTPStatusCode(raw json.RawMessage) (int, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return 0, false
+	}
+	var code int
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return 0, false
+		}
+		v, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil {
+			return 0, false
+		}
+		code = v
+	} else if json.Unmarshal(raw, &code) != nil {
+		return 0, false
+	}
+	return code, code >= 400 && code <= 599
+}

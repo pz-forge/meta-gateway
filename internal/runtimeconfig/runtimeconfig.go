@@ -126,6 +126,17 @@ type Editable struct {
 	// ChannelRetryTimes is how many times the same upstream key is re-sent
 	// after a retryable failure before moving to the next key/channel (0-5).
 	ChannelRetryTimes int `json:"channel_retry_times"`
+	// ExhaustChannelFailoverEnabled is the "keep walking" switch: when on, an
+	// opted-in relay excludes only the failed member (channel x real model) and
+	// keeps trying the remaining candidates — other models on the same site and
+	// other sites — instead of stopping at retry_times. Off is the shipped
+	// contract: nothing changes until an operator turns it on. Only retry-safe
+	// relays with cross-channel failover on are affected.
+	ExhaustChannelFailoverEnabled bool `json:"exhaust_channel_failover_enabled"`
+	// FailoverBudgetSeconds caps one exhausted walk in wall-clock seconds. 0
+	// means no extra cap: walk until the candidate pool is empty, the client
+	// goes away, or the per-attempt timeouts run out (0-86400).
+	FailoverBudgetSeconds int `json:"failover_budget_seconds"`
 	// ImagesFailoverEnabled lets an image write (images/edits,
 	// images/generations, variations) fail over. Off is the shipped contract:
 	// a billable generation must never be replayed. On, only the failures that
@@ -340,10 +351,14 @@ func New(cfg *config.Config, settingsStore *store.RuntimeSettingsStore, appliers
 		HealthSweepTimeoutSeconds:        cfg.HealthSweepTimeoutSeconds,
 		HealthSweepMaxIntervalSeconds:    cfg.HealthSweepMaxIntervalSeconds,
 		ChannelRetryTimes:                cfg.ChannelRetryTimes,
-		ImagesFailoverEnabled:            cfg.ImagesFailoverEnabled,
-		ImagesFailoverIncludeAmbiguous:   cfg.ImagesFailoverIncludeAmbiguous,
-		ImagesFailoverIncludeUncertain:   cfg.ImagesFailoverIncludeUncertain,
-		UpdateCheckEnabled:               cfg.UpdateCheckEnabled,
+		// No env knob: the exhausted walk is an operator decision, off by
+		// default, and 0 means "no extra wall-clock cap".
+		ExhaustChannelFailoverEnabled:  false,
+		FailoverBudgetSeconds:          0,
+		ImagesFailoverEnabled:          cfg.ImagesFailoverEnabled,
+		ImagesFailoverIncludeAmbiguous: cfg.ImagesFailoverIncludeAmbiguous,
+		ImagesFailoverIncludeUncertain: cfg.ImagesFailoverIncludeUncertain,
+		UpdateCheckEnabled:             cfg.UpdateCheckEnabled,
 		// No env knob: the bootstrap default for new channels is manual
 		// (discovery only fills the candidate snapshot until models are
 		// explicitly adopted); Admin can override it here.
@@ -508,13 +523,16 @@ func (c *Controller) Update(next Editable) (Snapshot, error) {
 		HealthSweepTimeoutSeconds:        next.HealthSweepTimeoutSeconds,
 		HealthSweepMaxIntervalSeconds:    next.HealthSweepMaxIntervalSeconds,
 		ChannelRetryTimes:                next.ChannelRetryTimes,
-		ImagesFailoverEnabled:            boolInt(next.ImagesFailoverEnabled),
-		ImagesFailoverIncludeAmbiguous:   boolInt(next.ImagesFailoverIncludeAmbiguous),
-		ImagesFailoverIncludeUncertain:   boolInt(next.ImagesFailoverIncludeUncertain),
-		UpdateCheckEnabled:               boolInt(next.UpdateCheckEnabled),
-		DefaultModelSyncMode:             next.DefaultModelSyncMode,
-		SiteProbeIntervalSeconds:         unsetIfZero(next.SiteProbeIntervalSeconds),
-		SiteProbeJitterSeconds:           next.SiteProbeJitterSeconds,
+		ExhaustChannelFailoverEnabled:    boolInt(next.ExhaustChannelFailoverEnabled),
+		// No unsetIfZero here: 0 is the operator's "no extra cap", not "unset".
+		FailoverBudgetSeconds:          next.FailoverBudgetSeconds,
+		ImagesFailoverEnabled:          boolInt(next.ImagesFailoverEnabled),
+		ImagesFailoverIncludeAmbiguous: boolInt(next.ImagesFailoverIncludeAmbiguous),
+		ImagesFailoverIncludeUncertain: boolInt(next.ImagesFailoverIncludeUncertain),
+		UpdateCheckEnabled:             boolInt(next.UpdateCheckEnabled),
+		DefaultModelSyncMode:           next.DefaultModelSyncMode,
+		SiteProbeIntervalSeconds:       unsetIfZero(next.SiteProbeIntervalSeconds),
+		SiteProbeJitterSeconds:         next.SiteProbeJitterSeconds,
 		// No unsetIfZero here: 0 is the operator's "off", not "unset". The store
 		// keeps it as a value and only NULL resolves to the env bootstrap.
 		SiteNewsIntervalSeconds:           next.SiteNewsIntervalSeconds,
@@ -760,6 +778,11 @@ func (c *Controller) applyWithError(values Editable) error {
 	if c.appliers.SetChannelRetryTimes != nil {
 		c.appliers.SetChannelRetryTimes(values.ChannelRetryTimes)
 	}
+	// Exhausted candidate walk hot reload: the proxy reads both values on every
+	// request, so switching it on/off lands on the very next request.
+	if c.appliers.Proxy != nil {
+		c.appliers.Proxy.SetExhaustChannelFailover(values.ExhaustChannelFailoverEnabled, time.Duration(values.FailoverBudgetSeconds)*time.Second)
+	}
 	// Image-write failover escape hatch. Off by default and hot-swappable: the
 	// proxy reads the flag on every request, so turning it off stops the very
 	// next image replay rather than the next restart.
@@ -899,6 +922,8 @@ func rowToEditable(row *store.RuntimeSettingsRow) Editable {
 		HealthSweepTimeoutSeconds:         row.HealthSweepTimeoutSeconds,
 		HealthSweepMaxIntervalSeconds:     row.HealthSweepMaxIntervalSeconds,
 		ChannelRetryTimes:                 row.ChannelRetryTimes,
+		ExhaustChannelFailoverEnabled:     row.ExhaustChannelFailoverEnabled == 1,
+		FailoverBudgetSeconds:             row.FailoverBudgetSeconds,
 		ImagesFailoverEnabled:             row.ImagesFailoverEnabled == 1,
 		ImagesFailoverIncludeAmbiguous:    row.ImagesFailoverIncludeAmbiguous == 1,
 		ImagesFailoverIncludeUncertain:    row.ImagesFailoverIncludeUncertain == 1,
@@ -1002,6 +1027,12 @@ func (c *Controller) rowToEditableWithEnv(row *store.RuntimeSettingsRow) Editabl
 	}
 	if editable.ChannelRetryTimes < 0 {
 		editable.ChannelRetryTimes = c.env.ChannelRetryTimes
+	}
+	if !editable.ExhaustChannelFailoverEnabled && row.ExhaustChannelFailoverEnabled == -1 {
+		editable.ExhaustChannelFailoverEnabled = c.env.ExhaustChannelFailoverEnabled
+	}
+	if editable.FailoverBudgetSeconds < 0 {
+		editable.FailoverBudgetSeconds = c.env.FailoverBudgetSeconds
 	}
 	if !editable.ImagesFailoverEnabled && row.ImagesFailoverEnabled == -1 {
 		editable.ImagesFailoverEnabled = c.env.ImagesFailoverEnabled
@@ -1121,6 +1152,9 @@ func Validate(values Editable) error {
 	}
 	if values.ChannelRetryTimes < 0 || values.ChannelRetryTimes > 5 {
 		return fmt.Errorf("channel_retry_times must be between 0 and 5")
+	}
+	if values.FailoverBudgetSeconds < 0 || values.FailoverBudgetSeconds > 86400 {
+		return fmt.Errorf("failover_budget_seconds must be between 0 and 86400")
 	}
 	if values.StableFirstDenominator < 2 || values.StableFirstDenominator > 1000 {
 		return fmt.Errorf("stable_first_denominator must be between 2 and 1000")

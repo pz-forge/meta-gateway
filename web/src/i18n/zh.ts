@@ -3108,6 +3108,12 @@ export const zh: Dict = {
   "ops.runtime.channelRetryTimes": "同渠道重发次数",
   "ops.runtime.channelRetryTimesHint":
     "可重试失败后，同一个上游 Key 重发几次，再换 Key、再换渠道（0 = 不重发）。网络抖动会继续跨渠道重试，不触发冷却或失败惩罚。",
+  "ops.runtime.exhaustChannelFailover": "出错就换个遍（全候选轮询）",
+  "ops.runtime.exhaustChannelFailoverHint":
+    "默认关闭。打开后不再受「重试轮次」限制：某个模型报错只淘汰这一个渠道×模型，先试同站点的其它模型变体，再试其它站点，直到成功或候选打光。仅对可安全重放的请求生效，连接失败/401/账户级错误会直接跳过整站。",
+  "ops.runtime.failoverBudgetSeconds": "全候选轮询时间预算（秒）",
+  "ops.runtime.failoverBudgetSecondsHint":
+    "可选的总时长上限，在候选之间检查（0 = 不额外限时，直到候选打光或客户端断开）。仅在上面的开关打开时生效。",
   "ops.runtime.imagesFailover": "图片请求允许故障转移",
   "ops.runtime.imagesFailoverHint":
     "默认关闭。打开后生图失败会自动换 Key、换渠道重试；基础范围只重放「上游还没开工就拒绝」的失败（429/503/529/530 与 4xx）。要不要连 5xx、超时一起重试，在打开时的确认框里勾选。环境变量：IMAGES_FAILOVER_ENABLED。",

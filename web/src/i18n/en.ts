@@ -3351,6 +3351,12 @@ export const en: Dict = {
   "ops.runtime.channelRetryTimes": "Same-key re-sends",
   "ops.runtime.channelRetryTimesHint":
     "How many times a retryable request is re-sent on the same upstream key before moving to the next key and then the next channel (0 = no re-send). Network jitter is retried without cooldown or failure penalties.",
+  "ops.runtime.exhaustChannelFailover": "Keep walking after any failure (exhaustive failover)",
+  "ops.runtime.exhaustChannelFailoverHint":
+    "Off by default. When on, retry_times no longer caps the walk: a failing model retires only that channel × model, tries the site's sibling model variants next, then the other sites, until one succeeds or the pool is empty. Retry-safe relays only; connection failures, 401 and account-level errors skip the whole site.",
+  "ops.runtime.failoverBudgetSeconds": "Exhaustive-walk budget (seconds)",
+  "ops.runtime.failoverBudgetSecondsHint":
+    "Optional wall-clock cap checked between candidates (0 = no extra cap: walk until the pool is empty or the client leaves). Only active while the switch above is on.",
   "ops.runtime.imagesFailover": "Fail over image requests",
   "ops.runtime.imagesFailoverHint":
     "Off by default. When on, a failed image generation is retried on the next key and then the next channel; the base scope replays only failures that provably preceded generation (429/503/529/530 and outright 4xx). How far the replay set reaches — 5xx, timeouts — is chosen in the dialog when you turn it on. Env: IMAGES_FAILOVER_ENABLED.",

@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.41.0] - 2026-12-16
+
+### Added
+
+- **出错就换个遍（全候选轮询 failover，默认关）**：新增运行时开关 `exhaust_channel_failover_enabled`（迁移 166，默认关）与可选预算 `failover_budget_seconds`（0 = 不额外限时，0–86400；在候选之间做软检查）。打开后，可安全重放的请求（`retrySafe`、跨渠道 failover 打开、非 pinned/试调/探针、未 `DisableFailover`）不再受 `retry_times`、路由级 override 或团队 `LimitRetries` 限制：以 **渠道 × 真实模型（member）** 为最小单位，失败只淘汰当前 member 并保持同站优先（先试同站其它模型变体，再换下一站），直到成功、候选池空（走 `fallback_models`）、预算到点或 500 次安全上限。轮询下每个 (渠道, real, key) 只打一次：`channel_retry_times` 归零，key pool 里的不同 key 仍各试一次。关闭时行为与 v4.40.0 完全一致。
+- **排除粒度**：只有连接阶段失败（DNS / 拨号 / 代理 CONNECT / TLS 握手，`isConnectionPhaseTransportError`）、401、`account_error`、`upstream_probe_blocked`、无凭据才整站（channel）短路；429、5xx、403、4xx、408、attempt 超时、流内断流、空响应、首帧错误、`model_not_found`、上下文窗口/能力 gate 都只淘汰当前 member。`attemptDeadlineFired` 在轮询模式下按该 member 失败继续走下一候选。
+- **首帧错误帧换站**：200 SSE 流在输出任何内容前就收到 `data: {"error":...}` 时（`firstFrameStreamError`），不再直接透传给客户端，而是当作该候选失败，按现有 retry / 轮询路径换下一个候选；已有内容、非 JSON、无 `choices` 的其它流方言、内容+错误混合帧全部 fail-open 保持原样。所有模式生效（普通模式仍受 `retry_times` + `channel_retry_times` 约束）。
+- **防放大**：轮询模式下同一次请求内同一渠道的连续失败/自动禁用计数最多 +1（避免一笔请求把渠道计数打到自动禁用阈值）；请求型 4xx（400/413/415/422）换候选但不写 member 冷却与错误观测；同一请求内同 (渠道, real 模型) 的重复 member 只打一次。
+- **控制台**：设置 → 运行参数 → 跨渠道故障转移新增「出错就换个遍（全候选轮询）」开关与「全候选轮询时间预算（秒）」输入框（中英文案；开关关闭时预算置灰）。
+- **测试**：`internal/proxy/exhaust_failover_test.go`（同站变体优先、开关关闭保持 retry_times、拨号失败整站短路、超时只排 member、400 不冷却、渠道计数去重、同 model 去重、预算到点停走、流首帧错误帧换站、`firstFrameStreamError` 边界）；`internal/runtimeconfig` 热更新、重启恢复、清覆盖与校验测试。
+
 ## [v4.40.0] - 2026-12-19
 
 ### Fixed

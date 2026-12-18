@@ -100,6 +100,8 @@ const RELAY_SECTION: RuntimeSection = {
     "cross_channel_failover_enabled",
     "retry_times",
     "channel_retry_times",
+    "exhaust_channel_failover_enabled",
+    "failover_budget_seconds",
     "images_failover_enabled",
     "images_failover_include_ambiguous",
     "images_failover_include_uncertain",
@@ -959,6 +961,36 @@ export function RuntimeSettingsPanel({
                     patch(
                       "channel_retry_times",
                       numberOr(e.target.value, draft.channel_retry_times),
+                    )
+                  }
+                />
+              </RuntimeRow>
+              <RuntimeRow
+                label={t("ops.runtime.exhaustChannelFailover")}
+                hint={t("ops.runtime.exhaustChannelFailoverHint")}
+                changed={isChanged("exhaust_channel_failover_enabled")}
+              >
+                <input
+                  type="checkbox"
+                  disabled={busy || !draft.cross_channel_failover_enabled}
+                  checked={draft.exhaust_channel_failover_enabled}
+                  onChange={(e) => patch("exhaust_channel_failover_enabled", e.target.checked)}
+                />
+              </RuntimeRow>
+              <RuntimeRow
+                label={t("ops.runtime.failoverBudgetSeconds")}
+                hint={t("ops.runtime.failoverBudgetSecondsHint")}
+                changed={isChanged("failover_budget_seconds")}
+              >
+                <ValidatedNumberInput
+                  min={0}
+                  max={86400}
+                  disabled={busy || !draft.exhaust_channel_failover_enabled}
+                  value={draft.failover_budget_seconds}
+                  onChange={(e) =>
+                    patch(
+                      "failover_budget_seconds",
+                      numberOr(e.target.value, draft.failover_budget_seconds),
                     )
                   }
                 />

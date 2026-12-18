@@ -62,6 +62,13 @@ type RuntimeSettingsRow struct {
 	// ChannelRetryTimes: how many times the same upstream key is re-sent after
 	// a retryable failure before moving to the next key/channel. -1 = env.
 	ChannelRetryTimes int
+	// ExhaustChannelFailoverEnabled: when 1, an opted-in relay keeps walking
+	// every remaining candidate member (other models on the same site included)
+	// instead of stopping at retry_times. -1 = env bootstrap (off).
+	ExhaustChannelFailoverEnabled int
+	// FailoverBudgetSeconds: optional wall-clock cap for one exhausted failover
+	// walk. 0 = no extra cap, -1 = env bootstrap.
+	FailoverBudgetSeconds int
 	// ImagesFailoverEnabled is the opt-in escape hatch for image writes: replay
 	// only the failures that provably preceded generation (429/503/529/530 and
 	// outright request rejections), never 5xx/504/timeouts. -1 = env.
@@ -157,6 +164,7 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 		       health_sweep_degraded_ms, health_sweep_concurrency, health_sweep_timeout_seconds,
 		       health_sweep_max_interval_seconds,
 		       channel_retry_times,
+		       exhaust_channel_failover_enabled, failover_budget_seconds,
 		       images_failover_enabled,
 		       images_failover_include_ambiguous,
 		       images_failover_include_uncertain,
@@ -192,6 +200,7 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 		hsEnabled, hsInterval, hsJitter, hsDegraded, hsConcurrency, hsTimeout              sql.NullInt64
 		hsMaxInterval                                                                      sql.NullInt64
 		channelRetry                                                                       sql.NullInt64
+		exhaustFailover, failoverBudget                                                    sql.NullInt64
 		imagesFailover                                                                     sql.NullInt64
 		imagesFailoverAmbiguous                                                            sql.NullInt64
 		imagesFailoverUncertain                                                            sql.NullInt64
@@ -219,7 +228,7 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 		&stickyEnabled, &stickyTTL,
 		&alertConfigJSON, &alertSweep, &alertDaily,
 		&hsEnabled, &hsInterval, &hsJitter, &hsDegraded, &hsConcurrency, &hsTimeout, &hsMaxInterval,
-		&channelRetry, &imagesFailover, &imagesFailoverAmbiguous, &imagesFailoverUncertain, &keyPoolRotation, &updateCheck,
+		&channelRetry, &exhaustFailover, &failoverBudget, &imagesFailover, &imagesFailoverAmbiguous, &imagesFailoverUncertain, &keyPoolRotation, &updateCheck,
 		&defaultSyncMode,
 		&probeCron, &probePrompt, &probeMaxTokens, &probeConcurrency, &probeAutoDisable,
 		&probeChannels, &probeModels,
@@ -407,6 +416,16 @@ func (s *RuntimeSettingsStore) Get() (*RuntimeSettingsRow, error) {
 	} else {
 		out.ChannelRetryTimes = -1
 	}
+	if exhaustFailover.Valid {
+		out.ExhaustChannelFailoverEnabled = int(exhaustFailover.Int64)
+	} else {
+		out.ExhaustChannelFailoverEnabled = -1
+	}
+	if failoverBudget.Valid {
+		out.FailoverBudgetSeconds = int(failoverBudget.Int64)
+	} else {
+		out.FailoverBudgetSeconds = -1
+	}
 	if imagesFailover.Valid {
 		out.ImagesFailoverEnabled = int(imagesFailover.Int64)
 	} else {
@@ -558,6 +577,7 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 			health_sweep_degraded_ms, health_sweep_concurrency, health_sweep_timeout_seconds,
 			health_sweep_max_interval_seconds,
 			channel_retry_times,
+			exhaust_channel_failover_enabled, failover_budget_seconds,
 			images_failover_enabled,
 			images_failover_include_ambiguous,
 			images_failover_include_uncertain,
@@ -591,6 +611,7 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 			?, ?, ?,
 			?, ?, ?, ?,
 			?,
+			?, ?,
 			?,
 			?,
 			?,
@@ -647,6 +668,8 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 			health_sweep_timeout_seconds = excluded.health_sweep_timeout_seconds,
 			health_sweep_max_interval_seconds = excluded.health_sweep_max_interval_seconds,
 			channel_retry_times = excluded.channel_retry_times,
+			exhaust_channel_failover_enabled = excluded.exhaust_channel_failover_enabled,
+			failover_budget_seconds = excluded.failover_budget_seconds,
 			images_failover_enabled = excluded.images_failover_enabled,
 			images_failover_include_ambiguous = excluded.images_failover_include_ambiguous,
 			images_failover_include_uncertain = excluded.images_failover_include_uncertain,
@@ -716,6 +739,8 @@ func (s *RuntimeSettingsStore) Save(settings *RuntimeSettingsRow) error {
 		settings.HealthSweepTimeoutSeconds,
 		settings.HealthSweepMaxIntervalSeconds,
 		settings.ChannelRetryTimes,
+		settings.ExhaustChannelFailoverEnabled,
+		settings.FailoverBudgetSeconds,
 		settings.ImagesFailoverEnabled,
 		settings.ImagesFailoverIncludeAmbiguous,
 		settings.ImagesFailoverIncludeUncertain,

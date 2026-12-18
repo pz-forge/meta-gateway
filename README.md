@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 109 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 110 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.41.0 | **出错就换个遍（全候选轮询 failover，默认关）**：新增运行时开关 `exhaust_channel_failover_enabled` 与可选预算 `failover_budget_seconds`（0 = 不额外限时，0–86400，迁移 166）。打开后可安全重放的请求不再受 `retry_times`/路由覆盖/团队限次限制：以 渠道×真实模型（member）为最小单位，失败只淘汰当前 member 并保持同站优先（同站其它模型变体先试，再换下一站），直到成功、候选打光、超预算或 500 次安全上限；轮询下每个 (渠道, real, key) 只打一次（`channel_retry_times` 归零，不同 key 仍各试一次）。只有连接阶段失败（DNS/拨号/代理 CONNECT/TLS）、401、`account_error`、`upstream_probe_blocked`、无凭据整站短路，其余全部 member 级；`attemptDeadlineFired` 按该 member 失败续走。200 SSE 首帧即 `data: {"error":...}` 且尚无内容时识别为该候选失败并换站（`firstFrameStreamError`，普通模式也生效）。防放大：单请求内同渠道失败/自动禁用计数最多 +1、请求型 4xx（400/413/415/422）不写冷却、同 (渠道, real) 重复 member 只打一次。控制台：设置 → 运行参数 → 跨渠道故障转移新增开关与预算输入框 |
 | `9b69882` | **自动 Prompt 缓存注入 `auto_prompt_cache`**：渠道级 JSON，原生 Anthropic 渠道自动在 system 末块、最后一个 tool、最后一条 user 消息写 `cache_control: {type:"ephemeral"}`；`min_bytes` 以下不注入（参考 LiteLLM 的 `cache_control_injection_points`、Portkey 自动缓存） |
 | `9b69882` | **成本感知路由 `routing_mode = cost`**：按 member 计费层价格（规则 → 模型元数据，1 分钟缓存）× 请求估算 token 算成本，权重 = `权重 × 最便宜/该 member`；无价格的 member 保留一半权重，全部无价格退回加权随机（参考 Portkey cost routing、LiteLLM lowest-cost router） |
 | `9b69882` | **无 usage 的 2xx 不再免费**：上游 2xx 却没有任何 usage 块时，用 prompt 估算 + 写出字节数计费并标 `estimated`（此前只有流中断才估算） |

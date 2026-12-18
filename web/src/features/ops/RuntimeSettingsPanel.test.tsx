@@ -50,6 +50,9 @@ const payload = (
   editable: {
     cross_channel_failover_enabled: true,
     retry_times: 2,
+    channel_retry_times: 1,
+    exhaust_channel_failover_enabled: false,
+    failover_budget_seconds: 0,
     images_failover_enabled: false,
     images_failover_include_ambiguous: false,
     images_failover_include_uncertain: false,
@@ -59,6 +62,9 @@ const payload = (
   env_bootstrap: {
     cross_channel_failover_enabled: true,
     retry_times: 2,
+    channel_retry_times: 1,
+    exhaust_channel_failover_enabled: false,
+    failover_budget_seconds: 0,
     images_failover_enabled: false,
     images_failover_include_ambiguous: false,
     images_failover_include_uncertain: false,
@@ -248,6 +254,31 @@ it("writes the draft when a field is left, and not while it is being typed", asy
   expect(server.puts[0]!.cross_channel_failover_enabled).toBe(true);
 
   expect(await screen.findByText(/Saved and applied without restart/)).toBeInTheDocument();
+});
+
+// The exhausted candidate walk ships off: the panel must show it unchecked,
+// keep the budget inert until the switch is on, and write both as one unit.
+it("exposes the exhaustive failover switch with an optional budget", async () => {
+  const server = runtimeServer(() => payload());
+  vi.stubGlobal("fetch", server.fetcher);
+  mount(<RuntimeSettingsPanel />);
+
+  const toggle = (await screen.findByRole("checkbox", {
+    name: /Keep walking after any failure/,
+  })) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  const budget = screen.getByLabelText(/Exhaustive-walk budget/) as HTMLInputElement;
+  expect(budget).toBeDisabled();
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(server.puts).toHaveLength(1));
+  expect(server.puts[0]!.exhaust_channel_failover_enabled).toBe(true);
+  expect(server.puts[0]!.failover_budget_seconds).toBe(0);
+
+  fireEvent.change(budget, { target: { value: "300" } });
+  fireEvent.focusOut(budget);
+  await waitFor(() => expect(server.puts).toHaveLength(2));
+  expect(server.puts[1]!.failover_budget_seconds).toBe(300);
 });
 
 it("saves a checkbox on the change itself, with no blur to wait for", async () => {
