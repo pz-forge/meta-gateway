@@ -31,6 +31,11 @@ type convertInput struct {
 	// clientStream is the DOWNSTREAM choice, which decides the response shape:
 	// the stream policy above may have made the upstream speak differently.
 	clientStream bool
+	// customTools holds the Responses "custom" (freeform) tool names of the
+	// request when the client speaks Responses and the response travelled
+	// through the chat pivot; the translator uses it to restore
+	// custom_tool_call items.
+	customTools map[string]bool
 	// onDuplicateReasoning, when set, is invoked at most once if a streaming
 	// chat completion is cut short by the duplicate-reasoning guard. The call
 	// site uses it to log the anomaly and cool the faulty member.
@@ -126,6 +131,9 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 						}
 					})
 				}
+				if len(in.customTools) > 0 && in.translation.StreamWithCustomTools != nil {
+					return in.translation.StreamWithCustomTools(in.effectivePath, body, in.customTools)
+				}
 				return in.translation.Stream(in.effectivePath, body)
 			})
 		} else if !in.clientStream && in.translation.Response != nil {
@@ -138,15 +146,24 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 				}
 				if in.effectivePath == "chat/completions" && isDuplicateReasoningCompletion(raw) {
 					result = &relay.Result{StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: ErrDuplicateReasoning}
-				} else if converted, convErr := in.translation.Response(in.effectivePath, raw); convErr != nil {
-					result = &relay.Result{
-						StatusCode: adapterErrorStatus(convErr, http.StatusBadGateway),
-						Header:     result.Header,
-						LatencyMs:  result.LatencyMs,
-						Err:        fmt.Errorf("proxy: anthropic response: %w", convErr),
-					}
 				} else {
-					result = replaceBody(result, in.effectivePath, in.adapter.Name(), converted)
+					var converted []byte
+					var convErr error
+					if len(in.customTools) > 0 && in.translation.ResponseWithCustomTools != nil {
+						converted, convErr = in.translation.ResponseWithCustomTools(in.effectivePath, raw, in.customTools)
+					} else {
+						converted, convErr = in.translation.Response(in.effectivePath, raw)
+					}
+					if convErr != nil {
+						result = &relay.Result{
+							StatusCode: adapterErrorStatus(convErr, http.StatusBadGateway),
+							Header:     result.Header,
+							LatencyMs:  result.LatencyMs,
+							Err:        fmt.Errorf("proxy: anthropic response: %w", convErr),
+						}
+					} else {
+						result = replaceBody(result, in.effectivePath, in.adapter.Name(), converted)
+					}
 				}
 			}
 		}

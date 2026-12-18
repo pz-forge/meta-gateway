@@ -38,6 +38,10 @@ type attemptPlan struct {
 	requestBody             []byte
 	requestSource           []byte
 	hookHeaders             map[string]string
+	// customTools holds the Responses "custom" (freeform) tool names when the
+	// downstream protocol is Responses; response translation uses it to turn
+	// wrapper function calls back into custom_tool_call items.
+	customTools map[string]bool
 }
 
 // prepareAttempt builds the plan for one attempt, or returns a terminal result
@@ -313,6 +317,10 @@ func (s *Service) prepareAttempt(
 			}
 		}
 	}
+	var customTools map[string]bool
+	if downstreamResponses {
+		customTools = adapters.ResponsesCustomToolNames(requestSource)
+	}
 	return &attemptPlan{
 		adapter:                 adapter,
 		channelMap:              channelMap,
@@ -325,6 +333,7 @@ func (s *Service) prepareAttempt(
 		requestBody:             requestBody,
 		requestSource:           requestSource,
 		hookHeaders:             hookHeaders,
+		customTools:             customTools,
 	}, nil
 }
 

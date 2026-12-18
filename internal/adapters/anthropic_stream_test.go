@@ -231,3 +231,34 @@ func TestAnthropicToOpenAIStreamRefusalMapsToContentFilter(t *testing.T) {
 		t.Fatalf("refusal should map to content_filter: %s", out)
 	}
 }
+
+func TestAnthropicToOpenAIStreamForwardsInitialToolInput(t *testing.T) {
+	// Some Anthropic-compatible upstreams put the whole tool input in
+	// content_block_start instead of streaming input_json_delta frames.
+	anthropicSSE := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_tool","type":"message","role":"assistant","model":"claude-3-5","content":[]}}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"q":"abc"}}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"type":"content_block_stop","index":0}`,
+		"",
+		"event: message_delta",
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":3,"output_tokens":2}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+	stream := adapters.NewAnthropicToOpenAIStream(io.NopCloser(strings.NewReader(anthropicSSE)))
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Close()
+	if !strings.Contains(string(out), `"arguments":"{\"q\":\"abc\"}"`) {
+		t.Fatalf("initial tool input lost: %s", out)
+	}
+}

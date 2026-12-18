@@ -4,6 +4,24 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.45.0] - 2026-12-16
+
+### Fixed
+
+- **Responses 自定义工具（custom / freeform，如 Codex 的 `apply_patch`）经 chat 翻译全部失败**：`ResponsesToChatReport` 以前只认 `type:"function"` 工具，`custom` 工具被记进 dropped；历史里的 `custom_tool_call` / `custom_tool_call_output` 更会直接以 `unsupported feature` 拒绝整个请求。现在：
+  - 请求侧把 `custom` 工具包装成 chat function（同名，参数表只有一个必填的 `{"input": string}`，描述追加提示让模型把原始输入放进 `input`），`tool_choice:{"type":"custom","name":…}` 映射为对应的 function tool_choice，不再当 dropped 上报。
+  - 历史侧 `custom_tool_call` 转成 assistant `tool_calls`（`arguments={"input":…}`，与相邻的并行调用一起折叠）、`custom_tool_call_output` 转成 `tool` 消息；顺带 `function_call_output` / `custom_tool_call_output` 的 `output` 现在也接受 Responses 允许的「content parts 数组」形状（拼接文本 part，非文本 part 跳过），不再因为 `output` 是数组导致整个请求 400。
+  - 响应侧通过新增的 `Translation.ResponseWithCustomTools` / `StreamWithCustomTools` 把请求里的 custom 工具名传下去（`attemptPlan.customTools` 由 `ResponsesCustomToolNames` 解析）：`ChatToResponsesWithCustomTools` 输出 `custom_tool_call` item（`input` 为从 `{"input":…}` 拆出的原始 freeform 文本）；流式 `NewChatStreamToResponsesStreamWithCustomTools` 发 `response.output_item.added`（`type:"custom_tool_call"`，`input:""`）、`response.custom_tool_call_input.delta`、`response.custom_tool_call_input.done`、`response.output_item.done`，不再发 `function_call_arguments.*`；请求声明了 custom 工具时，流式工具调用会等拿到 name 再决定分类为 custom 还是 function，普通 function 工具照旧逐段流式下发 arguments。
+- **Anthropic 流把 `content_block_start` 里自带的工具参数丢了**：标准 Anthropic 在 `tool_use` 的 `content_block_start` 里给空 `input:{}`，之后用 `input_json_delta` 流参数；但部分 Anthropic 兼容上游直接把完整 `input` 放在 `content_block_start` 且不发 delta，`AnthropicToOpenAIStream` 之前一律输出 `arguments:""`，工具调用变成空参。现在非空的初始 `input` 会被序列化进首帧的 `function.arguments`（`input:{}` 行为不变）。
+
+### 说明
+
+- 这轮继续对标 GitHub 同类项目近期 merged PR（new-api / gpt-load / axonhub / bifrost）。
+- custom tools 跨 Chat/Responses（`new-api #8520` / `gpt-load #997`）：v4.44.0 还列为「改动偏大未做」，本版已做（含流式、历史回传与 tool_choice）。
+- `bifrost #9824` 在另一条协议路径上修「工具参数只在终态事件里带一次」导致参数丢失，本版按同样思路补了 Anthropic `content_block_start` 自带 `input` 的兼容。
+- 其余近期 PR（axonhub #3227 thinkingBudget 0、#3159 按模型能力裁剪 thinking、#3237 请求留存剔除 base64 媒体，bifrost #11305 stop sequence、new-api #8613 GPT-6 模型采样参数）核对后：本项目的 Gemini 适配器目前不支持 thinking/tools，跳过；请求体留存默认关闭（opt-in），暂不做脱敏。
+- 测试：`internal/adapters` 新增 `TestResponsesToChatCustomToolBecomesStringFunction`、`TestResponsesToChatCustomToolHistoryAndOutputArray`、`TestChatToResponsesRestoresCustomToolCall`、`TestChatStreamToResponsesStreamCustomToolCall`、`TestChatStreamToResponsesStreamCustomToolsMixed`、`TestAnthropicToOpenAIStreamForwardsInitialToolInput`；`internal/proxy` 新增 `TestResponsesFallbackCustomToolRestored`（端到端验证 custom 工具走 Responses 404 → chat 翻译回退并还原为 `custom_tool_call`）。
+
 ## [v4.44.0] - 2026-12-16
 
 ### Fixed

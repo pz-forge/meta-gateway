@@ -792,3 +792,291 @@ func TestResponsesTranslationKeepsUsageDetails(t *testing.T) {
 		t.Fatalf("stream usage details lost:\n%s", events)
 	}
 }
+
+// sseDatas returns every decoded payload for events with the given name in
+// order, for streams that repeat an event (two output_item.added frames, ...).
+func sseDatas(t *testing.T, events, name string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, frame := range strings.Split(events, "\n\n") {
+		lines := strings.Split(strings.TrimSpace(frame), "\n")
+		if len(lines) == 0 || strings.TrimSpace(lines[0]) != "event: "+name {
+			continue
+		}
+		for _, line := range lines[1:] {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			payload := map[string]any{}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); err != nil {
+				t.Fatalf("decode %s payload: %v", name, err)
+			}
+			out = append(out, payload)
+		}
+	}
+	return out
+}
+
+// TestResponsesToChatCustomToolBecomesStringFunction covers the Responses
+// custom (freeform) tool type used by Codex's apply_patch: chat upstreams have
+// no such tool type, so the request wraps it as a function with one string
+// argument and records the name for the response side.
+func TestResponsesToChatCustomToolBecomesStringFunction(t *testing.T) {
+	body := []byte(`{
+		"model":"m",
+		"input":"patch it",
+		"tools":[{"type":"custom","name":"apply_patch","description":"Edit files.","format":{"type":"grammar","syntax":"lark","definition":"start: /.+/"}}],
+		"tool_choice":{"type":"custom","name":"apply_patch"}
+	}`)
+	converted, dropped, err := ResponsesToChatReport(body)
+	if err != nil {
+		t.Fatalf("ResponsesToChatReport: %v", err)
+	}
+	if len(dropped) != 0 {
+		t.Fatalf("custom tool must not be reported as dropped: %v", dropped)
+	}
+	var chat struct {
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Parameters  struct {
+					Type       string `json:"type"`
+					Properties map[string]struct {
+						Type string `json:"type"`
+					} `json:"properties"`
+					Required []string `json:"required"`
+				} `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+		ToolChoice struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tool_choice"`
+	}
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatalf("converted chat body not JSON: %v (%s)", err, converted)
+	}
+	if len(chat.Tools) != 1 || chat.Tools[0].Type != "function" || chat.Tools[0].Function.Name != "apply_patch" {
+		t.Fatalf("custom tool not wrapped as function: %+v", chat.Tools)
+	}
+	desc := chat.Tools[0].Function.Description
+	if !strings.Contains(desc, "Edit files.") || !strings.Contains(desc, customToolInputHint) {
+		t.Fatalf("wrapper description = %q", desc)
+	}
+	if _, ok := chat.Tools[0].Function.Parameters.Properties["input"]; !ok || len(chat.Tools[0].Function.Parameters.Required) != 1 || chat.Tools[0].Function.Parameters.Required[0] != "input" {
+		t.Fatalf("wrapper parameters wrong: %+v", chat.Tools[0].Function.Parameters)
+	}
+	if chat.ToolChoice.Type != "function" || chat.ToolChoice.Function.Name != "apply_patch" {
+		t.Fatalf("custom tool_choice not mapped: %+v", chat.ToolChoice)
+	}
+	names := ResponsesCustomToolNames(body)
+	if !names["apply_patch"] || len(names) != 1 {
+		t.Fatalf("ResponsesCustomToolNames = %v", names)
+	}
+}
+
+// TestResponsesToChatCustomToolHistoryAndOutputArray checks that custom tool
+// calls/results already in the conversation history survive the chat pivot
+// (and that array-shaped tool outputs are flattened to text).
+func TestResponsesToChatCustomToolHistoryAndOutputArray(t *testing.T) {
+	body := []byte(`{
+		"model":"m",
+		"input":[
+			{"type":"message","role":"user","content":"fix"},
+			{"type":"custom_tool_call","call_id":"call_1","name":"apply_patch","input":"*** Begin Patch\n+one\n*** End Patch"},
+			{"type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"*** Begin Patch\n+two\n*** End Patch"},
+			{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":"patched"},{"type":"input_audio","data":"xx"}]},
+			{"type":"custom_tool_call_output","call_id":"call_2","output":"done"}
+		]
+	}`)
+	converted, dropped, err := ResponsesToChatReport(body)
+	if err != nil {
+		t.Fatalf("ResponsesToChatReport: %v", err)
+	}
+	if len(dropped) != 0 {
+		t.Fatalf("unexpected dropped: %v", dropped)
+	}
+	var chat struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			Content    string `json:"content"`
+			ToolCallID string `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatalf("converted chat body not JSON: %v (%s)", err, converted)
+	}
+	if len(chat.Messages) != 4 {
+		t.Fatalf("want user + folded assistant + 2 tool messages, got %+v", chat.Messages)
+	}
+	if chat.Messages[0].Role != "user" || chat.Messages[0].Content != "fix" {
+		t.Fatalf("user message wrong: %+v", chat.Messages[0])
+	}
+	assistant := chat.Messages[1]
+	if assistant.Role != "assistant" || len(assistant.ToolCalls) != 2 {
+		t.Fatalf("parallel custom calls must fold into one assistant turn: %+v", assistant)
+	}
+	for i, wantInput := range []string{"*** Begin Patch\n+one\n*** End Patch", "*** Begin Patch\n+two\n*** End Patch"} {
+		call := assistant.ToolCalls[i]
+		if call.ID != "call_"+string(rune('1'+i)) || call.Function.Name != "apply_patch" {
+			t.Fatalf("call %d wrong: %+v", i, call)
+		}
+		var args struct {
+			Input string `json:"input"`
+		}
+		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil || args.Input != wantInput {
+			t.Fatalf("call %d arguments = %q (%v), want input %q", i, call.Function.Arguments, err, wantInput)
+		}
+	}
+	if chat.Messages[2].Role != "tool" || chat.Messages[2].ToolCallID != "call_1" || chat.Messages[2].Content != "patched" {
+		t.Fatalf("array tool output not flattened: %+v", chat.Messages[2])
+	}
+	if chat.Messages[3].Role != "tool" || chat.Messages[3].ToolCallID != "call_2" || chat.Messages[3].Content != "done" {
+		t.Fatalf("string tool output wrong: %+v", chat.Messages[3])
+	}
+}
+
+// TestChatToResponsesRestoresCustomToolCall verifies the return leg: a chat
+// function call for a declared custom tool comes back as custom_tool_call
+// with the freeform input unwrapped, while ordinary functions stay
+// function_call items.
+func TestChatToResponsesRestoresCustomToolCall(t *testing.T) {
+	chat := `{
+		"id":"chatcmpl-3","created":1,"model":"m",
+		"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+			"tool_calls":[
+				{"id":"call_c","type":"function","function":{"name":"apply_patch","arguments":"{\"input\":\"*** Begin Patch\\n+hi\\n*** End Patch\"}"}},
+				{"id":"call_f","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}
+			]}}]
+	}`
+	converted, err := ChatToResponsesWithCustomTools([]byte(chat), map[string]bool{"apply_patch": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Output []struct {
+			Type      string `json:"type"`
+			Name      string `json:"name"`
+			Input     string `json:"input"`
+			Arguments string `json:"arguments"`
+			CallID    string `json:"call_id"`
+			Status    string `json:"status"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(converted, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Output) != 2 {
+		t.Fatalf("output = %+v", doc.Output)
+	}
+	first := doc.Output[0]
+	if first.Type != "custom_tool_call" || first.Name != "apply_patch" || first.CallID != "call_c" ||
+		first.Input != "*** Begin Patch\n+hi\n*** End Patch" || first.Status != "completed" {
+		t.Fatalf("custom call not restored: %+v", first)
+	}
+	if doc.Output[1].Type != "function_call" || doc.Output[1].Arguments != `{"q":1}` {
+		t.Fatalf("ordinary function call changed: %+v", doc.Output[1])
+	}
+	// Without the custom-tool context the same response stays a function_call.
+	plain, err := ChatToResponses([]byte(chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainDoc struct {
+		Output []struct {
+			Type string `json:"type"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(plain, &plainDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(plainDoc.Output) == 0 || plainDoc.Output[0].Type != "function_call" {
+		t.Fatalf("plain conversion should keep function_call: %+v", plainDoc.Output)
+	}
+}
+
+// TestChatStreamToResponsesStreamCustomToolCall streams a wrapper function
+// call back as custom_tool_call events, unwrapping the "input" argument into
+// the freeform payload Codex consumes.
+func TestChatStreamToResponsesStreamCustomToolCall(t *testing.T) {
+	source := `data: {"id":"cmpl-1","model":"gpt","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n" +
+		`data: {"id":"cmpl-1","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"apply_patch","arguments":"{\"input\":\"*** Begin"}}]}}]}` + "\n\n" +
+		`data: {"id":"cmpl-1","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" Patch\"}"}}]}}]}` + "\n\n" +
+		`data: {"id":"cmpl-1","model":"gpt","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		`data: [DONE]` + "\n\n"
+	wrapped := NewChatStreamToResponsesStreamWithCustomTools(io.NopCloser(strings.NewReader(source)), map[string]bool{"apply_patch": true})
+	defer wrapped.Close()
+
+	events := drainStream(t, wrapped)
+	added := sseData(t, events, "response.output_item.added")
+	item, _ := added["item"].(map[string]any)
+	if item["type"] != "custom_tool_call" || item["name"] != "apply_patch" || item["call_id"] != "call_1" || item["input"] != "" {
+		t.Fatalf("custom_tool_call item not announced: %+v", item)
+	}
+	if _, hasArguments := item["arguments"]; hasArguments {
+		t.Fatalf("custom item must not carry arguments: %+v", item)
+	}
+	if strings.Contains(events, "function_call_arguments") {
+		t.Fatalf("custom call must not emit function_call_arguments events:\n%s", events)
+	}
+	delta := sseData(t, events, "response.custom_tool_call_input.delta")
+	if delta["delta"] != "*** Begin Patch" || delta["item_id"] != item["id"] {
+		t.Fatalf("custom input delta wrong: %+v", delta)
+	}
+	done := sseData(t, events, "response.custom_tool_call_input.done")
+	if done["input"] != "*** Begin Patch" {
+		t.Fatalf("custom input done wrong: %+v", done)
+	}
+	items := completedOutputItems(t, events)
+	if len(items) != 1 || items[0]["type"] != "custom_tool_call" || items[0]["name"] != "apply_patch" ||
+		items[0]["input"] != "*** Begin Patch" || items[0]["status"] != "completed" {
+		t.Fatalf("completed custom_tool_call wrong: %+v", items)
+	}
+}
+
+// TestChatStreamToResponsesStreamCustomToolsMixed keeps ordinary functions
+// streaming as function_call even when the request also declared custom
+// tools, and waits for the name before classifying a call.
+func TestChatStreamToResponsesStreamCustomToolsMixed(t *testing.T) {
+	source := `data: {"id":"c","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"arguments":"{\"input\":"}}]}}]}` + "\n\n" +
+		`data: {"id":"c","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"apply_patch","arguments":"\"hi\"}"}}]}}]}` + "\n\n" +
+		`data: {"id":"c","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}]}}]}` + "\n\n" +
+		`data: {"id":"c","model":"gpt","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		`data: [DONE]` + "\n\n"
+	wrapped := NewChatStreamToResponsesStreamWithCustomTools(io.NopCloser(strings.NewReader(source)), map[string]bool{"apply_patch": true})
+	defer wrapped.Close()
+
+	events := drainStream(t, wrapped)
+	addeds := sseDatas(t, events, "response.output_item.added")
+	if len(addeds) != 2 {
+		t.Fatalf("want 2 output_item.added events, got %d:\n%s", len(addeds), events)
+	}
+	first, _ := addeds[0]["item"].(map[string]any)
+	second, _ := addeds[1]["item"].(map[string]any)
+	if first["type"] != "custom_tool_call" || first["name"] != "apply_patch" {
+		t.Fatalf("deferred-name call classified wrong: %+v", first)
+	}
+	if second["type"] != "function_call" || second["name"] != "lookup" {
+		t.Fatalf("ordinary function call classified wrong: %+v", second)
+	}
+	if !strings.Contains(events, `"delta":"{\"q\":1}"`) {
+		t.Fatalf("function argument delta missing:\n%s", events)
+	}
+	items := completedOutputItems(t, events)
+	if len(items) != 2 || items[0]["type"] != "custom_tool_call" || items[0]["input"] != "hi" ||
+		items[1]["type"] != "function_call" || items[1]["arguments"] != `{"q":1}` {
+		t.Fatalf("completed items wrong: %+v", items)
+	}
+}

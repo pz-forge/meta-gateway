@@ -215,6 +215,74 @@ func TestResponsesFallbackTranslatesOn404(t *testing.T) {
 	}
 }
 
+// TestResponsesFallbackCustomToolRestored drives a Responses custom
+// (freeform) tool through the chat pivot end to end: the wrapper function
+// reaches the chat upstream and the answer comes back as custom_tool_call.
+func TestResponsesFallbackCustomToolRestored(t *testing.T) {
+	chatAnswer := `{"id":"chatcmpl-c","object":"chat.completion","created":1,"model":"model",` +
+		`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,` +
+		`"tool_calls":[{"id":"call_patch","type":"function","function":{"name":"apply_patch","arguments":"{\"input\":\"*** Begin Patch\\n+ok\\n*** End Patch\"}"}}]}}],` +
+		`"usage":{"prompt_tokens":5,"completion_tokens":4,"total_tokens":9}}`
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusNotFound, `{"error":{"message":"not found"}}`),
+		response(http.StatusOK, chatAnswer),
+	}}
+	service, _, highMemberID, _ := setupProxy(t, upstream)
+	service.SetAdapterRegistry(adapters.NewRegistry(nil))
+	body := `{"model":"model","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"patch"}]}],` +
+		`"tools":[{"type":"custom","name":"apply_patch","description":"Edit files."}]}`
+	result, meta := service.ForwardWithMeta(context.Background(), Request{
+		RequestID:          "resp-custom-tool",
+		Model:              "model",
+		Body:               []byte(body),
+		Method:             http.MethodPost,
+		OpenAIPath:         "responses",
+		DownstreamProtocol: "responses",
+	})
+	if result == nil || result.Err != nil {
+		t.Fatalf("result=%+v", result)
+	}
+	if meta == nil || meta.MemberID != highMemberID {
+		t.Fatalf("meta=%+v", meta)
+	}
+	if len(upstream.calls) != 2 || !strings.HasSuffix(upstream.calls[1], "/chat/completions") {
+		t.Fatalf("expected native probe + chat fallback, calls=%v", upstream.calls)
+	}
+	var chatReq struct {
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name       string `json:"name"`
+				Parameters struct {
+					Required []string `json:"required"`
+				} `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(upstream.bodies[1], &chatReq); err != nil {
+		t.Fatalf("fallback body not chat JSON: %v (%s)", err, upstream.bodies[1])
+	}
+	if len(chatReq.Tools) != 1 || chatReq.Tools[0].Type != "function" || chatReq.Tools[0].Function.Name != "apply_patch" ||
+		len(chatReq.Tools[0].Function.Parameters.Required) != 1 || chatReq.Tools[0].Function.Parameters.Required[0] != "input" {
+		t.Fatalf("custom tool not wrapped for chat upstream: %+v", chatReq.Tools)
+	}
+	var doc struct {
+		Output []struct {
+			Type   string `json:"type"`
+			Name   string `json:"name"`
+			Input  string `json:"input"`
+			CallID string `json:"call_id"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(bodyBytes(t, result), &doc); err != nil {
+		t.Fatalf("converted body: %v", err)
+	}
+	if len(doc.Output) != 1 || doc.Output[0].Type != "custom_tool_call" || doc.Output[0].Name != "apply_patch" ||
+		doc.Output[0].CallID != "call_patch" || doc.Output[0].Input != "*** Begin Patch\n+ok\n*** End Patch" {
+		t.Fatalf("custom_tool_call not restored: %+v", doc.Output)
+	}
+}
+
 // TestResponsesFallbackOnceOnly guards the fallback against loops: a 404 on
 // the translated attempt is a channel failure, not another fallback.
 func TestResponsesFallbackOnceOnly(t *testing.T) {

@@ -7,6 +7,7 @@
 package adapters
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -112,12 +113,57 @@ type responsesTool struct {
 // inputItem is one entry of the Responses "input" array.
 type inputItem struct {
 	Arguments *string         `json:"arguments"`
+	Input     *string         `json:"input"`
 	Type      string          `json:"type"`
 	Role      string          `json:"role"`
 	Content   json.RawMessage `json:"content"`
 	Name      string          `json:"name"`
 	CallID    string          `json:"call_id"`
-	Output    string          `json:"output"`
+	Output    responsesOutput `json:"output"`
+}
+
+// responsesOutput is the output payload of a *_call_output input item. The
+// Responses API accepts either a plain string or an array of content parts;
+// newer clients use the array form. Chat tool messages only carry text, so
+// text parts are concatenated and non-text parts are skipped.
+type responsesOutput string
+
+func (o *responsesOutput) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*o = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*o = responsesOutput(s)
+		return nil
+	}
+	var parts []struct {
+		Type    string `json:"type"`
+		Text    string `json:"text"`
+		Refusal string `json:"refusal"`
+	}
+	if err := json.Unmarshal(trimmed, &parts); err != nil {
+		// Unexpected shape (for example an object): keep the raw JSON rather
+		// than rejecting the whole request.
+		*o = responsesOutput(string(trimmed))
+		return nil
+	}
+	var b strings.Builder
+	for _, part := range parts {
+		switch part.Type {
+		case "input_text", "text", "output_text":
+			b.WriteString(part.Text)
+		case "refusal":
+			b.WriteString(part.Refusal)
+		}
+	}
+	*o = responsesOutput(b.String())
+	return nil
 }
 
 type inputPart struct {
@@ -161,13 +207,16 @@ func ResponsesToChatReport(body []byte) ([]byte, []string, error) {
 	if req.PreviousResponseID != "" || req.Background || (len(req.Conversation) > 0 && string(req.Conversation) != "null") {
 		return nil, nil, fmt.Errorf("%w: stored conversation and background execution require a native Responses upstream", ErrUnsupportedFeature)
 	}
-	// Keep the function tools; note the rest. A forced tool_choice naming a
-	// dropped tool cannot be honoured, and that one IS refused: the request would
-	// reach the upstream asking for a tool it does not have.
+	// Keep function tools and custom (freeform) tools; note the rest. A forced
+	// tool_choice naming a dropped tool cannot be honoured, and that one IS
+	// refused: the request would reach the upstream asking for a tool it does
+	// not have. Custom tools are rewritten into single-string chat functions
+	// by responsesToolsToChat and restored as custom_tool_call items on the
+	// way back (see ResponsesCustomToolNames).
 	tools := make([]responsesTool, 0, len(req.Tools))
 	var dropped []string
 	for _, tool := range req.Tools {
-		if tool.Type == "function" && strings.TrimSpace(tool.Name) != "" {
+		if (tool.Type == "function" || tool.Type == "custom") && strings.TrimSpace(tool.Name) != "" {
 			tools = append(tools, tool)
 			continue
 		}
@@ -337,6 +386,19 @@ func toolChoiceNamesDropped(raw json.RawMessage, dropped []string) bool {
 	return false
 }
 
+// appendAssistantToolCall folds a tool call into the preceding assistant turn
+// (typically the prose message it belongs to) when there is one. Chat
+// upstreams want one assistant tool_calls message followed directly by the
+// matching tool messages, so separate function_call items in Responses input
+// must collapse onto a single assistant message.
+func appendAssistantToolCall(messages []chatConvMessage, call chatConvCall) []chatConvMessage {
+	if n := len(messages); n > 0 && messages[n-1].Role == "assistant" {
+		messages[n-1].ToolCalls = append(messages[n-1].ToolCalls, call)
+		return messages
+	}
+	return append(messages, chatConvMessage{Role: "assistant", ToolCalls: []chatConvCall{call}})
+}
+
 // responsesInputToMessages maps the Responses input (a string or an array of
 // input items) onto chat messages. Function-call round-trips are preserved.
 func responsesInputToMessages(raw json.RawMessage) ([]chatConvMessage, error) {
@@ -378,7 +440,7 @@ func responsesInputToMessages(raw json.RawMessage) ([]chatConvMessage, error) {
 			arguments := "{}"
 			if item.Arguments != nil {
 				arguments = *item.Arguments
-			} else if trimmed := strings.TrimSpace(item.Output); trimmed != "" && strings.HasPrefix(trimmed, "{") {
+			} else if trimmed := strings.TrimSpace(string(item.Output)); trimmed != "" && strings.HasPrefix(trimmed, "{") {
 				arguments = trimmed
 			} else if trimmed != "" {
 				arguments = `{"result":` + strconvQuote(trimmed) + `}`
@@ -390,17 +452,26 @@ func responsesInputToMessages(raw json.RawMessage) ([]chatConvMessage, error) {
 			// upstreams require one assistant tool_calls message followed
 			// directly by the matching tool messages: emitting one assistant
 			// message per call leaves the first tool_calls turn followed by
-			// another assistant message (400), and after Anthropic translation
-			// it becomes a tool_use with no tool_result right after it. Fold
-			// the call into the preceding assistant turn (typically the prose
-			// message it belongs to) when there is one.
-			if n := len(messages); n > 0 && messages[n-1].Role == "assistant" {
-				messages[n-1].ToolCalls = append(messages[n-1].ToolCalls, call)
-			} else {
-				messages = append(messages, chatConvMessage{Role: "assistant", ToolCalls: []chatConvCall{call}})
+			// another assistant message (400), and after Anthropic
+			// translation it becomes a tool_use with no tool_result right
+			// after it. Fold the call into the preceding assistant turn
+			// (typically the prose message it belongs to) when there is one.
+			messages = appendAssistantToolCall(messages, call)
+		case "custom_tool_call":
+			input := ""
+			if item.Input != nil {
+				input = *item.Input
 			}
-		case "function_call_output":
-			messages = append(messages, chatConvMessage{Role: "tool", Content: item.Output, ToolCallID: item.CallID})
+			arguments, err := json.Marshal(map[string]string{"input": input})
+			if err != nil {
+				return nil, fmt.Errorf("responses: encode custom tool call: %w", err)
+			}
+			call := chatConvCall{ID: item.CallID, Type: "function"}
+			call.Function.Name = item.Name
+			call.Function.Arguments = string(arguments)
+			messages = appendAssistantToolCall(messages, call)
+		case "function_call_output", "custom_tool_call_output":
+			messages = append(messages, chatConvMessage{Role: "tool", Content: string(item.Output), ToolCallID: item.CallID})
 		case "reasoning":
 			// Reasoning/summary items carry no direct chat equivalent; skip
 			// them instead of failing the request.
@@ -475,23 +546,106 @@ func inputContentText(raw json.RawMessage) (any, error) {
 	return builder.String(), nil
 }
 
+// customToolInputHint is appended to a custom tool's description when it is
+// wrapped as a chat function so the model knows to put the freeform input in
+// the wrapper's single string argument.
+const customToolInputHint = `Pass the complete raw input for this tool in the single string argument "input".`
+
+// ResponsesCustomToolNames returns the names of Responses "custom" (freeform)
+// tools declared in a /v1/responses request body. The proxy uses this set to
+// restore function calls for those tools back into custom_tool_call items
+// once the response has travelled through the chat pivot.
+func ResponsesCustomToolNames(body []byte) map[string]bool {
+	var req struct {
+		Tools []responsesTool `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil
+	}
+	var names map[string]bool
+	for _, tool := range req.Tools {
+		if tool.Type != "custom" {
+			continue
+		}
+		if name := strings.TrimSpace(tool.Name); name != "" {
+			if names == nil {
+				names = make(map[string]bool, 1)
+			}
+			names[name] = true
+		}
+	}
+	return names
+}
+
+func customToolChatDescription(description string) string {
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return customToolInputHint
+	}
+	return description + "\n\n" + customToolInputHint
+}
+
+func customToolChatParameters() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"input": map[string]any{
+				"type":        "string",
+				"description": "The raw, unmodified input for the tool.",
+			},
+		},
+		"required": []string{"input"},
+	}
+}
+
+// customToolInput extracts the freeform input from the JSON arguments of the
+// wrapper chat function. A plain JSON string or anything unrecognisable falls
+// back to the raw arguments so upstream quirks do not lose the payload.
+func customToolInput(arguments string) string {
+	var wrapper struct {
+		Input *string `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &wrapper); err == nil && wrapper.Input != nil {
+		return *wrapper.Input
+	}
+	var text string
+	if err := json.Unmarshal([]byte(arguments), &text); err == nil {
+		return text
+	}
+	return arguments
+}
+
 func responsesToolsToChat(tools []responsesTool) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
-		if tool.Type != "function" || strings.TrimSpace(tool.Name) == "" {
+		name := strings.TrimSpace(tool.Name)
+		if name == "" {
 			continue
 		}
-		function := map[string]any{"name": tool.Name}
-		if tool.Strict != nil {
-			function["strict"] = *tool.Strict
+		switch tool.Type {
+		case "function":
+			function := map[string]any{"name": tool.Name}
+			if tool.Strict != nil {
+				function["strict"] = *tool.Strict
+			}
+			if strings.TrimSpace(tool.Description) != "" {
+				function["description"] = tool.Description
+			}
+			if len(tool.Parameters) > 0 && string(tool.Parameters) != "null" {
+				function["parameters"] = json.RawMessage(tool.Parameters)
+			}
+			out = append(out, map[string]any{"type": "function", "function": function})
+		case "custom":
+			// Chat upstreams have no freeform tool type. Wrap the custom tool
+			// as a function with one string argument and unwrap it again on
+			// the response side.
+			function := map[string]any{
+				"name":        name,
+				"description": customToolChatDescription(tool.Description),
+				"parameters":  customToolChatParameters(),
+			}
+			out = append(out, map[string]any{"type": "function", "function": function})
 		}
-		if strings.TrimSpace(tool.Description) != "" {
-			function["description"] = tool.Description
-		}
-		if len(tool.Parameters) > 0 && string(tool.Parameters) != "null" {
-			function["parameters"] = json.RawMessage(tool.Parameters)
-		}
-		out = append(out, map[string]any{"type": "function", "function": function})
 	}
 	return out
 }
@@ -518,7 +672,7 @@ func responsesToolChoiceToChat(raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(trimmed, &spec); err != nil {
 		return nil, err
 	}
-	if spec.Type != "function" || strings.TrimSpace(spec.Name) == "" {
+	if (spec.Type != "function" && spec.Type != "custom") || strings.TrimSpace(spec.Name) == "" {
 		return nil, errors.New("responses: unsupported tool_choice")
 	}
 	return map[string]any{"type": "function", "function": map[string]any{"name": spec.Name}}, nil
@@ -576,6 +730,14 @@ type chatCompletionResponse struct {
 // response document. Tool calls become function_call output items; usage is
 // mirrored under both the standard and metering-readable keys.
 func ChatToResponses(chatBody []byte) ([]byte, error) {
+	return ChatToResponsesWithCustomTools(chatBody, nil)
+}
+
+// ChatToResponsesWithCustomTools is ChatToResponses with the request's
+// Responses custom (freeform) tool names: a chat function call for one of
+// those names is emitted back as a custom_tool_call item whose input is the
+// freeform text carried in the wrapper function's "input" argument.
+func ChatToResponsesWithCustomTools(chatBody []byte, customTools map[string]bool) ([]byte, error) {
 	var chat chatCompletionResponse
 	if err := json.Unmarshal(chatBody, &chat); err != nil {
 		return nil, fmt.Errorf("responses: decode chat response: %w", err)
@@ -627,6 +789,17 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 				call.ID = strings.TrimSpace(call.ID)
 				if call.ID == "" {
 					call.ID = "fc_" + hex.EncodeToString(randomIDBytes(12))
+				}
+				if customTools[strings.TrimSpace(call.Function.Name)] {
+					output = append(output, map[string]any{
+						"id":      call.ID,
+						"call_id": call.ID,
+						"type":    "custom_tool_call",
+						"name":    call.Function.Name,
+						"input":   customToolInput(call.Function.Arguments),
+						"status":  itemStatus,
+					})
+					continue
 				}
 				output = append(output, map[string]any{
 					"id":        call.ID,

@@ -193,6 +193,18 @@ func (s *AnthropicToOpenAIStream) onContentBlockStart(payload map[string]any) {
 	s.tools[index] = toolIndex
 	id, _ := block["id"].(string)
 	name, _ := block["name"].(string)
+	// Anthropic normally opens tool_use with an empty input object and streams
+	// the arguments as input_json_delta frames. Some upstreams instead put the
+	// complete input straight into content_block_start and never send a
+	// delta; forward that initial input so the call does not lose arguments.
+	arguments := ""
+	if input, ok := block["input"]; ok && input != nil {
+		if object, isObject := input.(map[string]any); !isObject || len(object) > 0 {
+			if encoded, err := json.Marshal(input); err == nil && string(encoded) != "null" {
+				arguments = string(encoded)
+			}
+		}
+	}
 	s.writeChunk(map[string]any{
 		"tool_calls": []any{map[string]any{
 			"index": toolIndex,
@@ -200,7 +212,7 @@ func (s *AnthropicToOpenAIStream) onContentBlockStart(payload map[string]any) {
 			"type":  "function",
 			"function": map[string]any{
 				"name":      name,
-				"arguments": "",
+				"arguments": arguments,
 			},
 		}},
 	}, nil, nil)

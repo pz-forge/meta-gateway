@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 113 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 114 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.45.0 | **Responses 自定义工具（custom / freeform）跨 chat 翻译 + Anthropic 初始工具参数**：① `custom` 工具（如 Codex 的 `apply_patch`）不再被当 dropped：请求侧包装成单字符串参数 `input` 的 chat function，`tool_choice:{"type":"custom",…}` 同步映射；历史里的 `custom_tool_call` / `custom_tool_call_output` 转成 assistant `tool_calls` / `tool` 消息（与并行调用一起折叠），`*_call_output` 的 `output` 也接受 content parts 数组。② 响应侧经 `ResponseWithCustomTools` / `StreamWithCustomTools` 透传 custom 工具名：非流输出 `custom_tool_call` item（拆出 freeform `input`），流式发 `response.custom_tool_call_input.delta` / `.done` 与 `custom_tool_call` 的 `output_item.added/done`；有 custom 工具时等拿到 name 再分类，普通 function 照旧流式。③ `AnthropicToOpenAIStream` 转发 `content_block_start` 里非空的 `input`（兼容不发 `input_json_delta` 的 Anthropic 兼容上游）。参考 new-api #8520 / gpt-load #997、bifrost #9824 |
 | v4.44.0 | **Responses 并行工具调用合并 + 截断标记 incomplete + usage 明细**：① `responsesInputToMessages` 把相邻 `function_call` 折叠进同一 assistant 消息的 `tool_calls`（并行调用不再拆成多个 assistant turn，chat 上游不再 400、Anthropic 不再缺紧邻 `tool_result`）；`role:"tool"` message 带 `tool_call_id`。② `finish_reason: length/content_filter` → Responses `status:"incomplete"` + `incomplete_details`（`max_output_tokens` / `content_filter`），输出 item 同步 `incomplete`，流式改发 `response.incomplete`（不再 `response.completed`）。③ 新增 `chatUsageToResponsesUsage`：流式/非流统一 output usage 形状，保留 `cached_tokens` 与 `reasoning_tokens` 明细。④ Anthropic `stop_reason:"refusal"` → `finish_reason:"content_filter"`。⑤ 上下文估算 data URI 正则支持 `;BASE64` 大小写与 URL-safe base64（`-_`） |
 | v4.43.0 | **翻译层流完整性 + reasoning 透传 + SOCKS5 代理**：① Responses 翻译不再丢 reasoning（`ChatToResponses` 输出 reasoning item；`ChatStreamToResponsesStream` 发 `response.reasoning_summary_*` 事件），工具轮也不再吞正文；Anthropic → OpenAI 非流/流把 `thinking` 转成 `reasoning_content`。② 译流不再伪造完成：Responses 流截断改发 `response.failed`；Anthropic/Gemini → OpenAI 截断不再补 `[DONE]`（交给投递层追加带 `status:502` 的 `stream_interrupted` 帧并记 `failed`）；OpenAI → Anthropic 截断/流内错误帧改发 Anthropic `event: error`，不再合成 `message_stop`；Anthropic 流内 `error` 事件转 OpenAI 错误帧（不再被吞成 `[DONE]`）。③ 投递层识别 `response.failed` / `"type":"error"` / `"error":{` 协议失败事件：记 `failed`、不重复追加 `stream_interrupted`。④ `convertSuccessBody` 翻译分支补上 chat 守卫（`normalizeStreamErrorFrames` + DSML `StreamGuard` + `duplicateReasoningGuard`；非流 `RepairCompletion` + `isDuplicateReasoningCompletion`），Responses/Anthropic 客户端经过 chat 翻译也能命中 v4.42.0 兜底。⑤ 出站代理支持 `socks5://` / `socks5h://`（可带 userinfo 认证，代理跳同样过主机/IP 白名单；参考 tbphp/gpt-load #1044） |
 | v4.42.0 | **「thinking 复制进正文 + 工具调用丢失」兜底**：识别「`content` 等于 `reasoning_content` 且无 `tool_calls`、`finish_reason=stop`」的上游故障。非流式/聚合流/合成流命中 `ErrDuplicateReasoning` 直接 failover（member 级冷却，打光后 502 明确报错）；流式新增 `duplicateReasoningGuard`：thinking 照常实时下发，正文在「仍是推理前缀」时先扣住，分叉或出现 tool_calls 就原序放行，若收尾仍是复制体则丢弃假正文+finish+`[DONE]` 并以无终止事件结束（aionrs 判 FailedEmpty 自动重试），同时该 member 冷却 5 分钟、不累计渠道自动禁用、`proxy_logs.error_brief=duplicate_reasoning_content`，且 `StreamAnomaly` 时不追加通用 `stream_interrupted` 帧、成功路径不清冷却/不绑 sticky |

@@ -26,8 +26,16 @@ type Translation struct {
 	Body func(fromPath string, body []byte) (toPath string, out []byte, err error)
 	// Response maps a To-side 2xx body back to From format.
 	Response func(path string, body []byte) ([]byte, error)
+	// ResponseWithCustomTools is Response with the names of Responses
+	// "custom" (freeform) tools from the request, so chat function calls for
+	// those tools are restored as custom_tool_call items. Optional; callers
+	// fall back to Response when nil or when there are no custom tools.
+	ResponseWithCustomTools func(path string, body []byte, customTools map[string]bool) ([]byte, error)
 	// Stream wraps a To-side streaming body so it reads as From SSE chunks.
 	Stream func(path string, body io.ReadCloser) (io.ReadCloser, error)
+	// StreamWithCustomTools is Stream with the same custom-tool context as
+	// ResponseWithCustomTools. Optional.
+	StreamWithCustomTools func(path string, body io.ReadCloser, customTools map[string]bool) (io.ReadCloser, error)
 	// CountTokens counts the From-side request body locally. ok=false means
 	// the pair has no local counter (callers forward to the upstream).
 	CountTokens func(body []byte) (count int64, ok bool, err error)
@@ -114,8 +122,14 @@ func NewTranslationRegistry() *TranslationRegistry {
 		Response: func(_ string, body []byte) ([]byte, error) {
 			return ChatToResponses(body)
 		},
+		ResponseWithCustomTools: func(_ string, body []byte, customTools map[string]bool) ([]byte, error) {
+			return ChatToResponsesWithCustomTools(body, customTools)
+		},
 		Stream: func(_ string, body io.ReadCloser) (io.ReadCloser, error) {
 			return NewChatStreamToResponsesStream(body), nil
+		},
+		StreamWithCustomTools: func(_ string, body io.ReadCloser, customTools map[string]bool) (io.ReadCloser, error) {
+			return NewChatStreamToResponsesStreamWithCustomTools(body, customTools), nil
 		},
 		CountTokens: nil,
 	})
@@ -146,12 +160,26 @@ func responsesViaChatPivot(upstream ForwardAdapter) Translation {
 			}
 			return ChatToResponses(chat)
 		},
+		ResponseWithCustomTools: func(_ string, body []byte, customTools map[string]bool) ([]byte, error) {
+			chat, err := upstream.TransformResponse("chat/completions", body)
+			if err != nil {
+				return nil, err
+			}
+			return ChatToResponsesWithCustomTools(chat, customTools)
+		},
 		Stream: func(_ string, body io.ReadCloser) (io.ReadCloser, error) {
 			openaiStream, err := upstream.WrapStream("chat/completions", body)
 			if err != nil {
 				return nil, err
 			}
 			return NewChatStreamToResponsesStream(openaiStream), nil
+		},
+		StreamWithCustomTools: func(_ string, body io.ReadCloser, customTools map[string]bool) (io.ReadCloser, error) {
+			openaiStream, err := upstream.WrapStream("chat/completions", body)
+			if err != nil {
+				return nil, err
+			}
+			return NewChatStreamToResponsesStreamWithCustomTools(openaiStream, customTools), nil
 		},
 	}
 }

@@ -824,6 +824,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					aggregateUpstreamStream: aggregateUpstreamStream,
 					synthesizeClientStream:  synthesizeClientStream,
 					clientStream:            req.Stream,
+					customTools:             plan.customTools,
 					onDuplicateReasoning: func() {
 						log.Printf("proxy: duplicate reasoning content without tool calls request_id=%s channel_id=%d member_id=%d model=%s upstream_model=%s; truncated stream so the client retries", req.RequestID, candidate.Channel.ID, candidate.Member.ID, req.Model, effectiveModel)
 						s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, duplicateReasoningCooldown, "duplicate_reasoning", false)

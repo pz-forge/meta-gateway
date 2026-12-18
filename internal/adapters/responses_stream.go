@@ -30,6 +30,8 @@ type streamedToolCall struct {
 	callID      string
 	name        string
 	args        strings.Builder
+	sentArgs    int
+	custom      bool
 	announced   bool
 }
 
@@ -67,6 +69,12 @@ type ChatStreamToResponsesStream struct {
 	toolCalls       []*streamedToolCall
 	toolCallByIndex map[int]*streamedToolCall
 
+	// customTools holds the Responses "custom" (freeform) tool names from the
+	// request. Chat upstreams see those tools as single-string functions
+	// (see responsesToolsToChat); calls for them are streamed back as
+	// custom_tool_call items instead of function_call items.
+	customTools map[string]bool
+
 	// Chat upstreams stream their scratchpad as delta.reasoning_content (or
 	// delta.reasoning). Responses clients render it as a reasoning output item
 	// with one summary part (response.reasoning_summary_* events), the same
@@ -95,6 +103,14 @@ type ChatStreamToResponsesStream struct {
 
 // NewChatStreamToResponsesStream wraps an OpenAI chat-completion SSE body.
 func NewChatStreamToResponsesStream(source io.ReadCloser) *ChatStreamToResponsesStream {
+	return NewChatStreamToResponsesStreamWithCustomTools(source, nil)
+}
+
+// NewChatStreamToResponsesStreamWithCustomTools is
+// NewChatStreamToResponsesStream with the request's Responses custom
+// (freeform) tool names, so calls for those tools come back as
+// custom_tool_call items.
+func NewChatStreamToResponsesStreamWithCustomTools(source io.ReadCloser, customTools map[string]bool) *ChatStreamToResponsesStream {
 	return &ChatStreamToResponsesStream{
 		streamSource:    newStreamSource(source),
 		frames:          newSSEFrameReader(source, false),
@@ -107,6 +123,7 @@ func NewChatStreamToResponsesStream(source io.ReadCloser) *ChatStreamToResponses
 		reasoningIndex:  -1,
 		reasoningItemID: "rs_" + hexString(randomIDBytes(12)),
 		toolCallByIndex: map[int]*streamedToolCall{},
+		customTools:     customTools,
 	}
 }
 
@@ -315,7 +332,7 @@ func (s *ChatStreamToResponsesStream) appendToolCall(call chatStreamToolCall) {
 	}
 	tc := s.toolCallByIndex[index]
 	if tc == nil {
-		tc = &streamedToolCall{itemID: "fc_" + hexString(randomIDBytes(12))}
+		tc = &streamedToolCall{}
 		s.toolCallByIndex[index] = tc
 		s.toolCalls = append(s.toolCalls, tc)
 	}
@@ -328,30 +345,80 @@ func (s *ChatStreamToResponsesStream) appendToolCall(call chatStreamToolCall) {
 	if tc.callID == "" {
 		tc.callID = "call_" + hexString(randomIDBytes(12))
 	}
-	if !tc.announced {
-		tc.announced = true
-		tc.outputIndex = s.allocOutputIndex()
-		s.preamble()
-		s.pending.WriteString("event: response.output_item.added\n")
-		s.writeData(map[string]any{
-			"type": "response.output_item.added", "sequence_number": s.nextSeq(),
-			"output_index": tc.outputIndex,
-			"item": map[string]any{
-				"id": tc.itemID, "type": "function_call", "status": "in_progress",
-				"call_id": tc.callID, "name": tc.name, "arguments": "",
-			},
-		})
+	// When the request declared custom (freeform) tools, wait for the tool
+	// name before announcing the item: only then do we know whether this call
+	// is a custom_tool_call or a function_call.
+	if !tc.announced && (tc.name != "" || len(s.customTools) == 0) {
+		s.announceToolCall(tc)
 	}
 	if call.Function == nil || call.Function.Arguments == "" {
 		return
 	}
 	tc.args.WriteString(call.Function.Arguments)
+	if !tc.announced || tc.custom {
+		return
+	}
+	s.emitToolArgumentsDelta(tc, call.Function.Arguments)
+}
+
+// announceToolCall emits response.output_item.added for a tool call. Custom
+// tools become custom_tool_call items; everything else is a function_call.
+func (s *ChatStreamToResponsesStream) announceToolCall(tc *streamedToolCall) {
+	if tc.announced {
+		return
+	}
+	tc.announced = true
+	tc.custom = s.customTools != nil && s.customTools[strings.TrimSpace(tc.name)]
+	prefix := "fc_"
+	if tc.custom {
+		prefix = "ctc_"
+	}
+	tc.itemID = prefix + hexString(randomIDBytes(12))
+	tc.outputIndex = s.allocOutputIndex()
+	s.preamble()
+	s.pending.WriteString("event: response.output_item.added\n")
+	itemType := "function_call"
+	if tc.custom {
+		itemType = "custom_tool_call"
+	}
+	item := map[string]any{
+		"id": tc.itemID, "type": itemType, "status": "in_progress",
+		"call_id": tc.callID, "name": tc.name,
+	}
+	if tc.custom {
+		item["input"] = ""
+	} else {
+		item["arguments"] = ""
+	}
+	s.writeData(map[string]any{
+		"type": "response.output_item.added", "sequence_number": s.nextSeq(),
+		"output_index": tc.outputIndex,
+		"item":         item,
+	})
+	if !tc.custom && tc.args.Len() > tc.sentArgs {
+		// Arguments arrived before the name did; stream them now.
+		s.emitToolArgumentsDelta(tc, tc.args.String()[tc.sentArgs:])
+	}
+}
+
+func (s *ChatStreamToResponsesStream) emitToolArgumentsDelta(tc *streamedToolCall, delta string) {
+	if delta == "" {
+		return
+	}
+	tc.sentArgs += len(delta)
 	s.pending.WriteString("event: response.function_call_arguments.delta\n")
 	s.writeData(map[string]any{
 		"type": "response.function_call_arguments.delta", "sequence_number": s.nextSeq(),
 		"item_id": tc.itemID, "output_index": tc.outputIndex,
-		"delta": call.Function.Arguments,
+		"delta": delta,
 	})
+}
+
+func (s *ChatStreamToResponsesStream) customToolCallItem(tc *streamedToolCall, input, status string) map[string]any {
+	return map[string]any{
+		"id": tc.itemID, "type": "custom_tool_call", "status": status,
+		"call_id": tc.callID, "name": tc.name, "input": input,
+	}
 }
 
 func (s *ChatStreamToResponsesStream) allocOutputIndex() int {
@@ -434,6 +501,11 @@ func (s *ChatStreamToResponsesStream) finish() {
 		s.failStream("upstream stream ended before completion")
 		return
 	}
+	for _, tc := range s.toolCalls {
+		if !tc.announced {
+			s.announceToolCall(tc)
+		}
+	}
 	if !s.msgAnnounced && len(s.toolCalls) == 0 && !s.reasoningAnnounced {
 		// Nothing streamed at all: still emit the message shape so the
 		// document carries an output item (ChatToResponses does the same).
@@ -481,6 +553,23 @@ func (s *ChatStreamToResponsesStream) finish() {
 		items = append(items, outputItem{index: s.msgIndex, item: s.messageItem(outText, itemStatus)})
 	}
 	for _, tc := range s.toolCalls {
+		if tc.custom {
+			input := customToolInput(tc.args.String())
+			if input != "" {
+				s.pending.WriteString("event: response.custom_tool_call_input.delta\n")
+				s.writeData(map[string]any{
+					"type": "response.custom_tool_call_input.delta", "sequence_number": s.nextSeq(),
+					"item_id": tc.itemID, "output_index": tc.outputIndex, "delta": input,
+				})
+			}
+			s.pending.WriteString("event: response.custom_tool_call_input.done\n")
+			s.writeData(map[string]any{
+				"type": "response.custom_tool_call_input.done", "sequence_number": s.nextSeq(),
+				"item_id": tc.itemID, "output_index": tc.outputIndex, "input": input,
+			})
+			items = append(items, outputItem{index: tc.outputIndex, item: s.customToolCallItem(tc, input, itemStatus)})
+			continue
+		}
 		arguments := tc.args.String()
 		s.pending.WriteString("event: response.function_call_arguments.done\n")
 		s.writeData(map[string]any{
