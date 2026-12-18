@@ -36,6 +36,14 @@ type AnthropicToOpenAIStream struct {
 	// registers it, streamed tool input has nowhere to go.
 	tools         map[int]int
 	nextToolIndex int
+
+	// input usage announced on message_start (Anthropic puts input_tokens and
+	// cache counts there, then sends output_tokens alone on message_delta).
+	// Remembered so the terminal chunk still reports prompt_tokens/total_tokens
+	// to OpenAI clients instead of zeros.
+	promptTokens        int
+	cacheReadTokens     int
+	cacheCreationTokens int
 }
 
 // NewAnthropicToOpenAIStream wraps an Anthropic SSE body.
@@ -154,15 +162,23 @@ func (s *AnthropicToOpenAIStream) onMessageStart(payload map[string]any) {
 	// preserve the former so the usage tee can merge both snapshots.
 	var usage map[string]any
 	if rawUsage, ok := message["usage"].(map[string]any); ok {
-		prompt := intFromAny(rawUsage["input_tokens"])
-		if prompt > 0 {
+		if prompt := intFromAny(rawUsage["input_tokens"]); prompt > 0 {
+			s.promptTokens = prompt
 			usage = map[string]any{"prompt_tokens": prompt}
-			if cached := intFromAny(rawUsage["cache_read_input_tokens"]); cached > 0 {
-				usage["cache_read_tokens"] = cached
+		}
+		if cached := intFromAny(rawUsage["cache_read_input_tokens"]); cached > 0 {
+			s.cacheReadTokens = cached
+			if usage == nil {
+				usage = map[string]any{}
 			}
-			if created := intFromAny(rawUsage["cache_creation_input_tokens"]); created > 0 {
-				usage["cache_creation_tokens"] = created
+			usage["cache_read_tokens"] = cached
+		}
+		if created := intFromAny(rawUsage["cache_creation_input_tokens"]); created > 0 {
+			s.cacheCreationTokens = created
+			if usage == nil {
+				usage = map[string]any{}
 			}
+			usage["cache_creation_tokens"] = created
 		}
 	}
 	if !s.roleSent {
@@ -326,6 +342,12 @@ func (s *AnthropicToOpenAIStream) onMessageDelta(payload map[string]any) {
 	var usage map[string]any
 	if rawUsage, ok := payload["usage"].(map[string]any); ok {
 		prompt := intFromAny(rawUsage["input_tokens"])
+		if prompt == 0 {
+			// Anthropic's message_delta normally carries output_tokens only;
+			// fall back to the input side announced on message_start so the
+			// final chunk does not report prompt_tokens:0 / omit total_tokens.
+			prompt = s.promptTokens
+		}
 		completion := intFromAny(rawUsage["output_tokens"])
 		usage = map[string]any{
 			"prompt_tokens":     prompt,
@@ -335,10 +357,18 @@ func (s *AnthropicToOpenAIStream) onMessageDelta(payload map[string]any) {
 			usage["total_tokens"] = prompt + completion
 		}
 		// Pass cache accounting through for downstream usage metering.
-		if cached := intFromAny(rawUsage["cache_read_input_tokens"]); cached > 0 {
+		cached := intFromAny(rawUsage["cache_read_input_tokens"])
+		if cached == 0 {
+			cached = s.cacheReadTokens
+		}
+		if cached > 0 {
 			usage["cache_read_tokens"] = cached
 		}
-		if created := intFromAny(rawUsage["cache_creation_input_tokens"]); created > 0 {
+		created := intFromAny(rawUsage["cache_creation_input_tokens"])
+		if created == 0 {
+			created = s.cacheCreationTokens
+		}
+		if created > 0 {
 			usage["cache_creation_tokens"] = created
 		}
 	}

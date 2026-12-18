@@ -1,6 +1,7 @@
 package adapters_test
 
 import (
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -105,6 +106,64 @@ func TestAnthropicToOpenAIStreamCacheUsage(t *testing.T) {
 	}
 	if !strings.Contains(text, `"cache_creation_tokens":8`) {
 		t.Fatalf("missing cache_creation passthrough: %s", text)
+	}
+}
+
+func TestAnthropicToOpenAIStreamFinalUsageInheritsMessageStart(t *testing.T) {
+	// Anthropic announces input/cache usage on message_start and sends only
+	// output_tokens on message_delta. The terminal OpenAI chunk must still
+	// report the full prompt side (and total_tokens) to the client instead of
+	// prompt_tokens:0.
+	anthropicSSE := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_inherit","type":"message","role":"assistant","model":"claude-3-5","content":[],"usage":{"input_tokens":50,"cache_read_input_tokens":12,"cache_creation_input_tokens":8}}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+		"",
+		"event: message_delta",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+	stream := adapters.NewAnthropicToOpenAIStream(io.NopCloser(strings.NewReader(anthropicSSE)))
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var final map[string]any
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		payload := strings.TrimPrefix(line, "data: ")
+		if payload == "[DONE]" {
+			continue
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			t.Fatalf("bad chunk %q: %v", payload, err)
+		}
+		if usage, ok := chunk["usage"].(map[string]any); ok && usage["completion_tokens"] == float64(20) {
+			final = usage
+		}
+	}
+	if final == nil {
+		t.Fatalf("terminal usage chunk not found: %s", string(out))
+	}
+	if final["prompt_tokens"] != float64(50) {
+		t.Fatalf("terminal prompt_tokens = %v, want 50", final["prompt_tokens"])
+	}
+	if final["completion_tokens"] != float64(20) {
+		t.Fatalf("terminal completion_tokens = %v, want 20", final["completion_tokens"])
+	}
+	if final["total_tokens"] != float64(70) {
+		t.Fatalf("terminal total_tokens = %v, want 70", final["total_tokens"])
+	}
+	if final["cache_read_tokens"] != float64(12) || final["cache_creation_tokens"] != float64(8) {
+		t.Fatalf("terminal cache accounting not inherited: %v", final)
 	}
 }
 

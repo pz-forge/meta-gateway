@@ -4,6 +4,20 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.54.0] - 2026-12-18
+
+### Fixed
+
+- **Anthropic 上游流式翻译的终态 usage 丢失 prompt 侧计数**：Anthropic 协议把 `input_tokens` 与 `cache_read_input_tokens` / `cache_creation_input_tokens` 放在 `message_start`，`message_delta` 的 `usage` 通常只有 `output_tokens`。`internal/adapters/anthropic_stream.go` 在 `onMessageDelta` 里直接读 `payload.usage.input_tokens`，导致发给 OpenAI 兼容客户端的终态 chunk 变成 `"prompt_tokens":0` 且不输出 `total_tokens`（网关内部 usage tee 因 `mergeTokens` 跳过零值仍可正确计费，但客户端读终态 usage 统计 token/费用时是错的）。现在：
+  - `AnthropicToOpenAIStream` 记住 `message_start` 里的 `input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`；
+  - `onMessageDelta` 的 usage 缺 `input_tokens`/cache 计数时回填 `message_start` 的值，并在 prompt/completion 都已知时补 `total_tokens`；
+  - `onMessageStart` 不再要求 `input_tokens > 0` 才保留 cache 计数（仅有缓存计数的 start 也能透传）。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：NVIDIA-NeMo/Switchyard、theopenco/llmgateway、ferro-labs/ai-gateway、eliasbiondo/antirion、dvarahq/dvara-ai-gateway（冷门，10★）、wwwzhouhui/anyrouter2proxy（冷门）。Switchyard #1535「preserve streamed content block boundaries across tool calls」与我们 v4.53.0 的流式 tool call 索引重绑是同一类问题，验证了上一轮修复方向正确（我们已覆盖 Chat/Responses/Anthropic 三条流）；#1538「Responses 回放 reasoning item 给 Chat 上游时剔除 `encrypted_content`/`reasoning_details`」不适用（我们的 Responses→Chat 直接跳过 reasoning item）；#1531 的多调用用量归属、antirion 的预算护栏、llmgateway 的 provider 计费映射、ferro-labs 的插件钩子、dvara 的多租户配额评估后不纳入本轮。
+- 测试：新增 `TestAnthropicToOpenAIStreamFinalUsageInheritsMessageStart`；`go build ./...`、`go vet ./...`、`go test ./...`、`docsgen`、`staticcheck`、`deadcode` 全量通过。
+
 ## [v4.53.0] - 2026-12-18
 
 ### Fixed
