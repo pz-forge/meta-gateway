@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.40.0] - 2026-12-19
+
+### Fixed
+
+- **流内错误帧补数字状态码**：上游在 200 SSE 流开始后才失败时，会往流里补一个 `data: {"error":{...}}` 帧；aionrs 这类按数字 HTTP 状态（`error.code` / `error.status` / `body.code` / `body.status`，400–599）分类的客户端拿不到数字时，会把它归成不可重试的 `UNKNOWN_UPSTREAM_ERROR`。新增 `normalizeStreamErrorFrames`（挂在 `chat/completions` 的 SSE 链路上、DSML 守卫内侧）：只对「`error` 非空且没有数字型 code/status」的错误帧补 `"status": 502`（消息/类型里有明显限流线索给 429、超时线索给 504），`message` / `type` / 原 `code` / `param` 等字段原样保留；已带数字状态的错误帧、`"error": null`、非 JSON 事件以及所有其它事件逐字节透传。
+- **网关自己的断流错误帧同样补 `"status":502`**：`streamInterruptedSSEFrame` 由 `{"error":{"message":"upstream stream ended before completion","type":"server_error","code":"stream_interrupted","param":null}}` 增加数字 `status` 字段，让按数字状态分类的客户端把它归为可重试的上游网关错误而不是未知错误。
+- **测试**：`internal/proxy/stream_error_frame_test.go`（干净流逐字节不变、各类错误帧补状态、已带数字状态不动、string 型错误帧、CRLF、任意分块边界、未终止尾事件）；`internal/proxy/stream_error_integration_test.go` 复现 2026-12-18 事故帧型（上游 deltas + 无状态错误帧 → 下游 `error.status=502`、deltas 不变）；`httpapi` 断流帧测试补 `"status":502` 断言。
+
 ## [v4.39.1] - 2026-12-19
 
 ### Fixed

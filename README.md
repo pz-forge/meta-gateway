@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 108 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 109 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -127,6 +127,7 @@
 | v4.32.0 | **account_error 冷却整个渠道的所有 member + 不再计入连续失败（不自动禁用）**：account_error 是账号级失败，之前冷却只写到被命中的那一行 `route_members`（同渠道兄弟 member、其他 route 的 member 仍 `eligible:true`，下一个请求照样选回死账号再 403；生产 ch34 实锤 13:51→14:03、15:36→15:44）。新增 `RouteMemberStore.CoolByChannel` 把该 channel 所有 route 的所有 member 一起冷却（`fail_count` 沿用过期重置语义）；且 account_error 不再调 `recordChannelFailure`（不累 `consecutive_failures`、不触发 auto_disable 告警）——额度耗尽由 30m→24h 阶梯冷却兜底，恢复后自然回池，符合「降权不禁用」 |
 | v4.33.0 | **健康巡检降噪三件套**：① `probe_slow` 抖动去抖——Degraded ↔ Operational 需连续 2 次采样才翻转（Error 立即），不再因单次慢采样反复发「渠道性能降级/恢复」Telegram（24h 全站 138 次翻转、ch27 一家 57 次，29 段降级里 25 段只慢 1 次）；② `health_sweep` 的 job_runs 加最小样本门槛（`probed>=3` 才判 failed），不再出现「1 of 1 probes failed」把整轮标红；③ 清除单个 route member 健康时若其 `last_error=account_error`，顺带清同 channel 所有 account_error 成员（v4.32.0 全渠道冷却后点一次就能放出渠道） |
 | v4.34.0 | **model_change 告警指纹不再随 24h 窗口滚动**：指纹改用「全部 pending+confirmed removed 变更的渠道集合」（不看窗口），修复窗口滚动导致 `repeat_after_seconds=86400` 失效、同批渠道每小时重发（12-17 一天 13 轮 26 条，占当天全部告警）；顺带 `PruneSiteProbe` 清掉超期未刷新的 `site_probe_external` 陈旧快照（watchbot 403 后 122 行挂了一个多月还标 fresh） |
+| v4.40.0 | **流内错误帧补数字状态码**：chat/completions SSE 上游中途补的 `data: {"error":...}` 帧若没有数字型 code/status 就补 `"status":502`（限流线索→429、超时线索→504），其余字段原样；已带数字状态 / `error:null` / 非错误事件逐字节透传；网关自己的 `stream_interrupted` 断流帧也加 `"status":502`，按数字状态分类的客户端不再归成 UNKNOWN_UPSTREAM_ERROR |
 | v4.39.1 | **DSML 修复误伤：正文引用标记不再被截断**：触发判定从「出现标记」收紧为「出现真实 DSML 标签」（标记前为 `<`/`</` 且后接 ` invoke`/` parameter`/` calls`/` function_calls` 关键字，流式允许关键字前缀），跨 chunk 切分把 `<`/`</` 与标记前缀一起回握；修复 v4.39.0 把「解释 DSML 时引用标记」误判为泄露、导致回复在引用处截断的回归 |
 | v4.39.0 | **畸形 DSML tool-call 泄露修复（流式 + 非流式）**：新增 `internal/dsml` 包。上游模型偶发把 DSML 标记（`U+FF5C` 全角竖线）当正文写进 `content`/`reasoning_content`（含孤儿闭标签链、`finish_reason=stop` 无 `tool_calls`）时，`RepairCompletion` 解析完整 `invoke` 恢复标准 `tool_calls` + `finish_reason=tool_calls` 并只保留标记前散文；`NewStreamGuard` 跨 chunk 嗅探标记并在流末补发 tool_calls delta（无 invoke 则 stop 收尾），干净流逐字节原样透传；集成在聚合/合成/非流转换与 chat 流式，修复后空回复仍走 failover |
 | v4.38.0 | **出站丢弃空 text part + Chat↔Responses 保留 cache 控制内核**：① 对标 axonhub #3215，`ResponsesToChat` 多模态分支不再外泄 `{"type":"text","text":""}`，`ChatToAnthropicMessages` 不再生成空 text 块/`content:""`（空 assistant/空 user/无可用工具轮跳过），防严格上游 400；② 对标 new-api #8376，`responsesRequest` 加 `prompt_cache_options`，`ResponsesToChat` 从结构化缓存提示推导 chat 能表达的 `prompt_cache_retention`（`24h`/`in_memory`，`prompt_cache_options` 本体不外泄，explicit/prewarm/breakpoint 等忽略） |

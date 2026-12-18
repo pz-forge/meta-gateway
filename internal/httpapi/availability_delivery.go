@@ -125,8 +125,11 @@ func (b *observedBody) Read(data []byte) (int, error) {
 // without a protocol terminal signal (clean EOF after partial content, a
 // stalled upstream read, a dropped upstream). OpenAI-compatible SDKs raise an
 // in-stream {"error": ...} object as an exception, so the client learns the
-// answer is incomplete instead of treating the cut-off text as finished.
-var streamInterruptedSSEFrame = []byte(`data: {"error":{"message":"upstream stream ended before completion","type":"server_error","code":"stream_interrupted","param":null}}` + "\n\n")
+// answer is incomplete instead of treating the cut-off text as finished. The
+// numeric "status": 502 matters to clients that classify in-stream errors by
+// HTTP status (aionrs reads error.code/error.status, 400-599): without it the
+// frame falls into an unknown-upstream-error bucket that is never retried.
+var streamInterruptedSSEFrame = []byte(`data: {"error":{"message":"upstream stream ended before completion","type":"server_error","code":"stream_interrupted","status":502,"param":null}}` + "\n\n")
 
 // Record final delivery separately from attempts: a recovered failover is one
 // successful request, while a stream broken after HTTP 200 is not a success.

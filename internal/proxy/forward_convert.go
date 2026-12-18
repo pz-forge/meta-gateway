@@ -116,15 +116,16 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 		}
 	} else if convertible && in.clientStream {
 		// Reshape native/upstream SSE into the downstream contract (the composed
-		// adapter pivots through OpenAI SSE internally), then guard chat SSE
-		// against a malformed DSML tool call leaking through as plain text.
+		// adapter pivots through OpenAI SSE internally), then stamp a numeric
+		// status onto status-less error frames and guard chat SSE against a
+		// malformed DSML tool call leaking through as plain text.
 		result = wrapStreamBody(result, in.effectivePath, func() (io.ReadCloser, error) {
 			wrapped, wrapErr := in.adapter.WrapStream(in.effectivePath, result.Body)
 			if wrapErr != nil {
 				return nil, wrapErr
 			}
 			if in.effectivePath == "chat/completions" {
-				return dsml.NewStreamGuard(wrapped), nil
+				return dsml.NewStreamGuard(normalizeStreamErrorFrames(wrapped)), nil
 			}
 			return wrapped, nil
 		})

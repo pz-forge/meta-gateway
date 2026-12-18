@@ -49,6 +49,9 @@ func TestTruncatedSSEWithoutTerminalIsFailedWithErrorFrame(t *testing.T) {
 	if !strings.Contains(body, `"code":"stream_interrupted"`) {
 		t.Fatalf("stream error frame missing: %q", body)
 	}
+	if !strings.Contains(body, `"status":502`) {
+		t.Fatalf("stream error frame missing numeric status: %q", body)
+	}
 
 	var outcome, logOutcome string
 	if err := db.QueryRow(`SELECT outcome FROM route_request_outcomes WHERE request_id=?`, reqID).Scan(&outcome); err != nil {
