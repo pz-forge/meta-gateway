@@ -4,6 +4,13 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.58.1] - 2026-12-19
+
+### Fixed
+
+- **每日摘要在生产从未真正发出（v4.58.0 补漏）**：生产 `.env` 里 `ALERT_DAILY_SUMMARY_INTERVAL_SECONDS=0`，真实间隔（86400s）和 `daily_summary_enabled=true` 来自 DB，启动后由 `runtimeconfig.SetAlert` 再调用 `SetInterval` 设进来。v4.58.0 的定时器 arm 对「从未发过」仍等待一个完整间隔，而每小时一键更新会重新走一遍启动流程，24h 永远跑不到 —— 每日摘要和刚加的用量摘要实际上从没发出去过。现在 `arm()` 直接按 `dueIn(interval)` 定时：从未发送或距上次 ≥ 间隔 → 0，立即发首条并记录 `job_runs`，之后按周期发；距上次不足间隔则等剩余时间。
+- 测试：新增 `TestDailySummaryLaterEnableSendsFirstDigest`（初始 interval=0 不发送 → SetInterval(24h) 立即发首条 → 间隔内再 SetInterval 不重发）。
+
 ## [v4.58.0] - 2026-12-19
 
 ### Fixed

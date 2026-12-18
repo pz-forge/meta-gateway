@@ -223,13 +223,12 @@ func (s *DailySummary) Start() {
 			if interval <= 0 || s.db == nil || s.notifier == nil {
 				return
 			}
-			delay := s.dueIn(interval)
-			if delay <= 0 || s.lastSentAt().IsZero() {
-				// No prior run on record: wait a full interval instead of
-				// firing immediately when the loop is (re)armed.
-				delay = interval
-			}
-			timer = time.NewTimer(delay)
+			// A never-sent digest (or one whose interval elapsed while the
+			// process was down) is due right away; otherwise wait the
+			// remaining time. In production the interval only arrives through
+			// RuntimeConfig.SetAlert after startup (env is 0), so this is the
+			// path that actually arms the first real digest.
+			timer = time.NewTimer(s.dueIn(interval))
 			timerC = timer.C
 		}
 		arm()

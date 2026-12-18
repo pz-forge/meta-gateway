@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 127 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 128 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.58.1 | **补 v4.58.0：首次到期立即发**：生产 env 里 `ALERT_DAILY_SUMMARY_INTERVAL_SECONDS=0`、配置来自 DB，进程启动后 `SetAlert` 才把 86400s 设进来；v4.58.0 的 arm 对「从未发过」仍等满一个间隔，而每小时更新会不断重启，导致每日摘要实际上永远发不出去。现在 arm 直接按 `dueIn`（从未发送/已超过间隔 → 0）立刻触发首条摘要，之后按 24h 周期；新增 `TestDailySummaryLaterEnableSendsFirstDigest` 覆盖该路径 |
 | v4.58.0 | **每日摘要发送时间持久化（重启不再每小时补发）**：`DailySummary` 以前靠进程内 ticker 计间隔，且启用后每次进程启动立刻 `runOnce`；由于每小时巡检都会一键更新重启进程，`每日摘要` 实际上每次部署都被重发（一天好几条），「每日」语义形同虚设。现在把上次发送时间记进 `job_runs`（job=`daily_summary`，`GET /admin/jobs` 也能看到），启动时只有距上次发送 ≥ 间隔（或从未发过）才发送，loop 改成按剩余到期时间 arm 定时器（支持 SetInterval 重算），并删掉旧的 ticker 辅助 |
 | v4.57.0 | **每日摘要失败数改用真实请求日志统计**：v4.56.0 的用量摘要把「2xx/4xx/5xx」取自 `usage_records`，但该表只落可计费的 2xx 请求（生产 5807 条全是 200），失败数永远是 0，会把当天真实的失败请求藏掉。现在请求总数与失败数改用 `ProxyLogStore.FailRate(since)`（与 `request_fail_rate` 告警同口径：排除客户端 400/422 与 canceled），摘要行变成 `近24小时请求: N（失败 M）`；token/花费/缓存/耗时仍取 `usage_records` 汇总 |
 | v4.56.0 | **每日摘要新增近 24h 用量/花费/提示缓存命中摘要**：每日摘要（`alert_daily_summary_interval_seconds`，生产每天推 TG）此前只报渠道健康计数，看不出当天用了多少 token / 花了多少钱 / 提示缓存命中率。现在在渠道健康行后追加「近24小时请求（2xx/4xx/5xx）· Token（prompt/completion/合计）· 提示缓存命中%（读取 tokens）· 估算花费 · 成功请求平均耗时」，数据来自现有 `UsageStore.SummarySince`；窗口内无请求时不输出摘要段（不打印零值）。生产这些模型缓存读取占 prompt 约 88%，缓存失效会先体现在费用而非失败率上 |

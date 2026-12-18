@@ -170,3 +170,51 @@ func TestDailySummaryRestartRespectsSentTimestamp(t *testing.T) {
 		})
 	}
 }
+
+// Production boots with ALERT_DAILY_SUMMARY_INTERVAL_SECONDS=0 and gets the
+// real interval from the DB through SetAlert shortly after start. That arming
+// path must still send the first digest (never sent before) instead of waiting
+// a full interval that frequent deploys never reach.
+func TestDailySummaryLaterEnableSendsFirstDigest(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	summary := NewDailySummary(db, webhook.New(server.URL, 0), 0, false)
+	summary.now = func() time.Time { return now }
+	summary.Start()
+	time.Sleep(60 * time.Millisecond)
+	if got := atomic.LoadInt32(&hits); got != 0 {
+		t.Fatalf("disabled digest sent %d times at start", got)
+	}
+
+	summary.SetInterval(24 * time.Hour)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && atomic.LoadInt32(&hits) < 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("first digest not sent after interval armed: hits = %d", got)
+	}
+	// The send was recorded, so a later SetInterval inside the interval must
+	// not fire again.
+	if err := db.RecordJobRun(dailySummaryJobName, now.Add(-1*time.Minute), time.Second, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	summary.SetInterval(24 * time.Hour)
+	time.Sleep(100 * time.Millisecond)
+	summary.Stop()
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("digest re-sent inside interval: hits = %d", got)
+	}
+}
