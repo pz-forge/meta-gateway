@@ -141,3 +141,54 @@ func TestCanceledTruncatedSSEHasNoErrorFrame(t *testing.T) {
 		t.Fatalf("outcome = %s, want canceled", outcome)
 	}
 }
+
+// A duplicate-reasoning stream is truncated on purpose by the proxy guard so
+// the client retries (aionrs treats a missing terminator as a retryable
+// connection error). The delivery layer must not append the generic
+// stream_interrupted frame (its 502 would stop the retry) and must record the
+// attempt as failed with a diagnostic error_brief.
+func TestDuplicateReasoningStreamSkipsInterruptedFrameAndMarksFailed(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+
+	partial := "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"},\"finish_reason\":null}]}\n\n" +
+		": meta-gateway: duplicate reasoning content without tool calls; stream truncated for retry\n\n"
+	const reqID = "duplicate-reasoning"
+	logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: reqID, ChannelID: 8, MemberID: 9, RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.writeObservedUpstreamResult(rec, context.Background(),
+		proxy.Request{RequestID: reqID, Model: "alias", OpenAIPath: "chat/completions"},
+		&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+		&relay.Result{StatusCode: 200, StreamAnomaly: true, Body: io.NopCloser(strings.NewReader(partial))}, true, nil, nil, nil)
+
+	if got := rec.Body.String(); got != partial {
+		t.Fatalf("duplicate-reasoning stream body = %q, want unchanged partial (no error frame)", got)
+	}
+	if strings.Contains(rec.Body.String(), "stream_interrupted") {
+		t.Fatalf("generic stream_interrupted frame must be suppressed: %q", rec.Body.String())
+	}
+	var outcome, logOutcome, brief string
+	if err := db.QueryRow(`SELECT outcome FROM route_request_outcomes WHERE request_id=?`, reqID).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT completion_outcome, COALESCE(error_brief,'') FROM proxy_logs WHERE request_id=?`, reqID).Scan(&logOutcome, &brief); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "failed" || logOutcome != "failed" {
+		t.Fatalf("outcome=%s log=%s, want failed/failed", outcome, logOutcome)
+	}
+	if brief != "duplicate_reasoning_content" {
+		t.Fatalf("error_brief = %q, want duplicate_reasoning_content", brief)
+	}
+}

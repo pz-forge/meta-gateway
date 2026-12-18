@@ -56,6 +56,15 @@ type Result struct {
 	// upstream that strips usage would otherwise meter zero tokens, and the call
 	// would ride free.
 	PromptEstimate int
+	// StreamAnomaly reports that a streaming body was deliberately truncated
+	// by the proxy's duplicate-reasoning guard: an upstream answered with its
+	// reasoning copied into content and no tool calls, so the stream ends with
+	// no terminal event to make the client retry instead of accepting a fake
+	// final answer. The delivery layer must not append its own
+	// stream-interrupted error frame in that case (the client treats the missing
+	// terminator as a retryable connection error) and records the outcome as a
+	// failure. Set by the streaming guard while the body is read.
+	StreamAnomaly bool
 }
 
 // ChatCompletions forwards a /v1/chat/completions request to the given upstream.

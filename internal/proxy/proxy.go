@@ -51,6 +51,13 @@ var (
 	// upstream answered, so the failure is variant-scoped, and the request
 	// fails over instead of handing the client an empty reply.
 	ErrEmptyCompletion = errors.New("proxy: upstream answered 200 with an empty completion")
+	// ErrDuplicateReasoning marks a 2xx chat completion (or streaming turn)
+	// whose content is a verbatim copy of its own reasoning and which carries
+	// no tool calls: the upstream failed to translate its tool-call turn and
+	// returned the scratchpad as the final answer. Accepting it silently ends
+	// an agent turn with no tool action, so the attempt is treated as a
+	// retryable, member-scoped upstream fault.
+	ErrDuplicateReasoning = errors.New("proxy: upstream duplicated reasoning into content without tool calls")
 	// ErrPluginRejected marks a request a sidecar plugin's hook refused before
 	// it reached an upstream. It is a deliberate local decision, not an
 	// upstream fault: the request must not fail over to another channel.

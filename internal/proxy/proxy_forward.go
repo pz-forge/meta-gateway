@@ -824,7 +824,14 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					aggregateUpstreamStream: aggregateUpstreamStream,
 					synthesizeClientStream:  synthesizeClientStream,
 					clientStream:            req.Stream,
+					onDuplicateReasoning: func() {
+						log.Printf("proxy: duplicate reasoning content without tool calls request_id=%s channel_id=%d member_id=%d model=%s upstream_model=%s; truncated stream so the client retries", req.RequestID, candidate.Channel.ID, candidate.Member.ID, req.Model, effectiveModel)
+						s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, duplicateReasoningCooldown, "duplicate_reasoning", false)
+					},
 				})
+				if errors.Is(result.Err, ErrDuplicateReasoning) {
+					log.Printf("proxy: duplicate reasoning content without tool calls request_id=%s channel_id=%d member_id=%d model=%s upstream_model=%s; failing over to another candidate", req.RequestID, candidate.Channel.ID, candidate.Member.ID, req.Model, effectiveModel)
+				}
 				// Plugin response hook: a complete, non-streaming answer may be
 				// rewritten before the client sees it. Streaming answers keep their
 				// body as an open reader and are not offered (see HookResponse).
@@ -1066,7 +1073,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// latency sampling stay untouched so probe traffic never looks like
 			// real traffic to the bookkeeping. The console's 试调 is the same
 			// kind of call and is exempted the same way.
-			if !req.Probe && !req.Diagnostic {
+			// A duplicate-reasoning stream may already have tripped its guard
+			// while the peek prefix was read (the whole upstream answer can
+			// arrive in one burst). The guard recorded the member failure
+			// already; do not let success bookkeeping clear that cooldown, and
+			// do not bind a sticky session to the faulty channel.
+			if !result.StreamAnomaly && !req.Probe && !req.Diagnostic {
 				if err := s.db.RouteMember.RecordSuccess(candidate.Member.ID, s.now()); err != nil {
 					log.Printf("proxy: record success member_id=%d: %v", candidate.Member.ID, err)
 				}
@@ -1084,7 +1096,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// route that opted out of affinity (routes.sticky_session=false,
 			// or the global default off with no override) must not leave a
 			// binding behind for when it opts back in.
-			if stickyStore != nil && decision.StickyActive && sessionKey != "" && !pinnedUpstream(req) {
+			if stickyStore != nil && !result.StreamAnomaly && decision.StickyActive && sessionKey != "" && !pinnedUpstream(req) {
 				// A success on the channel already bound at selection time just
 				// extends the existing entry (and only if it is still live and
 				// unchanged — a late success after expiry, eviction or a
@@ -1120,7 +1132,9 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// Carry the prompt estimate along: if this 2xx comes back without a
 			// usage block, the relay handler bills the estimate instead of zero.
 			result.PromptEstimate = estimatedPromptTokens
-			s.clearModelCooldown(candidate.Member.ID, effectiveModel)
+			if !result.StreamAnomaly {
+				s.clearModelCooldown(candidate.Member.ID, effectiveModel)
+			}
 			return result, meta
 		}
 		// A dead request context (client gone, request deadline) or our own
@@ -1259,9 +1273,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				memberScopedFailure = false
 			case category == "stream_interrupted", category == "stream_error_frame":
 				memberScopedFailure = true
-			case errors.Is(result.Err, ErrEmptyCompletion):
+			case errors.Is(result.Err, ErrEmptyCompletion), errors.Is(result.Err, ErrDuplicateReasoning):
 				// An empty 2xx (body or stream) still speaks for this name's
 				// account — retire the variant, keep walking this channel.
+				// Duplicate-reasoning content is the same name-specific
+				// tool-call translation failure: retire only this member so a
+				// sibling variant on the channel can still answer.
 				memberScopedFailure = true
 			case result.Err == nil && result.StatusCode >= 400 &&
 				result.StatusCode != http.StatusUnauthorized && result.StatusCode != http.StatusForbidden:

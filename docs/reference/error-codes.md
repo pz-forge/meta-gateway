@@ -151,6 +151,7 @@
 | `adapter_request` | config |
 | `cancelled` | cancelled |
 | `content_blocked` | upstream_reject |
+| `duplicate_reasoning` | — |
 | `empty_response` | empty_response |
 | `invalid_url` | config |
 | `response_too_large` | server |
@@ -163,9 +164,11 @@
 
 上游返回非成功状态码时，分类不是固定字面量，而是 `upstream_status_` 加 HTTP 状态码（例如 `upstream_status_429`）。控制台的分类表里只显式列出了需要区别对待的几个，其余按前缀规则落到同一个错误类。
 
-## 两处一致
+## 需要处理的差集
 
-转发层产出的每一个分类都能在控制台分类表里找到对应项。这一节在出现差集之前不会列出任何内容，所以它空着就是好消息。
+转发层产出、但控制台分类表里**没有**对应项的分类。它们会落到通用兜底文案上，也就是操作员看不到具体原因。
+
+- `duplicate_reasoning`
 
 ## 控制台文案键覆盖
 

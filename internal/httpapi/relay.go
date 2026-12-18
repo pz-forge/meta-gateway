@@ -1186,6 +1186,8 @@ func writeUpstreamResult(w http.ResponseWriter, requestCtx context.Context, requ
 			writeError(w, http.StatusBadRequest, strings.TrimPrefix(result.Err.Error(), "proxy: "))
 		case errors.Is(result.Err, proxy.ErrModelTooLong):
 			writeError(w, http.StatusBadRequest, "model is too long")
+		case errors.Is(result.Err, proxy.ErrDuplicateReasoning):
+			writeError(w, http.StatusBadGateway, "upstream duplicated reasoning into content without tool calls")
 		case errors.Is(result.Err, context.Canceled):
 			if requestCtx != nil && requestCtx.Err() != nil {
 				return

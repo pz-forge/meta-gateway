@@ -157,7 +157,13 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		completed := tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil &&
 			body != nil && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal) &&
 			(!tracked.sniffSSE || terminal)
-		if completed {
+		// A duplicate-reasoning stream is truncated on purpose (no finish /
+		// [DONE]) so the client retries on another member; make sure the
+		// attempt is recorded as a failure even if the client hung up right
+		// after the guard dropped the fake content.
+		if result != nil && result.StreamAnomaly {
+			outcome = "failed"
+		} else if completed {
 			outcome = "ok"
 		} else if canceledErr {
 			outcome = "canceled"
@@ -201,11 +207,12 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			// like upstream faults in status charts. Once the delivery resolves as
 			// canceled, rewrite those rows to 499 (Client Closed Request) and mark
 			// the brief as client_canceled. Mid-stream cancels keep their 200.
+			streamAnomaly := result != nil && result.StreamAnomaly
 			_, err := h.db.Exec(`UPDATE proxy_logs
 				SET completion_outcome = ?, total_ms = ?,
-					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' ELSE error_brief END,
+					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' WHEN ? THEN 'duplicate_reasoning_content' ELSE error_brief END,
 					status = CASE WHEN ? = 'canceled' AND status >= 500 THEN 499 ELSE status END
-				WHERE id = ?`, outcome, totalMs, outcome, outcome, meta.AttemptLogID)
+				WHERE id = ?`, outcome, totalMs, outcome, streamAnomaly, outcome, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}
@@ -219,7 +226,8 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 	// OpenAI-compatible SDKs raise. Client cancels (ctx done / write error) are
 	// left alone — there is nobody to read the frame.
 	if stream && tracked.status >= 200 && tracked.status < 300 && !tracked.sawTerminal.Load() &&
-		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) {
+		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) &&
+		(result == nil || !result.StreamAnomaly) {
 		_, _ = tracked.Write(streamInterruptedSSEFrame)
 	}
 	return

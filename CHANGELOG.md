@@ -4,6 +4,15 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.42.0] - 2026-12-16
+
+### Fixed
+
+- **「thinking 复制进正文 + 工具调用丢失」兜底（流式 + 非流式）**：部分推理上游（实测渠道 17 的 `deepseek-v4.1-flash`）偶发把整段 `reasoning_content` 原样塞进 `content`、`finish_reason=stop` 且不带 `tool_calls`，客户端把这段「假正文」当正常回答，agent 回合就此停住、原本要执行的工具调用丢失。本轮按「成员级上游故障」处理并区分两条路径：
+  - **非流式 / 聚合流 / 合成流**：新增 `isDuplicateReasoningCompletion`（`content` 去空白后非空且等于 `reasoning_content`/`reasoning`、无 `tool_calls`/`function_call`、`finish_reason` 为空或 `stop`），命中即返回 `ErrDuplicateReasoning`（`duplicate_reasoning`）走既有 failover（member 级冷却、同站变体优先，轮询模式继续全候选走）；候选打光时返回 502 `upstream duplicated reasoning into content without tool calls`。修在 DSML `RepairCompletion` 之后，避免与 DSML 修复互相误伤。
+  - **流式（chat/completions SSE）**：新增 `duplicateReasoningGuard`（套在 DSML 守卫外侧）：推理 delta 仍实时下发（思考不受延迟），但正文 delta 在「与推理前缀仍匹配」期间先扣住；一旦正文分叉或出现 `tool_calls`（含 DSML 修复出的）就按原顺序吐出并放行后续；若流结束/`finish_reason=stop` 时仍是「正文 == 推理」且无工具调用，则丢弃扣住的假正文、`finish_reason` 帧与 `[DONE]`，只留一条 SSE 注释说明，让流以**无终止事件**结束——aionrs 会把它归为可重试的 `Connection` 错误且因为没收到正文/ToolUse（thinking 不算 answer 内容）判为 `FailedEmpty`，自动重发同请求（1s/2s 退避最多 2 次）；网关同时把该 member 冷却 5 分钟（不累计渠道自动禁用计数），重试即路由到其它成员，真正完成工具调用。流式守卫触发时置 `Result.StreamAnomaly`，投递层据此**不追加**通用 `stream_interrupted` 帧（其 502 会让客户端停止重试），并把本次尝试记为 `failed`、`error_brief=duplicate_reasoning_content`；若扣住期间 `StreamAnomaly` 已触发（整段回答一次性到达时可能在 peek 阶段就判完），成功路径的 `RecordSuccess`/sticky 绑定/member 冷却清理全部跳过，避免把刚记下的故障冷却清掉。
+- **测试**：`internal/proxy/duplicate_reasoning_test.go`（守卫截断、带 tool_calls 不误伤并保持正文在工具帧前、正文分叉放行、前缀匹配中途分叉顺序回放、无 finish 的 EOF 判定、`length` 不判、空白裁剪、无推理模型全透传、usage 帧保留、`isDuplicateReasoningCompletion` 边界，以及流式/非流式端到端集成测试：假正文不入客户端、无终止事件、thinking 仍实时下发、member 5 分钟冷却、非流式自动换 member）；`internal/httpapi` 测试验证异常流不改写正文、不追加 `stream_interrupted`、结果记 `failed` 且 `error_brief=duplicate_reasoning_content`。
+
 ## [v4.41.0] - 2026-12-16
 
 ### Added

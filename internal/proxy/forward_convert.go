@@ -31,6 +31,10 @@ type convertInput struct {
 	// clientStream is the DOWNSTREAM choice, which decides the response shape:
 	// the stream policy above may have made the upstream speak differently.
 	clientStream bool
+	// onDuplicateReasoning, when set, is invoked at most once if a streaming
+	// chat completion is cut short by the duplicate-reasoning guard. The call
+	// site uses it to log the anomaly and cool the faulty member.
+	onDuplicateReasoning func()
 }
 
 // convertSuccessBody rewrites the result of a 2xx attempt in place. Anything that
@@ -61,23 +65,33 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 			if in.effectivePath == "chat/completions" {
 				aggregated, _ = dsml.RepairCompletion(aggregated)
 			}
-			result.Body = io.NopCloser(bytes.NewReader(aggregated))
-			if result.Header == nil {
-				result.Header = make(http.Header)
+			if in.effectivePath == "chat/completions" && isDuplicateReasoningCompletion(aggregated) {
+				result = &relay.Result{StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: ErrDuplicateReasoning}
+			} else {
+				result.Body = io.NopCloser(bytes.NewReader(aggregated))
+				if result.Header == nil {
+					result.Header = make(http.Header)
+				}
+				result.Header.Set("Content-Type", "application/json")
 			}
-			result.Header.Set("Content-Type", "application/json")
 		}
 	} else if in.synthesizeClientStream {
 		raw, readErr := readResponseBody(result.Body, preserveBodyReadLimit)
 		_ = result.Body.Close()
 		var synthesized []byte
+		duplicate := false
 		if readErr == nil {
 			if in.effectivePath == "chat/completions" {
 				raw, _ = dsml.RepairCompletion(raw)
+				duplicate = isDuplicateReasoningCompletion(raw)
 			}
-			synthesized, readErr = synthesizeStreamFromCompletion(raw)
+			if !duplicate {
+				synthesized, readErr = synthesizeStreamFromCompletion(raw)
+			}
 		}
-		if readErr != nil {
+		if duplicate {
+			result = &relay.Result{StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: ErrDuplicateReasoning}
+		} else if readErr != nil {
 			result = &relay.Result{StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: fmt.Errorf("stream synthesis failed: %w", readErr)}
 		} else {
 			result.Body = io.NopCloser(bytes.NewReader(synthesized))
@@ -125,7 +139,13 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 				return nil, wrapErr
 			}
 			if in.effectivePath == "chat/completions" {
-				return dsml.NewStreamGuard(normalizeStreamErrorFrames(wrapped)), nil
+				guard := dsml.NewStreamGuard(normalizeStreamErrorFrames(wrapped))
+				return newDuplicateReasoningGuard(guard, func() {
+					result.StreamAnomaly = true
+					if in.onDuplicateReasoning != nil {
+						in.onDuplicateReasoning()
+					}
+				}), nil
 			}
 			return wrapped, nil
 		})
@@ -144,7 +164,17 @@ func convertSuccessBody(result *relay.Result, in convertInput) *relay.Result {
 			if in.effectivePath == "chat/completions" {
 				converted, _ = dsml.RepairCompletion(converted)
 			}
-			if in.effectivePath == "chat/completions" && isEmptyChatSuccess(converted) {
+			if in.effectivePath == "chat/completions" && isDuplicateReasoningCompletion(converted) {
+				// A completion whose final text is its own reasoning and carries
+				// no tool call is a failed tool-call turn, not an answer: fail
+				// over to another member instead of returning it as a success.
+				result = &relay.Result{
+					StatusCode: result.StatusCode,
+					Header:     result.Header,
+					LatencyMs:  result.LatencyMs,
+					Err:        ErrDuplicateReasoning,
+				}
+			} else if in.effectivePath == "chat/completions" && isEmptyChatSuccess(converted) {
 				// Empty-success check: a 2xx chat completion with no choices or an
 				// empty message is a silent upstream failure — fail over instead of
 				// returning emptiness. Runs after DSML repair so a response that was

@@ -1,0 +1,378 @@
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"strings"
+	"time"
+)
+
+// duplicateReasoningCooldown is how long a route member is cooled after it
+// answers with its reasoning copied into content and no tool calls. The client
+// (aionrs) retries a purely-reasoning stream automatically after ~1s, so this
+// window only has to keep that retry off the faulty member; five minutes also
+// spares the user a manual retry landing on the same flaky upstream.
+const duplicateReasoningCooldown = 5 * time.Minute
+
+// duplicateReasoningGuard is an SSE stream wrapper for chat/completions that
+// catches the "reasoning copied into content" upstream failure.
+//
+// Some reasoner upstreams occasionally emit a turn whose delta.content is a
+// verbatim copy of delta.reasoning_content, with finish_reason "stop" and no
+// tool_calls. The agent client treats that as a normal final answer: the turn
+// ends, the planned tool call is lost, and the user sees the thinking text
+// duplicated in the reply body.
+//
+// The guard streams reasoning deltas immediately (thinking stays live) but
+// withholds content frames while the accumulated content still matches the
+// reasoning prefix. If the content diverges, or tool_calls show up, the held
+// frames are flushed in order and the stream passes through untouched. If the
+// stream finishes with content == reasoning and no tool calls, the held
+// content, the finish frame and [DONE] are all dropped: the client sees an SSE
+// stream that ends without a terminal event. aionrs classifies that as a
+// retryable connection error whose outcome is FailedEmpty (thinking deltas do
+// not count as answer content) and re-sends the request, which the gateway
+// routes away from the cooled member. No fake text ever reaches the client.
+type duplicateReasoningGuard struct {
+	src       io.ReadCloser
+	onAnomaly func()
+
+	raw     []byte
+	out     []byte
+	eof     bool
+	readErr error
+	done    bool
+
+	reasoning strings.Builder
+	content   strings.Builder
+	held      [][]byte
+
+	hasToolCalls bool
+	disabled     bool // pass every frame through: no longer a candidate for the copy check
+	decided      bool // a finish frame was evaluated (or the stream is finished)
+	anomaly      bool
+}
+
+func newDuplicateReasoningGuard(src io.ReadCloser, onAnomaly func()) io.ReadCloser {
+	return &duplicateReasoningGuard{src: src, onAnomaly: onAnomaly}
+}
+
+func (g *duplicateReasoningGuard) Close() error {
+	return g.src.Close()
+}
+
+func (g *duplicateReasoningGuard) Read(p []byte) (int, error) {
+	for len(g.out) == 0 {
+		if g.done {
+			if g.readErr != nil {
+				err := g.readErr
+				g.readErr = nil
+				return 0, err
+			}
+			return 0, io.EOF
+		}
+		if g.eof {
+			if g.readErr != nil {
+				err := g.readErr
+				g.readErr = nil
+				return 0, err
+			}
+			g.finish()
+			continue
+		}
+		buf := make([]byte, 32*1024)
+		k, err := g.src.Read(buf)
+		if k > 0 {
+			g.raw = append(g.raw, buf[:k]...)
+			g.drain(false)
+		}
+		if err != nil {
+			if err == io.EOF {
+				g.eof = true
+				g.drain(true)
+			} else {
+				g.eof = true
+				g.readErr = err
+			}
+		}
+	}
+	k := copy(p, g.out)
+	g.out = g.out[k:]
+	return k, nil
+}
+
+// finish runs the end-of-stream decision when the upstream closed without
+// sending [DONE] (or without a finish frame).
+func (g *duplicateReasoningGuard) finish() {
+	if !g.decided {
+		if g.duplicateReasoning(pendingFinishReason) {
+			g.triggerAnomaly()
+			return
+		}
+		g.flushHeld()
+	}
+	g.done = true
+}
+
+// pendingFinishReason stands for a missing finish_reason at end of stream.
+const pendingFinishReason = ""
+
+func (g *duplicateReasoningGuard) drain(final bool) {
+	for {
+		idx, sepLen := sseEventBoundary(g.raw)
+		if idx < 0 {
+			break
+		}
+		event := g.raw[:idx]
+		sep := g.raw[idx : idx+sepLen]
+		g.processEvent(event, sep)
+		g.raw = g.raw[idx+sepLen:]
+		if g.done {
+			g.raw = nil
+			return
+		}
+	}
+	if final && len(g.raw) > 0 {
+		g.processEvent(g.raw, nil)
+		g.raw = nil
+	}
+}
+
+func (g *duplicateReasoningGuard) emit(raw []byte) {
+	g.out = append(g.out, raw...)
+}
+
+func (g *duplicateReasoningGuard) flushHeld() {
+	for _, raw := range g.held {
+		g.emit(raw)
+	}
+	g.held = nil
+}
+
+func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
+	rawEvent := make([]byte, 0, len(event)+len(sep))
+	rawEvent = append(rawEvent, event...)
+	rawEvent = append(rawEvent, sep...)
+
+	if g.decided {
+		g.emit(rawEvent)
+		return
+	}
+	payload, ok := singleDataPayload(event)
+	if !ok {
+		g.emit(rawEvent)
+		return
+	}
+	if payload == "[DONE]" {
+		if g.duplicateReasoning(pendingFinishReason) {
+			g.triggerAnomaly()
+			return
+		}
+		g.flushHeld()
+		g.emit(rawEvent)
+		g.decided = true
+		return
+	}
+
+	var chunk dupReasoningChunk
+	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		g.emit(rawEvent)
+		return
+	}
+	if len(chunk.Choices) != 1 {
+		// Usage-only chunks (choices: []) carry no content; multi-choice
+		// streams are outside the guard's contract, so stop intercepting.
+		if len(chunk.Choices) == 0 {
+			g.emit(rawEvent)
+			return
+		}
+		g.disabled = true
+		g.flushHeld()
+		g.emit(rawEvent)
+		return
+	}
+	choice := chunk.Choices[0]
+	finishReason := ""
+	if choice.FinishReason != nil {
+		finishReason = *choice.FinishReason
+	}
+
+	delta := choice.Delta
+	contentPiece := jsonRawString(delta.Content)
+	reasoningPiece := delta.ReasoningContent
+	if reasoningPiece == "" {
+		reasoningPiece = delta.Reasoning
+	}
+	toolPresent := jsonRawPresent(delta.ToolCalls) || jsonRawPresent(delta.FunctionCall)
+
+	if reasoningPiece != "" {
+		g.reasoning.WriteString(reasoningPiece)
+	}
+	if toolPresent {
+		g.hasToolCalls = true
+		// A turn that carries tool calls is a successful agent step even if
+		// its content copies the reasoning: release any held content ahead of
+		// the tool frame and stop intercepting this stream.
+		g.disabled = true
+	}
+	if contentPiece != "" && !g.disabled {
+		g.content.WriteString(contentPiece)
+		if g.hasToolCalls || strings.TrimSpace(g.reasoning.String()) == "" || !duplicatePrefixCompatible(g.content.String(), g.reasoning.String()) {
+			g.disabled = true
+		}
+	}
+
+	if finishReason != "" {
+		g.decided = true
+		if g.duplicateReasoning(finishReason) {
+			g.triggerAnomaly()
+			return
+		}
+		g.flushHeld()
+		g.emit(rawEvent)
+		return
+	}
+
+	if g.disabled {
+		g.flushHeld()
+		g.emit(rawEvent)
+		return
+	}
+
+	if contentPiece != "" {
+		// Still compatible with (a prefix of) the reasoning: hold this frame
+		// until the stream proves whether it is a verbatim copy or a real
+		// answer.
+		g.held = append(g.held, rawEvent)
+		return
+	}
+
+	// Reasoning-only (or metadata) frame. If a held content prefix no longer
+	// matches the grown reasoning, release the held text before this frame so
+	// order is preserved.
+	if len(g.held) > 0 && reasoningPiece != "" && !duplicatePrefixCompatible(g.content.String(), g.reasoning.String()) {
+		g.disabled = true
+		g.flushHeld()
+	}
+	g.emit(rawEvent)
+}
+
+func (g *duplicateReasoningGuard) duplicateReasoning(finishReason string) bool {
+	if g.disabled || g.hasToolCalls {
+		return false
+	}
+	if finishReason != "" && finishReason != "stop" {
+		return false
+	}
+	c := strings.TrimSpace(g.content.String())
+	r := strings.TrimSpace(g.reasoning.String())
+	return c != "" && r != "" && c == r
+}
+
+func (g *duplicateReasoningGuard) triggerAnomaly() {
+	if g.anomaly {
+		return
+	}
+	g.anomaly = true
+	g.decided = true
+	g.done = true
+	g.held = nil
+	// An SSE comment carries the diagnosis for humans/logs without giving
+	// clients a terminal event: aionrs turns the missing terminator into a
+	// retryable Connection error and re-sends the request.
+	g.out = append(g.out, []byte(": meta-gateway: duplicate reasoning content without tool calls; stream truncated for retry\n\n")...)
+	if g.onAnomaly != nil {
+		g.onAnomaly()
+	}
+}
+
+type dupReasoningChunk struct {
+	Choices []dupReasoningChoice `json:"choices"`
+}
+
+type dupReasoningChoice struct {
+	FinishReason *string           `json:"finish_reason"`
+	Delta        dupReasoningDelta `json:"delta"`
+}
+
+type dupReasoningDelta struct {
+	Content          json.RawMessage `json:"content"`
+	ReasoningContent string          `json:"reasoning_content"`
+	Reasoning        string          `json:"reasoning"`
+	ToolCalls        json.RawMessage `json:"tool_calls"`
+	FunctionCall     json.RawMessage `json:"function_call"`
+}
+
+// duplicatePrefixCompatible reports whether content could still end up equal
+// to reasoning: after trimming surrounding whitespace, one must be a prefix of
+// the other.
+func duplicatePrefixCompatible(content, reasoning string) bool {
+	c := strings.TrimSpace(content)
+	r := strings.TrimSpace(reasoning)
+	if c == "" {
+		return true
+	}
+	return strings.HasPrefix(c, r) || strings.HasPrefix(r, c)
+}
+
+func jsonRawString(raw json.RawMessage) string {
+	s := bytes.TrimSpace(raw)
+	if len(s) == 0 || s[0] != '"' {
+		return ""
+	}
+	var out string
+	if json.Unmarshal(s, &out) != nil {
+		return ""
+	}
+	return out
+}
+
+func jsonRawPresent(raw json.RawMessage) bool {
+	s := bytes.TrimSpace(raw)
+	if len(s) == 0 {
+		return false
+	}
+	switch string(s) {
+	case "null", "[]", "{}", `""`:
+		return false
+	}
+	return true
+}
+
+// isDuplicateReasoningCompletion inspects a non-streaming chat/completions
+// JSON body for the same failure the streaming guard catches. It returns true
+// only when the single choice has no tool calls, finishes normally (or has no
+// finish_reason) and its trimmed content is non-empty and identical to the
+// trimmed reasoning it carries.
+func isDuplicateReasoningCompletion(raw []byte) bool {
+	var body struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content          json.RawMessage `json:"content"`
+				ReasoningContent string          `json:"reasoning_content"`
+				Reasoning        string          `json:"reasoning"`
+				ToolCalls        json.RawMessage `json:"tool_calls"`
+				FunctionCall     json.RawMessage `json:"function_call"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(raw, &body) != nil || len(body.Choices) != 1 {
+		return false
+	}
+	choice := body.Choices[0]
+	if choice.FinishReason != "" && choice.FinishReason != "stop" {
+		return false
+	}
+	if jsonRawPresent(choice.Message.ToolCalls) || jsonRawPresent(choice.Message.FunctionCall) {
+		return false
+	}
+	content := strings.TrimSpace(jsonRawString(choice.Message.Content))
+	reasoning := choice.Message.ReasoningContent
+	if reasoning == "" {
+		reasoning = choice.Message.Reasoning
+	}
+	reasoning = strings.TrimSpace(reasoning)
+	return content != "" && reasoning != "" && content == reasoning
+}
