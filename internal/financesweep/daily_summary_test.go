@@ -42,6 +42,23 @@ func TestDailySummaryIncludesUsageDigest(t *testing.T) {
 	seed("in-2", 500, 50, 0, 500, 0, now.Add(-3*time.Hour))
 	seed("old-1", 99999, 9999, 9999, 200, 99, now.Add(-72*time.Hour))
 
+	// usage_records only stores billable requests, so failure counts must come
+	// from proxy_logs: one good request, one 502, plus an out-of-window 502.
+	seedLog := func(requestID string, status int, brief string, createdAt time.Time) {
+		t.Helper()
+		if _, err := db.Exec(
+			`INSERT INTO proxy_logs (request_id, channel_id, model, status, error_brief, completion_outcome, created_at)
+			 VALUES (?, 8, 'alias', ?, ?, ?, ?)`,
+			requestID, status, brief, map[bool]string{true: "ok", false: "failed"}[status < 400],
+			createdAt.UTC().Format("2006-01-02 15:04:05"),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLog("log-ok", 200, "", now.Add(-1*time.Hour))
+	seedLog("log-bad", 502, "upstream_status_502", now.Add(-2*time.Hour))
+	seedLog("log-old", 502, "upstream_status_502", now.Add(-72*time.Hour))
+
 	var got struct {
 		Title   string `json:"title"`
 		Message string `json:"message"`
@@ -61,7 +78,7 @@ func TestDailySummaryIncludesUsageDigest(t *testing.T) {
 		t.Fatalf("title = %q", got.Title)
 	}
 	for _, want := range []string{
-		"近24小时请求: 2（2xx 1 · 4xx 0 · 5xx 1）",
+		"近24小时请求: 2（失败 1）",
 		"Token: prompt 1500 · completion 150 · 合计 1650",
 		"提示缓存命中: 53.3%（读取 800 tokens）",
 		"估算花费: $0.1200",

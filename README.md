@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 125 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 126 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.57.0 | **每日摘要失败数改用真实请求日志统计**：v4.56.0 的用量摘要把「2xx/4xx/5xx」取自 `usage_records`，但该表只落可计费的 2xx 请求（生产 5807 条全是 200），失败数永远是 0，会把当天真实的失败请求藏掉。现在请求总数与失败数改用 `ProxyLogStore.FailRate(since)`（与 `request_fail_rate` 告警同口径：排除客户端 400/422 与 canceled），摘要行变成 `近24小时请求: N（失败 M）`；token/花费/缓存/耗时仍取 `usage_records` 汇总 |
 | v4.56.0 | **每日摘要新增近 24h 用量/花费/提示缓存命中摘要**：每日摘要（`alert_daily_summary_interval_seconds`，生产每天推 TG）此前只报渠道健康计数，看不出当天用了多少 token / 花了多少钱 / 提示缓存命中率。现在在渠道健康行后追加「近24小时请求（2xx/4xx/5xx）· Token（prompt/completion/合计）· 提示缓存命中%（读取 tokens）· 估算花费 · 成功请求平均耗时」，数据来自现有 `UsageStore.SummarySince`；窗口内无请求时不输出摘要段（不打印零值）。生产这些模型缓存读取占 prompt 约 88%，缓存失效会先体现在费用而非失败率上 |
 | v4.55.0 | **流中断错误帧按下游协议输出**：上游流被截断（没收到 `finish_reason`/`[DONE]`/`message_stop`/`response.completed`）时，网关补发的错误帧此前固定是 OpenAI chat 形状的 `data: {"error":...}`。对 `/v1/messages`（Anthropic）客户端该帧被 SDK 忽略——缺 `event: error` 和 `{"type":"error","error":{...}}` 信封；对 `/v1/responses` 客户端也不是合法错误事件（应为 `event: error` + `type/code/message/param`）。现在按客户端协议选帧：Anthropic→`event: error`+`{"type":"error","error":{"type":"api_error",...}}`，Responses→`event: error`+`{"type":"error","code":"stream_interrupted",...}`，chat/completions 保持原帧；翻译路径（OpenAI→Anthropic、Chat→Responses）本就会发各自协议的 failed 事件，不受影响 |
 | v4.54.0 | **Anthropic→OpenAI 流式终态 usage 继承 message_start 输入侧**：Anthropic 流只在 `message_start` 里带 `input_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`，`message_delta` 通常只给 `output_tokens`。此前翻译成 OpenAI 流时，终态 chunk 的 usage 会写成 `prompt_tokens:0` 且缺 `total_tokens`（本地 tee 因零值跳过合并仍能正确计费，但下游客户端看到的终态用量是残的）。现在翻译器记住 `message_start` 的 prompt/cache 计数，`message_delta` 缺省时回填并补 `total_tokens`；`message_start` 仅有 cache 计数（prompt=0）时也不再丢弃 |

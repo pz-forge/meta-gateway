@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.57.0] - 2026-12-19
+
+### Fixed
+
+- **每日摘要的失败请求数恒为 0**：v4.56.0 用量摘要里的「近24小时请求（2xx/4xx/5xx）」取自 `usage_records`，但该表只写入可计费的 2xx 请求（生产 7 天 5807 条全部 status=200），4xx/5xx 计数结构性永远是 0，当天真实的失败请求被藏掉。现在：
+  - 请求总数和失败数改用 `ProxyLogStore.FailRate(since)`，与 `request_fail_rate` 告警/控制台口径一致（排除客户端 400/422 与客户端取消）；
+  - 摘要行改为 `近24小时请求: N（失败 M）`；
+  - token、花费、提示缓存命中率、平均耗时仍来自 `UsageStore.SummarySince`。
+- 测试：`TestDailySummaryIncludesUsageDigest` 增补 proxy_logs 种子（1 条 200 + 1 条 502 + 1 条 72h 前 502），断言摘要为 `近24小时请求: 2（失败 1）` 且旧数据不泄漏。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：OctaFuse/octafuse-gateway（#378 无空格/多行 SSE 数据解析、流式断连计费——我们 `data:` 解析已兼容无空格，多行 data 上游无实例且生产实测无缺口，放弃）、omarluq/cc-relay（TPM/RPM 限流我们不做）、Menci/Floway（serverless 网关，无新增缺口）、ArtificialAnalysis/Tokedex（模型基准指纹，不适用）、kiss-kedaya/chanshui（冷门 45★，网关审计/模型指纹归因，评估不适用）、lazu-ai/lazu（#382 first-output/idle 分开超时——我们已有首字节超时 + 流内 idle 超时；#377 无 index 并行 tool delta 归因——生产实测主渠道 tool_calls 带正常 index 0/1，放弃）。
+- 全量校验：`gofmt / go build / go vet / go test ./... / docsgen / staticcheck / deadcode` 全部通过。
+
 ## [v4.56.0] - 2026-12-19
 
 ### Added

@@ -324,8 +324,15 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	if usage, err := db.Usage.SummarySince(store.UsageScope{}, &since); err != nil {
 		log.Printf("alert: daily summary usage: %v", err)
 	} else if usage.RequestCount > 0 {
-		lines = append(lines, fmt.Sprintf("近24小时请求: %d（2xx %d · 4xx %d · 5xx %d）",
-			usage.RequestCount, usage.OkCount, usage.ClientErrorCount, usage.ServerErrorCount))
+		// usage_records only holds billable (2xx, metered) requests, so its
+		// status breakdown always reads 0 failures. Request and failure counts
+		// come from proxy_logs instead — the same source as the
+		// request_fail_rate alert — so the digest matches the console.
+		reqCount, failCount := db.ProxyLog.FailRate(since)
+		if reqCount == 0 {
+			reqCount = int(usage.RequestCount)
+		}
+		lines = append(lines, fmt.Sprintf("近24小时请求: %d（失败 %d）", reqCount, failCount))
 		lines = append(lines, fmt.Sprintf("Token: prompt %d · completion %d · 合计 %d",
 			usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens))
 		if usage.PromptTokens > 0 {
