@@ -601,3 +601,194 @@ func TestChatStreamToResponsesStreamTruncatedEmitsFailed(t *testing.T) {
 		t.Fatalf("truncated stream should emit response.failed with stream_disconnected:\n%s", events)
 	}
 }
+
+func TestResponsesToChatMergesParallelFunctionCalls(t *testing.T) {
+	// Parallel calls arrive as separate function_call items. They must fold
+	// into one assistant tool_calls turn that is followed directly by the tool
+	// messages: one assistant message per call left the first tool_calls turn
+	// followed by another assistant message (chat 400) and turned into a
+	// tool_use with no immediate tool_result after Anthropic translation.
+	body := []byte(`{"model":"m","input":[
+		{"type":"message","role":"user","content":[{"type":"input_text","text":"weather in two cities?"}]},
+		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking both"}]},
+		{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"tokyo\"}"},
+		{"type":"function_call","call_id":"call_2","name":"get_weather","arguments":"{\"city\":\"osaka\"}"},
+		{"type":"function_call_output","call_id":"call_1","output":"sunny"},
+		{"type":"function_call_output","call_id":"call_2","output":"rain"}
+	]}`)
+	converted, err := ResponsesToChat(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chat struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			Content    string `json:"content"`
+			ToolCallID string `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID       string `json:"id"`
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.Messages) != 4 {
+		t.Fatalf("expected user, assistant(2 tool_calls), tool, tool = 4 messages, got %d: %s", len(chat.Messages), converted)
+	}
+	asst := chat.Messages[1]
+	if asst.Role != "assistant" || asst.Content != "checking both" || len(asst.ToolCalls) != 2 {
+		t.Fatalf("parallel calls were not folded into one assistant turn: %+v", asst)
+	}
+	if asst.ToolCalls[0].ID != "call_1" || asst.ToolCalls[1].ID != "call_2" ||
+		asst.ToolCalls[0].Function.Name != "get_weather" || asst.ToolCalls[1].Function.Name != "get_weather" {
+		t.Fatalf("tool_calls wrong: %+v", asst.ToolCalls)
+	}
+	if chat.Messages[2].Role != "tool" || chat.Messages[2].ToolCallID != "call_1" ||
+		chat.Messages[3].Role != "tool" || chat.Messages[3].ToolCallID != "call_2" {
+		t.Fatalf("tool results must directly follow the tool_calls turn: %+v", chat.Messages[2:])
+	}
+}
+
+func TestResponsesToChatParallelCallsWithoutAssistantProse(t *testing.T) {
+	body := []byte(`{"model":"m","input":[
+		{"type":"message","role":"user","content":"go"},
+		{"type":"function_call","call_id":"c1","name":"a","arguments":"{}"},
+		{"type":"function_call","call_id":"c2","name":"b","arguments":"{}"},
+		{"type":"function_call_output","call_id":"c1","output":"1"},
+		{"type":"function_call_output","call_id":"c2","output":"2"}
+	]}`)
+	converted, err := ResponsesToChat(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chat struct {
+		Messages []struct {
+			Role      string `json:"role"`
+			ToolCalls []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(converted, &chat); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.Messages) != 4 || chat.Messages[1].Role != "assistant" || len(chat.Messages[1].ToolCalls) != 2 {
+		t.Fatalf("expected one folded assistant tool_calls turn: %s", converted)
+	}
+}
+
+func TestChatToResponsesMarksTruncatedFinishIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		finish string
+		reason string
+	}{
+		{"length", "max_output_tokens"},
+		{"content_filter", "content_filter"},
+	} {
+		chat := `{"id":"chatcmpl-t","created":1,"model":"m","choices":[{"index":0,"finish_reason":"` + tc.finish +
+			`","message":{"role":"assistant","content":"partial"}}]}`
+		converted, err := ChatToResponses([]byte(chat))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Status            string `json:"status"`
+			IncompleteDetails struct {
+				Reason string `json:"reason"`
+			} `json:"incomplete_details"`
+			Output []struct {
+				Status string `json:"status"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(converted, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Status != "incomplete" || doc.IncompleteDetails.Reason != tc.reason {
+			t.Fatalf("%s: status=%q reason=%q (%s)", tc.finish, doc.Status, doc.IncompleteDetails.Reason, converted)
+		}
+		if len(doc.Output) == 0 || doc.Output[0].Status != "incomplete" {
+			t.Fatalf("%s: output item status must be incomplete: %+v", tc.finish, doc.Output)
+		}
+	}
+}
+
+func TestChatStreamToResponsesStreamLengthEmitsIncomplete(t *testing.T) {
+	source := "data: {\"id\":\"cmpl-l\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-l\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cut off\"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-l\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	wrapped := NewChatStreamToResponsesStream(io.NopCloser(strings.NewReader(source)))
+	defer wrapped.Close()
+
+	var out strings.Builder
+	buf := make([]byte, 4096)
+	for {
+		n, err := wrapped.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if err != nil {
+			break
+		}
+	}
+	events := out.String()
+	if !strings.Contains(events, "event: response.incomplete") ||
+		!strings.Contains(events, `"type":"response.incomplete"`) {
+		t.Fatalf("finish_reason=length must end with response.incomplete:\n%s", events)
+	}
+	if strings.Contains(events, "event: response.completed") || strings.Contains(events, `"type":"response.completed"`) {
+		t.Fatalf("length-truncated stream must not report response.completed:\n%s", events)
+	}
+	if !strings.Contains(events, `"status":"incomplete"`) || !strings.Contains(events, `"reason":"max_output_tokens"`) {
+		t.Fatalf("missing incomplete status/reason:\n%s", events)
+	}
+}
+
+func TestResponsesTranslationKeepsUsageDetails(t *testing.T) {
+	chat := `{"id":"chatcmpl-u","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":3}}}`
+	converted, err := ChatToResponses([]byte(chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Usage struct {
+			InputDetails struct {
+				Cached int `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
+			OutputDetails struct {
+				Reasoning int `json:"reasoning_tokens"`
+			} `json:"output_tokens_details"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(converted, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Usage.InputDetails.Cached != 4 || doc.Usage.OutputDetails.Reasoning != 3 {
+		t.Fatalf("non-stream usage details lost: %s", converted)
+	}
+
+	source := "data: {\"id\":\"cmpl-u\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: {\"id\":\"cmpl-u\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens_details\":{\"reasoning_tokens\":3}}}\n\n" +
+		"data: [DONE]\n\n"
+	wrapped := NewChatStreamToResponsesStream(io.NopCloser(strings.NewReader(source)))
+	defer wrapped.Close()
+	var out strings.Builder
+	buf := make([]byte, 4096)
+	for {
+		n, err := wrapped.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if err != nil {
+			break
+		}
+	}
+	events := out.String()
+	if !strings.Contains(events, `"cached_tokens":4`) || !strings.Contains(events, `"reasoning_tokens":3`) {
+		t.Fatalf("stream usage details lost:\n%s", events)
+	}
+}

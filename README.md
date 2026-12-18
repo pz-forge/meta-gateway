@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 112 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 113 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.44.0 | **Responses 并行工具调用合并 + 截断标记 incomplete + usage 明细**：① `responsesInputToMessages` 把相邻 `function_call` 折叠进同一 assistant 消息的 `tool_calls`（并行调用不再拆成多个 assistant turn，chat 上游不再 400、Anthropic 不再缺紧邻 `tool_result`）；`role:"tool"` message 带 `tool_call_id`。② `finish_reason: length/content_filter` → Responses `status:"incomplete"` + `incomplete_details`（`max_output_tokens` / `content_filter`），输出 item 同步 `incomplete`，流式改发 `response.incomplete`（不再 `response.completed`）。③ 新增 `chatUsageToResponsesUsage`：流式/非流统一 output usage 形状，保留 `cached_tokens` 与 `reasoning_tokens` 明细。④ Anthropic `stop_reason:"refusal"` → `finish_reason:"content_filter"`。⑤ 上下文估算 data URI 正则支持 `;BASE64` 大小写与 URL-safe base64（`-_`） |
 | v4.43.0 | **翻译层流完整性 + reasoning 透传 + SOCKS5 代理**：① Responses 翻译不再丢 reasoning（`ChatToResponses` 输出 reasoning item；`ChatStreamToResponsesStream` 发 `response.reasoning_summary_*` 事件），工具轮也不再吞正文；Anthropic → OpenAI 非流/流把 `thinking` 转成 `reasoning_content`。② 译流不再伪造完成：Responses 流截断改发 `response.failed`；Anthropic/Gemini → OpenAI 截断不再补 `[DONE]`（交给投递层追加带 `status:502` 的 `stream_interrupted` 帧并记 `failed`）；OpenAI → Anthropic 截断/流内错误帧改发 Anthropic `event: error`，不再合成 `message_stop`；Anthropic 流内 `error` 事件转 OpenAI 错误帧（不再被吞成 `[DONE]`）。③ 投递层识别 `response.failed` / `"type":"error"` / `"error":{` 协议失败事件：记 `failed`、不重复追加 `stream_interrupted`。④ `convertSuccessBody` 翻译分支补上 chat 守卫（`normalizeStreamErrorFrames` + DSML `StreamGuard` + `duplicateReasoningGuard`；非流 `RepairCompletion` + `isDuplicateReasoningCompletion`），Responses/Anthropic 客户端经过 chat 翻译也能命中 v4.42.0 兜底。⑤ 出站代理支持 `socks5://` / `socks5h://`（可带 userinfo 认证，代理跳同样过主机/IP 白名单；参考 tbphp/gpt-load #1044） |
 | v4.42.0 | **「thinking 复制进正文 + 工具调用丢失」兜底**：识别「`content` 等于 `reasoning_content` 且无 `tool_calls`、`finish_reason=stop`」的上游故障。非流式/聚合流/合成流命中 `ErrDuplicateReasoning` 直接 failover（member 级冷却，打光后 502 明确报错）；流式新增 `duplicateReasoningGuard`：thinking 照常实时下发，正文在「仍是推理前缀」时先扣住，分叉或出现 tool_calls 就原序放行，若收尾仍是复制体则丢弃假正文+finish+`[DONE]` 并以无终止事件结束（aionrs 判 FailedEmpty 自动重试），同时该 member 冷却 5 分钟、不累计渠道自动禁用、`proxy_logs.error_brief=duplicate_reasoning_content`，且 `StreamAnomaly` 时不追加通用 `stream_interrupted` 帧、成功路径不清冷却/不绑 sticky |
 | v4.41.0 | **出错就换个遍（全候选轮询 failover，默认关）**：新增运行时开关 `exhaust_channel_failover_enabled` 与可选预算 `failover_budget_seconds`（0 = 不额外限时，0–86400，迁移 166）。打开后可安全重放的请求不再受 `retry_times`/路由覆盖/团队限次限制：以 渠道×真实模型（member）为最小单位，失败只淘汰当前 member 并保持同站优先（同站其它模型变体先试，再换下一站），直到成功、候选打光、超预算或 500 次安全上限；轮询下每个 (渠道, real, key) 只打一次（`channel_retry_times` 归零，不同 key 仍各试一次）。只有连接阶段失败（DNS/拨号/代理 CONNECT/TLS）、401、`account_error`、`upstream_probe_blocked`、无凭据整站短路，其余全部 member 级；`attemptDeadlineFired` 按该 member 失败续走。200 SSE 首帧即 `data: {"error":...}` 且尚无内容时识别为该候选失败并换站（`firstFrameStreamError`，普通模式也生效）。防放大：单请求内同渠道失败/自动禁用计数最多 +1、请求型 4xx（400/413/415/422）不写冷却、同 (渠道, real) 重复 member 只打一次。控制台：设置 → 运行参数 → 跨渠道故障转移新增开关与预算输入框 |

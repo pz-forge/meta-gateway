@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.44.0] - 2026-12-16
+
+### Fixed
+
+- **Responses 并行工具调用被拆成多个 assistant turn**：`responsesInputToMessages` 以前每个 `function_call` item 各生成一条 `{"role":"assistant","tool_calls":[1 个]}` 消息，并行调用（Codex 一次发多个 function_call）会变成 `assistant(tool_calls:call1)`、`assistant(tool_calls:call2)`、`tool(call1)`、`tool(call2)`——chat 上游直接 400（`tool_calls` 消息必须紧跟每个 `tool_call_id` 的 tool 消息），翻译成 Anthropic 后也变成 `tool_use` 后面没有紧邻的 `tool_result`。现在相邻的 `function_call` 折叠进前面那条 assistant 消息的 `tool_calls`（前面是带正文的 assistant message 时合并成 content + tool_calls），后面紧跟 `tool` 结果；顺带 `role:"tool"` 的 message item 现在会带上 `tool_call_id`（之前漏了）。
+- **Responses 翻译把 `finish_reason: length / content_filter` 当正常完成**：非流 `ChatToResponses` 虽然加了 `incomplete_details` 但 reason 写错成 `"length"` 且 `status` 仍是 `"completed"`；流式 `ChatStreamToResponsesStream` 直接发 `response.completed`。被 max_tokens 截断（例如工具参数 JSON 只写了一半）的响应在 Responses 客户端看来是「正常完成」，不会重试/续写。现在 `length` → `status:"incomplete"` + `incomplete_details.reason:"max_output_tokens"`，`content_filter` → `incomplete` + `"content_filter"`，输出 item 的 `status` 同步为 `incomplete`；流式终止事件改为 `response.incomplete`（`type:"response.incomplete"`）而不是 `response.completed`（Codex 等客户端按规范把 `response.incomplete` 识别为 ResponseIncomplete 错误）。
+- **Responses 流式翻译丢 usage 明细**：流式路径此前把 chat 的 usage 原样塞进 `response.completed.response.usage`（`prompt_tokens`/`completion_tokens`，没有 details），与非流不一致，Responses 客户端拿不到 `cached_tokens` / `reasoning_tokens`。新增 `chatUsageToResponsesUsage` 统一两条路径：`input_tokens`/`output_tokens`/`total_tokens` + `input_tokens_details.cached_tokens`（保留 `prompt_tokens_details.cached_tokens` 计量别名）+ `output_tokens_details.reasoning_tokens`。
+- **Anthropic `refusal` → `content_filter`**：`mapAnthropicStopReason` 之前把 `stop_reason:"refusal"` 落到默认 `"stop"`，与反向映射 `content_filter → refusal` 不对称，客户端看不出是安全拒答；现在映射为 `finish_reason:"content_filter"`。
+- **上下文估算的 data URI 识别漏大小写 / URL-safe base64**：`dataURIPattern` 只匹配小写 `;base64,` 且 base64 字母表不含 `-`/`_`，`;BASE64,` 或 URL-safe 负载会被整段当 prompt 计入 token（一张 200KB 图能凭空顶掉几万 token 估算）。改为 `(?i)` 并把 `_-` 加进字符集。
+
+### 说明
+
+- 这轮继续对标了 GitHub 同类项目近期 merged PR（new-api / gpt-load / axonhub / bifrost）：`tool_choice:"none"` → Anthropic `{"type":"none"}`（bifrost #11163）已有；空 text block 过滤（axonhub #3215）已有；流内 error 透传给客户端而不是换渠道重试（new-api #8550）是现有设计；`https://` 正向代理（gpt-load #1012）本来就允许；503 模型不可用走 member×model 冷却（gpt-load #1018）已有。`new-api #8520`（custom tools 跨 Chat/Responses）仍未做：需要把 custom tool 名称从请求翻译透传到响应翻译，改动偏大。
+- 测试：`internal/adapters` 新增 `TestResponsesToChatMergesParallelFunctionCalls`、`TestResponsesToChatParallelCallsWithoutAssistantProse`、`TestChatToResponsesMarksTruncatedFinishIncomplete`、`TestChatStreamToResponsesStreamLengthEmitsIncomplete`、`TestResponsesTranslationKeepsUsageDetails`、`TestAnthropicToOpenAIStreamRefusalMapsToContentFilter`；`internal/proxy` 的上下文估算测试新增 `;BASE64` 与 URL-safe data URI 两例。
+
 ## [v4.43.1] - 2026-12-16
 
 ### Fixed

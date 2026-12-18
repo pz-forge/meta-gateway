@@ -369,7 +369,11 @@ func responsesInputToMessages(raw json.RawMessage) ([]chatConvMessage, error) {
 			if err != nil {
 				return nil, err
 			}
-			messages = append(messages, chatConvMessage{Role: role, Content: text})
+			entry := chatConvMessage{Role: role, Content: text}
+			if role == "tool" {
+				entry.ToolCallID = item.CallID
+			}
+			messages = append(messages, entry)
 		case "function_call":
 			arguments := "{}"
 			if item.Arguments != nil {
@@ -382,7 +386,19 @@ func responsesInputToMessages(raw json.RawMessage) ([]chatConvMessage, error) {
 			call := chatConvCall{ID: item.CallID, Type: "function"}
 			call.Function.Name = item.Name
 			call.Function.Arguments = arguments
-			messages = append(messages, chatConvMessage{Role: "assistant", ToolCalls: []chatConvCall{call}})
+			// Parallel calls arrive as separate function_call items. Chat
+			// upstreams require one assistant tool_calls message followed
+			// directly by the matching tool messages: emitting one assistant
+			// message per call leaves the first tool_calls turn followed by
+			// another assistant message (400), and after Anthropic translation
+			// it becomes a tool_use with no tool_result right after it. Fold
+			// the call into the preceding assistant turn (typically the prose
+			// message it belongs to) when there is one.
+			if n := len(messages); n > 0 && messages[n-1].Role == "assistant" {
+				messages[n-1].ToolCalls = append(messages[n-1].ToolCalls, call)
+			} else {
+				messages = append(messages, chatConvMessage{Role: "assistant", ToolCalls: []chatConvCall{call}})
+			}
 		case "function_call_output":
 			messages = append(messages, chatConvMessage{Role: "tool", Content: item.Output, ToolCallID: item.CallID})
 		case "reasoning":
@@ -565,10 +581,13 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 		return nil, fmt.Errorf("responses: decode chat response: %w", err)
 	}
 	status := "completed"
-	incomplete := ""
-	if len(chat.Choices) > 0 && chat.Choices[0].FinishReason == "length" {
-		incomplete = "length"
+	incompleteReason := ""
+	if len(chat.Choices) > 0 {
+		status, incompleteReason = responsesFinishStatus(chat.Choices[0].FinishReason)
 	}
+	// Output items share the response's terminal status (OpenAI marks the
+	// items of an incomplete response "incomplete" too).
+	itemStatus := status
 	output := make([]any, 0, 2)
 	for _, choice := range chat.Choices {
 		message := choice.Message
@@ -595,7 +614,7 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 				output = append(output, map[string]any{
 					"id":     "msg_" + hex.EncodeToString(randomIDBytes(12)),
 					"type":   "message",
-					"status": "completed",
+					"status": itemStatus,
 					"role":   "assistant",
 					"content": []any{map[string]any{
 						"type":        "output_text",
@@ -615,7 +634,7 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 					"type":      "function_call",
 					"name":      call.Function.Name,
 					"arguments": call.Function.Arguments,
-					"status":    "completed",
+					"status":    itemStatus,
 				})
 			}
 			continue
@@ -623,7 +642,7 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 		output = append(output, map[string]any{
 			"id":     "msg_" + hex.EncodeToString(randomIDBytes(12)),
 			"type":   "message",
-			"status": "completed",
+			"status": itemStatus,
 			"role":   "assistant",
 			"content": []any{map[string]any{
 				"type":        "output_text",
@@ -636,7 +655,7 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 		output = append(output, map[string]any{
 			"id":     "msg_" + hex.EncodeToString(randomIDBytes(12)),
 			"type":   "message",
-			"status": "completed",
+			"status": itemStatus,
 			"role":   "assistant",
 			"content": []any{map[string]any{
 				"type":        "output_text",
@@ -646,29 +665,10 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 		})
 	}
 	var usage map[string]any
-	var usageFields struct {
-		Prompt        int `json:"prompt_tokens"`
-		Completion    int `json:"completion_tokens"`
-		Total         int `json:"total_tokens"`
-		PromptDetails *struct {
-			Cached int `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-	}
 	if len(chat.Usage) > 0 && string(chat.Usage) != "null" {
-		_ = json.Unmarshal(chat.Usage, &usageFields)
-		if usageFields.Total <= 0 {
-			usageFields.Total = usageFields.Prompt + usageFields.Completion
-		}
-		usage = map[string]any{
-			"input_tokens":  usageFields.Prompt,
-			"output_tokens": usageFields.Completion,
-			"total_tokens":  usageFields.Total,
-		}
-		if usageFields.PromptDetails != nil && usageFields.PromptDetails.Cached > 0 {
-			usage["input_tokens_details"] = map[string]any{"cached_tokens": usageFields.PromptDetails.Cached}
-			// Metering alias: the gateway usage tee reads cached reads under
-			// prompt_tokens_details.cached_tokens.
-			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": usageFields.PromptDetails.Cached}
+		var raw map[string]any
+		if err := json.Unmarshal(chat.Usage, &raw); err == nil {
+			usage = chatUsageToResponsesUsage(raw)
 		}
 	}
 	response := map[string]any{
@@ -679,8 +679,8 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 		"model":      chat.Model,
 		"output":     output,
 	}
-	if incomplete != "" {
-		response["incomplete_details"] = map[string]any{"reason": incomplete}
+	if incompleteReason != "" {
+		response["incomplete_details"] = map[string]any{"reason": incompleteReason}
 	}
 	if usage != nil {
 		response["usage"] = usage
@@ -693,6 +693,73 @@ func ChatToResponses(chatBody []byte) ([]byte, error) {
 		return nil, fmt.Errorf("responses: encode response: %w", err)
 	}
 	return encoded, nil
+}
+
+// chatUsageToResponsesUsage converts a chat-completions usage object into the
+// Responses shape: input_tokens/output_tokens/total_tokens plus the *_details
+// blocks (cached prompt tokens, reasoning tokens). Non-stream and stream had
+// diverged: the stream path passed prompt_tokens/completion_tokens through
+// verbatim and dropped the details, so Responses clients lost the cache and
+// reasoning breakdown on every streamed reply.
+func chatUsageToResponsesUsage(raw map[string]any) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	input := intFromAny(raw["prompt_tokens"])
+	if _, ok := raw["input_tokens"]; ok {
+		input = intFromAny(raw["input_tokens"])
+	}
+	output := intFromAny(raw["completion_tokens"])
+	if _, ok := raw["output_tokens"]; ok {
+		output = intFromAny(raw["output_tokens"])
+	}
+	total := intFromAny(raw["total_tokens"])
+	if total <= 0 {
+		total = input + output
+	}
+	usage := map[string]any{
+		"input_tokens":  input,
+		"output_tokens": output,
+		"total_tokens":  total,
+	}
+	cached := 0
+	if d, ok := raw["prompt_tokens_details"].(map[string]any); ok {
+		cached = intFromAny(d["cached_tokens"])
+	} else if d, ok := raw["input_tokens_details"].(map[string]any); ok {
+		cached = intFromAny(d["cached_tokens"])
+	}
+	if cached > 0 {
+		usage["input_tokens_details"] = map[string]any{"cached_tokens": cached}
+		// Metering alias: the gateway usage tee reads cached reads under
+		// prompt_tokens_details.cached_tokens.
+		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": cached}
+	}
+	reasoning := 0
+	if d, ok := raw["completion_tokens_details"].(map[string]any); ok {
+		reasoning = intFromAny(d["reasoning_tokens"])
+	} else if d, ok := raw["output_tokens_details"].(map[string]any); ok {
+		reasoning = intFromAny(d["reasoning_tokens"])
+	}
+	if reasoning > 0 {
+		usage["output_tokens_details"] = map[string]any{"reasoning_tokens": reasoning}
+	}
+	return usage
+}
+
+// responsesFinishStatus maps a chat finish_reason onto the Responses terminal
+// state. "length" and "content_filter" end the response as incomplete (with
+// the documented incomplete_details reason) rather than completed, so clients
+// know the answer was cut off (e.g. truncated tool-call arguments) and can
+// retry or continue instead of treating it as a finished answer.
+func responsesFinishStatus(finishReason string) (status, incompleteReason string) {
+	switch strings.TrimSpace(finishReason) {
+	case "length":
+		return "incomplete", "max_output_tokens"
+	case "content_filter":
+		return "incomplete", "content_filter"
+	default:
+		return "completed", ""
+	}
 }
 
 func randomIDBytes(n int) []byte {

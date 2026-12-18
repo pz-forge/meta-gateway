@@ -341,6 +341,9 @@ func mapAnthropicStopReason(stop string) string {
 		return "length"
 	case "tool_use":
 		return "tool_calls"
+	case "refusal":
+		// Mirror of mapOpenAIStopReason's content_filter → refusal.
+		return "content_filter"
 	default:
 		return "stop"
 	}

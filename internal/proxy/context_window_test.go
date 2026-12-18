@@ -35,6 +35,16 @@ func TestEstimatePromptTokens(t *testing.T) {
 	if got := EstimatePromptTokens([]byte(img)); got > 500 {
 		t.Fatalf("data URI counted as tokens: %d", got)
 	}
+	// ;BASE64 is matched case-insensitively and URL-safe payloads count too: a
+	// missed match would count 200k characters as prompt tokens.
+	imgUpper := `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;BASE64,` + strings.Repeat("A", 200000) + `"}}]}]}`
+	if got := EstimatePromptTokens([]byte(imgUpper)); got > 500 {
+		t.Fatalf("uppercase data URI counted as tokens: %d", got)
+	}
+	imgURLSafe := `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + strings.Repeat("-", 200000) + `"}}]}]}`
+	if got := EstimatePromptTokens([]byte(imgURLSafe)); got > 500 {
+		t.Fatalf("URL-safe data URI counted as tokens: %d", got)
+	}
 
 	// max_tokens shares the context window with the prompt.
 	withMax := EstimatePromptTokens([]byte(`{"model":"m","max_tokens":64000,"messages":[]}`))

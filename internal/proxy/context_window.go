@@ -17,8 +17,10 @@ import (
 
 // dataURIPattern matches inline base64 payloads (images, audio, files) so they
 // do not count towards the prompt estimate: a single 1MB image would otherwise
-// look like a 250k-token prompt.
-var dataURIPattern = regexp.MustCompile(`data:[^"\s]{0,80};base64,[A-Za-z0-9+/=]+`)
+// look like a 250k-token prompt. The ;base64 token is matched case-insensitively
+// and the payload allows the URL-safe alphabet, since clients and tool outputs
+// emit both spellings (a missed match would inflate the estimate enormously).
+var dataURIPattern = regexp.MustCompile(`(?i)data:[^"\s]{0,80};base64,[A-Za-z0-9+/=_-]+`)
 
 // EstimatePromptTokens gives a rough, deliberately high estimate of the tokens
 // a request body will consume (prompt + requested max output). It returns 0

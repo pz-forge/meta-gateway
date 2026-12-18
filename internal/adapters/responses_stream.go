@@ -84,6 +84,13 @@ type ChatStreamToResponsesStream struct {
 	// retry-truncated) answer into a successful final one. Responses clients
 	// (Codex) treat a missing terminal as transient and retry the turn.
 	sawFinish bool
+
+	// finishReason is the last non-empty chat finish_reason. "length" and
+	// "content_filter" terminate the Responses stream as response.incomplete
+	// (status "incomplete" + incomplete_details) instead of response.completed,
+	// so clients can tell a cut-off answer (e.g. truncated tool-call arguments)
+	// from a finished one.
+	finishReason string
 }
 
 // NewChatStreamToResponsesStream wraps an OpenAI chat-completion SSE body.
@@ -181,7 +188,12 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 		s.model = frame.Model
 	}
 	if len(frame.Usage) > 0 && string(frame.Usage) != "null" && string(frame.Usage) != "{}" {
-		_ = json.Unmarshal(frame.Usage, &s.usage)
+		var raw map[string]any
+		if err := json.Unmarshal(frame.Usage, &raw); err == nil {
+			if converted := chatUsageToResponsesUsage(raw); converted != nil {
+				s.usage = converted
+			}
+		}
 	}
 	if len(frame.Error) > 0 && string(frame.Error) != "null" {
 		var errObj struct {
@@ -246,6 +258,9 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 		}
 		if choice.FinishReason != nil {
 			s.sawFinish = true
+			if reason := strings.TrimSpace(*choice.FinishReason); reason != "" {
+				s.finishReason = reason
+			}
 			s.preamble()
 		}
 	}
@@ -425,6 +440,10 @@ func (s *ChatStreamToResponsesStream) finish() {
 		s.announceMessage()
 	}
 	outText := s.outputText.String()
+	status, incompleteReason := responsesFinishStatus(s.finishReason)
+	// Output items share the response's terminal status (OpenAI marks the
+	// items of an incomplete response "incomplete" too).
+	itemStatus := status
 
 	type outputItem struct {
 		index int
@@ -459,7 +478,7 @@ func (s *ChatStreamToResponsesStream) finish() {
 			"item_id": s.msgID, "output_index": s.msgIndex, "content_index": 0,
 			"part": map[string]any{"type": "output_text", "text": outText, "annotations": []any{}},
 		})
-		items = append(items, outputItem{index: s.msgIndex, item: s.messageItem(outText, "completed")})
+		items = append(items, outputItem{index: s.msgIndex, item: s.messageItem(outText, itemStatus)})
 	}
 	for _, tc := range s.toolCalls {
 		arguments := tc.args.String()
@@ -468,7 +487,7 @@ func (s *ChatStreamToResponsesStream) finish() {
 			"type": "response.function_call_arguments.done", "sequence_number": s.nextSeq(),
 			"item_id": tc.itemID, "output_index": tc.outputIndex, "arguments": arguments,
 		})
-		items = append(items, outputItem{index: tc.outputIndex, item: s.functionCallItem(tc, arguments, "completed")})
+		items = append(items, outputItem{index: tc.outputIndex, item: s.functionCallItem(tc, arguments, itemStatus)})
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].index < items[j].index })
 	output := make([]any, 0, len(items))
@@ -481,39 +500,30 @@ func (s *ChatStreamToResponsesStream) finish() {
 		output = append(output, entry.item)
 	}
 
-	usage := map[string]any{
-		"input_tokens":  0,
-		"output_tokens": 0,
-		"total_tokens":  0,
-	}
-	if len(s.usage) > 0 {
-		usage = s.usage
-		if _, ok := usage["input_tokens"]; !ok {
-			if prompt, ok := usage["prompt_tokens"]; ok {
-				usage["input_tokens"] = prompt
-			}
-		}
-		if _, ok := usage["output_tokens"]; !ok {
-			if completion, ok := usage["completion_tokens"]; ok {
-				usage["output_tokens"] = completion
-			}
-		}
-		if _, ok := usage["total_tokens"]; !ok {
-			total := intFromAny(usage["input_tokens"]) + intFromAny(usage["output_tokens"])
-			if total > 0 {
-				usage["total_tokens"] = total
-			}
+	// s.usage is already in the Responses shape (chatUsageToResponsesUsage).
+	usage := s.usage
+	if len(usage) == 0 {
+		usage = map[string]any{
+			"input_tokens":  0,
+			"output_tokens": 0,
+			"total_tokens":  0,
 		}
 	}
-	s.pending.WriteString("event: response.completed\n")
+	eventType := "response.completed"
+	response := map[string]any{
+		"id": s.respID, "object": "response", "created_at": s.started,
+		"status": status, "model": s.model,
+		"output": output,
+		"usage":  usage,
+	}
+	if incompleteReason != "" {
+		eventType = "response.incomplete"
+		response["incomplete_details"] = map[string]any{"reason": incompleteReason}
+	}
+	s.pending.WriteString("event: " + eventType + "\n")
 	s.writeData(map[string]any{
-		"type": "response.completed", "sequence_number": s.nextSeq(),
-		"response": map[string]any{
-			"id": s.respID, "object": "response", "created_at": s.started,
-			"status": "completed", "model": s.model,
-			"output": output,
-			"usage":  usage,
-		},
+		"type": eventType, "sequence_number": s.nextSeq(),
+		"response": response,
 	})
 	s.completed = true
 }

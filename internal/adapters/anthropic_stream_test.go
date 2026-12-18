@@ -209,3 +209,25 @@ func TestAnthropicToOpenAIStreamThinkingBecomesReasoningContent(t *testing.T) {
 		t.Fatalf("text after thinking was lost: %s", text)
 	}
 }
+
+func TestAnthropicToOpenAIStreamRefusalMapsToContentFilter(t *testing.T) {
+	anthropicSSE := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"msg_rf","type":"message","role":"assistant","model":"claude-3-5","content":[]}}`,
+		"",
+		"event: message_delta",
+		`data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":1}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n")
+	stream := adapters.NewAnthropicToOpenAIStream(io.NopCloser(strings.NewReader(anthropicSSE)))
+	out, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"finish_reason":"content_filter"`) {
+		t.Fatalf("refusal should map to content_filter: %s", out)
+	}
+}
