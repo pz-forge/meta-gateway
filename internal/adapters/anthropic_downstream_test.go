@@ -614,3 +614,49 @@ func TestMessagesToOpenAIChatTranslatesDisableParallelToolUse(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenAIStreamToAnthropicStreamReusedToolIndex covers upstreams that put
+// every parallel tool call on index 0 (or omit the index) and identify calls
+// only by id. A second call must open its own tool_use block instead of
+// appending its arguments to (or being dropped after) the first one.
+func TestOpenAIStreamToAnthropicStreamReusedToolIndex(t *testing.T) {
+	upstream := strings.NewReader(
+		"data: {\"id\":\"cmpl-r\",\"model\":\"m\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+			"data: {\"id\":\"cmpl-r\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]}}]}\n\n" +
+			"data: {\"id\":\"cmpl-r\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"q\\\":\\\"\"}}]}}]}\n\n" +
+			"data: {\"id\":\"cmpl-r\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"x\\\"}\"}}]}}]}\n\n" +
+			"data: {\"id\":\"cmpl-r\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":4}}\n\n" +
+			"data: [DONE]\n\n",
+	)
+	stream := NewOpenAIStreamToAnthropicStream(io.NopCloser(upstream))
+	raw, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(raw)
+
+	starts := sseDatas(t, text, "content_block_start")
+	if len(starts) != 2 {
+		t.Fatalf("content_block_start count = %d, want 2\n%s", len(starts), text)
+	}
+	wantIDs := []string{"call_a", "call_b"}
+	wantNames := []string{"read", "grep"}
+	for i, start := range starts {
+		block, _ := start["content_block"].(map[string]any)
+		if block["type"] != "tool_use" || block["id"] != wantIDs[i] || block["name"] != wantNames[i] {
+			t.Fatalf("block %d = %v", i, block)
+		}
+	}
+	args := map[int]string{}
+	for _, delta := range sseDatas(t, text, "content_block_delta") {
+		d, _ := delta["delta"].(map[string]any)
+		if d["type"] != "input_json_delta" {
+			continue
+		}
+		idx, _ := delta["index"].(float64)
+		args[int(idx)] += d["partial_json"].(string)
+	}
+	if args[0] != `{"path":"a"}` || args[1] != `{"q":"x"}` {
+		t.Fatalf("tool arguments = %#v\n%s", args, text)
+	}
+}

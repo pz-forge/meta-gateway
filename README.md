@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 121 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 122 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.53.0 | **流式并行 tool call 复用 index 修复 + usage 计数容错**：部分 OpenAI 兼容上游把多个并行 tool call 都塞在 `index=0`（或干脆不带 index），只靠 `id` 区分调用。新增 `toolCallDeltaStartsAnotherCall`（id 变化、或参数已开始后 name 变化即视为新调用），在 Anthropic 流式翻译（`tool_use` 新 block）、Responses 流式翻译（新 `function_call` item）、`aggregateChatStream`（新 tool_call slot）三处按 id 重绑 index，避免第二个调用的参数被拼进第一个或整段丢失；usage 解析新增 `tokenCount` 自定义类型，容忍 `12.0`、`"12"` 这类非整数计数与非法/负值（坏字段归 0 不再让整个 usage 反序列化失败而丢掉计费） |
 | v4.52.0 | **CI 稳定性 + Anthropic 错误信封加固**：`TestLoginLockoutIsPerClientNotGlobal` 改为统计整轮 150 次洪泛的拒绝率（≥75%）且尾部 10 次至少 8 次 429，不再断言「第 150 次恰好 429」——race 慢跑时 per-IP 桶 30/min 会 refill 出 token，边界上偶发 401 会把 tag CI 的 race job 卡挂（v4.51.0 发布时真实踩到，rerun 才过）；错误信封改写响应体时顺手清掉 `Content-Encoding`/`Content-Range`/`Content-Length` 等旧响应体头，避免上游压缩错误被二次解码，补 1 个测试 |
 | v4.51.0 | **Anthropic 端点错误响应统一为 Anthropic 错误信封**：`/v1/messages` 与 `/v1/messages/count_tokens` 上所有 `status >= 400` 的响应（本地校验/鉴权/限流/路由失败、上游 OpenAI/new-api 错误、纯文本 401/404）统一重写为 `{"type":"error","error":{"type":"<not_found_error 等>","message":"..."}}`，按状态码映射 Anthropic 错误类型并保留上游 message；已是合法 Anthropic 信封的上游错误原样透传，200 流式响应不受影响。修掉 Anthropic SDK / Claude Code 这类客户端无法按错误类型区分 401/404/429 的问题（由冷门项目 llm-gateway-conformance 的 `gwcheck.py` 对生产实测发现） |
 | v4.50.0 | **流式内容判定补齐 refusal/reasoning/audio**：`classifyStreamFrames` 把 `delta.refusal`/`delta.reasoning`/`delta.audio` 视为真实内容，拒答流不再被当作空响应重试；`aggregateChatStream` 聚合 `message.refusal`（纯拒答 content=null）与 `reasoning` 别名 |

@@ -207,3 +207,44 @@ func TestSynthesizeStreamFromCompletion(t *testing.T) {
 		t.Fatalf("finish frame=%+v", final)
 	}
 }
+
+// TestAggregateChatStreamReusedToolIndex covers upstreams that reuse index 0
+// (or omit the index) for parallel tool calls: the aggregated message must
+// keep two separate tool calls rather than concatenating both argument
+// streams on the first one.
+func TestAggregateChatStreamReusedToolIndex(t *testing.T) {
+	stream := "data: {\"id\":\"c3\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]}}]}\n\n" +
+		"data: {\"id\":\"c3\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"q\\\":\\\"\"}}]}}]}\n\n" +
+		"data: {\"id\":\"c3\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"x\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	raw, err := aggregateChatStream(strings.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var completion struct {
+		Choices []struct {
+			Message struct {
+				ToolCalls []struct {
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &completion); err != nil {
+		t.Fatalf("decode: %v\n%s", err, raw)
+	}
+	calls := completion.Choices[0].Message.ToolCalls
+	if len(calls) != 2 {
+		t.Fatalf("tool calls = %d, want 2: %s", len(calls), raw)
+	}
+	if calls[0].ID != "call_a" || calls[0].Function.Name != "read" || calls[0].Function.Arguments != `{"path":"a"}` {
+		t.Fatalf("tool call 0 wrong: %+v", calls[0])
+	}
+	if calls[1].ID != "call_b" || calls[1].Function.Name != "grep" || calls[1].Function.Arguments != `{"q":"x"}` {
+		t.Fatalf("tool call 1 wrong: %+v", calls[1])
+	}
+}

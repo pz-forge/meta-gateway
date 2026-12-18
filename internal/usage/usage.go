@@ -5,9 +5,40 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"sync"
 )
+
+// tokenCount is a JSON token count that tolerates the non-integer forms some
+// OpenAI-compatible proxies emit. A float ("prompt_tokens": 12.0 from a JS
+// runtime) or a quoted number would otherwise fail json.Unmarshal for the
+// whole usage object and drop all metering for the response; invalid, negative
+// and oversized values count as 0 instead of poisoning the remaining fields.
+type tokenCount int
+
+func (c *tokenCount) UnmarshalJSON(data []byte) error {
+	text := strings.TrimSpace(string(data))
+	if text == "" || text == "null" {
+		*c = 0
+		return nil
+	}
+	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+		text = strings.TrimSpace(text[1 : len(text)-1])
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
+		*c = 0
+		return nil
+	}
+	if value >= math.MaxInt32 {
+		*c = tokenCount(math.MaxInt32)
+		return nil
+	}
+	*c = tokenCount(math.Round(value))
+	return nil
+}
 
 // Tokens holds prompt/completion/total token counts from an upstream response,
 // plus cache-token detail (Anthropic cache_read/cache_creation, OpenAI
@@ -70,23 +101,23 @@ func (t Tokens) BillingInputTokens() int {
 //     totalTokenCount / cachedContentTokenCount
 //   - internal:  usage.cache_read_tokens / usage.cache_creation_tokens (adapter pipeline)
 type usagePayload struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
-	InputTokens      int `json:"input_tokens"`
-	OutputTokens     int `json:"output_tokens"`
+	PromptTokens     tokenCount `json:"prompt_tokens"`
+	CompletionTokens tokenCount `json:"completion_tokens"`
+	TotalTokens      tokenCount `json:"total_tokens"`
+	InputTokens      tokenCount `json:"input_tokens"`
+	OutputTokens     tokenCount `json:"output_tokens"`
 	// Anthropic cache accounting.
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     tokenCount `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens tokenCount `json:"cache_creation_input_tokens"`
 	// Internal adapter-pipeline aliases (converted streams).
-	CacheReadTokens     int `json:"cache_read_tokens"`
-	CacheCreationTokens int `json:"cache_creation_tokens"`
+	CacheReadTokens     tokenCount `json:"cache_read_tokens"`
+	CacheCreationTokens tokenCount `json:"cache_creation_tokens"`
 	// OpenAI prompt-token cache detail.
 	PromptTokensDetails *struct {
-		CachedTokens int `json:"cached_tokens"`
+		CachedTokens tokenCount `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 	InputTokensDetails *struct {
-		CachedTokens int `json:"cached_tokens"`
+		CachedTokens tokenCount `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
 }
 
@@ -104,10 +135,10 @@ func ExtractFromJSONBody(body []byte) Tokens {
 		} `json:"response"`
 		// Gemini top-level usageMetadata (generateContent / streamGenerateContent).
 		UsageMetadata *struct {
-			PromptTokenCount        int `json:"promptTokenCount"`
-			CandidatesTokenCount    int `json:"candidatesTokenCount"`
-			TotalTokenCount         int `json:"totalTokenCount"`
-			CachedContentTokenCount int `json:"cachedContentTokenCount"`
+			PromptTokenCount        tokenCount `json:"promptTokenCount"`
+			CandidatesTokenCount    tokenCount `json:"candidatesTokenCount"`
+			TotalTokenCount         tokenCount `json:"totalTokenCount"`
+			CachedContentTokenCount tokenCount `json:"cachedContentTokenCount"`
 		} `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -123,38 +154,38 @@ func ExtractFromJSONBody(body []byte) Tokens {
 	}
 	if rawUsage != nil {
 		tokens = Tokens{
-			PromptTokens:        rawUsage.PromptTokens,
-			CompletionTokens:    rawUsage.CompletionTokens,
-			TotalTokens:         rawUsage.TotalTokens,
-			CacheReadTokens:     rawUsage.CacheReadTokens,
-			CacheCreationTokens: rawUsage.CacheCreationTokens,
+			PromptTokens:        int(rawUsage.PromptTokens),
+			CompletionTokens:    int(rawUsage.CompletionTokens),
+			TotalTokens:         int(rawUsage.TotalTokens),
+			CacheReadTokens:     int(rawUsage.CacheReadTokens),
+			CacheCreationTokens: int(rawUsage.CacheCreationTokens),
 		}
 		// OpenAI cached prompt tokens take precedence over Anthropic aliases
 		// (the OpenAI field is the authoritative cache-hit count).
 		if rawUsage.PromptTokensDetails != nil {
 			tokens.PromptIncludesCacheRead = true
 			if tokens.CacheReadTokens == 0 {
-				tokens.CacheReadTokens = rawUsage.PromptTokensDetails.CachedTokens
+				tokens.CacheReadTokens = int(rawUsage.PromptTokensDetails.CachedTokens)
 			}
 		} else if rawUsage.InputTokensDetails != nil {
 			tokens.PromptIncludesCacheRead = true
 			if tokens.CacheReadTokens == 0 {
-				tokens.CacheReadTokens = rawUsage.InputTokensDetails.CachedTokens
+				tokens.CacheReadTokens = int(rawUsage.InputTokensDetails.CachedTokens)
 			}
 		}
 		// Anthropic cache accounting.
 		if tokens.CacheReadTokens == 0 {
-			tokens.CacheReadTokens = rawUsage.CacheReadInputTokens
+			tokens.CacheReadTokens = int(rawUsage.CacheReadInputTokens)
 		}
 		if tokens.CacheCreationTokens == 0 {
-			tokens.CacheCreationTokens = rawUsage.CacheCreationInputTokens
+			tokens.CacheCreationTokens = int(rawUsage.CacheCreationInputTokens)
 		}
 		// Responses / Anthropic-shaped aliases.
 		if tokens.PromptTokens == 0 && rawUsage.InputTokens > 0 {
-			tokens.PromptTokens = rawUsage.InputTokens
+			tokens.PromptTokens = int(rawUsage.InputTokens)
 		}
 		if tokens.CompletionTokens == 0 && rawUsage.OutputTokens > 0 {
-			tokens.CompletionTokens = rawUsage.OutputTokens
+			tokens.CompletionTokens = int(rawUsage.OutputTokens)
 		}
 	}
 	if payload.UsageMetadata != nil {
@@ -162,11 +193,11 @@ func ExtractFromJSONBody(body []byte) Tokens {
 		// compatible proxies omit totalTokenCount, so Normalize below must be
 		// allowed to derive it from prompt/completion counts.
 		tokens.PromptIncludesCacheRead = true
-		tokens.PromptTokens = payload.UsageMetadata.PromptTokenCount
-		tokens.CompletionTokens = payload.UsageMetadata.CandidatesTokenCount
-		tokens.TotalTokens = payload.UsageMetadata.TotalTokenCount
+		tokens.PromptTokens = int(payload.UsageMetadata.PromptTokenCount)
+		tokens.CompletionTokens = int(payload.UsageMetadata.CandidatesTokenCount)
+		tokens.TotalTokens = int(payload.UsageMetadata.TotalTokenCount)
 		if tokens.CacheReadTokens == 0 {
-			tokens.CacheReadTokens = payload.UsageMetadata.CachedContentTokenCount
+			tokens.CacheReadTokens = int(payload.UsageMetadata.CachedContentTokenCount)
 		}
 	}
 	return tokens.Normalize()

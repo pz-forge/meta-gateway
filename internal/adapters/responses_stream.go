@@ -28,11 +28,14 @@ type streamedToolCall struct {
 	outputIndex int
 	itemID      string
 	callID      string
-	name        string
-	args        strings.Builder
-	sentArgs    int
-	custom      bool
-	announced   bool
+	// callIDFromUpstream distinguishes an id sent by the upstream from the
+	// generated "call_..." placeholder (see toolCallDeltaStartsAnotherCall).
+	callIDFromUpstream bool
+	name               string
+	args               strings.Builder
+	sentArgs           int
+	custom             bool
+	announced          bool
 }
 
 // ChatStreamToResponsesStream converts an OpenAI chat SSE body into the
@@ -347,6 +350,9 @@ func (s *ChatStreamToResponsesStream) appendToolCall(call chatStreamToolCall) {
 		index = *call.Index
 	}
 	tc := s.toolCallByIndex[index]
+	if tc != nil && toolCallDeltaStartsAnotherCall(tc.callID, tc.callIDFromUpstream, tc.args.Len() > 0, tc.name, call) {
+		tc = nil
+	}
 	if tc == nil {
 		tc = &streamedToolCall{}
 		s.toolCallByIndex[index] = tc
@@ -354,6 +360,7 @@ func (s *ChatStreamToResponsesStream) appendToolCall(call chatStreamToolCall) {
 	}
 	if call.ID != "" {
 		tc.callID = call.ID
+		tc.callIDFromUpstream = true
 	}
 	if call.Function != nil && call.Function.Name != "" {
 		tc.name = call.Function.Name

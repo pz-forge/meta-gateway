@@ -520,6 +520,12 @@ type anthropicStreamBlock struct {
 	stopped bool
 	id      string
 	name    string
+
+	// idFromUpstream distinguishes an id sent by the upstream from the
+	// generated "toolu_..." placeholder; argsReceived records that argument
+	// fragments have started (so a different function name means a new call).
+	idFromUpstream bool
+	argsReceived   bool
 }
 
 // OpenAIStreamToAnthropicStream converts OpenAI chat.completion.chunk SSE into
@@ -786,6 +792,9 @@ func (s *OpenAIStreamToAnthropicStream) writeToolCall(call chatStreamToolCall) {
 		index = *call.Index
 	}
 	block := s.tools[index]
+	if block != nil && toolCallDeltaStartsAnotherCall(block.id, block.idFromUpstream, block.argsReceived, block.name, call) {
+		block = nil
+	}
 	if block == nil {
 		block = &anthropicStreamBlock{index: s.nextIndex, kind: "tool_use", toolIdx: index}
 		s.nextIndex++
@@ -793,6 +802,7 @@ func (s *OpenAIStreamToAnthropicStream) writeToolCall(call chatStreamToolCall) {
 	}
 	if call.ID != "" {
 		block.id = call.ID
+		block.idFromUpstream = true
 	}
 	if call.Function != nil && call.Function.Name != "" {
 		block.name = call.Function.Name
@@ -819,6 +829,7 @@ func (s *OpenAIStreamToAnthropicStream) writeToolCall(call chatStreamToolCall) {
 	if call.Function == nil || call.Function.Arguments == "" {
 		return
 	}
+	block.argsReceived = true
 	s.writeEvent("content_block_delta", map[string]any{
 		"index": block.index,
 		"delta": map[string]any{"type": "input_json_delta", "partial_json": call.Function.Arguments},

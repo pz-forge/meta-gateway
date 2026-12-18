@@ -171,3 +171,17 @@ func TestTeeStreamTrailingLineWithoutNewline(t *testing.T) {
 		t.Fatalf("trailing line flush: %+v", tokens)
 	}
 }
+
+func TestExtractFromJSONBodyToleratesNonIntegerCounts(t *testing.T) {
+	body := []byte(`{"usage":{"prompt_tokens":12.0,"completion_tokens":4.6,"total_tokens":"17","cache_read_input_tokens":-3,"prompt_tokens_details":{"cached_tokens":2.5}}}`)
+	got := ExtractFromJSONBody(body)
+	if got.PromptTokens != 12 || got.CompletionTokens != 5 || got.TotalTokens != 17 || got.CacheReadTokens != 3 {
+		t.Fatalf("non-integer counts: %+v", got)
+	}
+	// A malformed field must not poison the rest of the usage object (before,
+	// json.Unmarshal failed as a whole and dropped all metering).
+	got = ExtractFromJSONBody([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":"oops","total_tokens":12}}`))
+	if got.PromptTokens != 10 || got.CompletionTokens != 0 || got.TotalTokens != 12 {
+		t.Fatalf("malformed field poisoned usage: %+v", got)
+	}
+}

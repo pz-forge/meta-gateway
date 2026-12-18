@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.53.0] - 2026-12-18
+
+### Fixed
+
+- **流式并行 tool call 复用 upstream index 时互相污染**：部分 OpenAI 兼容上游把所有并行 tool call 都放在 `index=0`（或省略 index），仅靠 `id` 区分。此前三处按 index 归并的逻辑会把第二个调用的参数拼到第一个调用上（或在其 block 关闭后直接丢弃）：
+  - `internal/adapters/anthropic_downstream.go`：`writeToolCall` 在同一 index 上遇到来自上游的新 id（或参数已开始后出现不同 name）时新开 `tool_use` block，并把该 index 重绑到新 block，后续无 id 的参数片段落到新调用；新增 `idFromUpstream` / `argsReceived` 字段与 `internal/adapters/stream_toolcall.go` 共享判定 `toolCallDeltaStartsAnotherCall`。
+  - `internal/adapters/responses_stream.go`：`appendToolCall` 同样按 id/name 判定新调用，追加新的 `function_call` item（旧 item 仍在 `toolCalls` 中正常收尾），并把 index 重绑到新 item。
+  - `internal/proxy/proxy_streams.go`：`aggregateChatStream` 新增 `toolSlots` 映射（upstream index → 实际 slot），id 变化或 name 变化且已有参数时新开 slot，避免聚合后的 `message.tool_calls` 参数被错误拼接。
+- **usage 解析对非整数/畸形 token 计数零容错**：`internal/usage/usage.go` 的 payload 字段原为 `int`，上游若返回 `"prompt_tokens": 12.0`（JS 运行时常见）或字符串数字，整个 `json.Unmarshal` 会失败，导致该响应所有用量/费用/缓存计数全部丢失。新增 `tokenCount` 类型：接受整数、浮点（四舍五入）、带引号数字，非法/负值/溢出归 0（不报错、不污染其他字段），覆盖 OpenAI/Anthropic/Responses/Gemini 全部 usage 结构与 details。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：katanemo/plano、algorithmicsuperintelligence/optillm、tigerless-labs/cost-xray、jasonxu114514/opencode2api、liaohch3/claude-tap、MoyuFamily/ai-relay（冷门）。cost-xray 的「float-valued usage counts」修复提示我们对照 `usagePayload` 的 `int` 字段确认了真实缺口（已采纳，自写 `tokenCount` 容错）；opencode2api 的 collision-safe 别名/中断流续传评估后放弃（我们的别名改写无碰撞路径，流续传状态复杂收益低）；plano 的输出过滤 fail-closed（我们不提供内容过滤）、optillm 的 logprobs 对齐（不在网关内算 logprobs）、claude-tap 的 trace header 脱敏（我们不持久化请求头）、ai-relay 的 per-provider key 池 fill-first（渠道各自持有凭证与健康状态，无多 key 池）均不适用。
+- 测试：新增 `TestOpenAIStreamToAnthropicStreamReusedToolIndex`、`TestChatStreamToResponsesStreamReusedToolIndex`、`TestAggregateChatStreamReusedToolIndex`、`TestExtractFromJSONBodyToleratesNonIntegerCounts`；全量 build/vet/test/docsgen/staticcheck/deadcode 通过。
+
 ## [v4.52.0] - 2026-12-18
 
 ### Fixed

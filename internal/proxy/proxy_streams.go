@@ -351,6 +351,11 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 	reasoningAlias := strings.Builder{}
 	refusal := strings.Builder{}
 	var toolCalls []map[string]any
+	// toolSlots maps the upstream tool-call index to the slot currently being
+	// filled. Some upstreams reuse one index (often 0, or omit it) for every
+	// parallel call and identify calls only by id; concatenating by index alone
+	// would glue every call's arguments onto the first one.
+	toolSlots := map[int]int{}
 	finishReason := any(nil)
 	var usage map[string]any
 	for _, frame := range bytes.Split(normalizeSSEFrames(raw), []byte("\n\n")) {
@@ -423,12 +428,26 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 					if call.Index < 0 {
 						continue
 					}
-					for toolCalls == nil || call.Index >= len(toolCalls) {
-						toolCalls = append(toolCalls, map[string]any{
-							"index": len(toolCalls), "id": "", "type": "", "function": map[string]any{"name": "", "arguments": ""},
-						})
+					slotIdx, ok := toolSlots[call.Index]
+					if ok {
+						slot := toolCalls[slotIdx]
+						curID, _ := slot["id"].(string)
+						fn, _ := slot["function"].(map[string]any)
+						curName, _ := fn["name"].(string)
+						curArgs, _ := fn["arguments"].(string)
+						if (call.ID != "" && curID != "" && curID != call.ID) ||
+							(call.Function.Name != "" && curName != "" && curName != call.Function.Name && curArgs != "") {
+							ok = false
+						}
 					}
-					slot := toolCalls[call.Index]
+					if !ok {
+						slotIdx = len(toolCalls)
+						toolCalls = append(toolCalls, map[string]any{
+							"index": slotIdx, "id": "", "type": "", "function": map[string]any{"name": "", "arguments": ""},
+						})
+						toolSlots[call.Index] = slotIdx
+					}
+					slot := toolCalls[slotIdx]
 					if call.ID != "" {
 						slot["id"] = call.ID
 					}

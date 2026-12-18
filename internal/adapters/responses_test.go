@@ -1144,3 +1144,29 @@ func TestChatStreamToResponsesStreamRefusal(t *testing.T) {
 		t.Fatalf("refusal-only stream must not emit output_text deltas:\n%s", events)
 	}
 }
+
+// TestChatStreamToResponsesStreamReusedToolIndex covers upstreams that reuse
+// index 0 (or omit the index) for every parallel tool call and identify calls
+// only by id: the second call must become its own function_call item instead
+// of having its arguments glued onto the first call.
+func TestChatStreamToResponsesStreamReusedToolIndex(t *testing.T) {
+	source := `data: {"id":"cmpl-r","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}}]}` + "\n\n" +
+		`data: {"id":"cmpl-r","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_b","type":"function","function":{"name":"grep","arguments":"{\"q\":\""}}]}}]}` + "\n\n" +
+		`data: {"id":"cmpl-r","model":"gpt","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"x\"}"}}]}}]}` + "\n\n" +
+		`data: {"id":"cmpl-r","model":"gpt","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		`data: [DONE]` + "\n\n"
+	wrapped := NewChatStreamToResponsesStream(io.NopCloser(strings.NewReader(source)))
+	defer wrapped.Close()
+
+	events := drainStream(t, wrapped)
+	items := completedOutputItems(t, events)
+	if len(items) != 2 {
+		t.Fatalf("expected two function calls, got %d:\n%s", len(items), events)
+	}
+	if items[0]["type"] != "function_call" || items[0]["call_id"] != "call_a" || items[0]["name"] != "read" || items[0]["arguments"] != `{"path":"a"}` {
+		t.Fatalf("first function_call wrong: %+v", items[0])
+	}
+	if items[1]["type"] != "function_call" || items[1]["call_id"] != "call_b" || items[1]["name"] != "grep" || items[1]["arguments"] != `{"q":"x"}` {
+		t.Fatalf("second function_call wrong: %+v", items[1])
+	}
+}
