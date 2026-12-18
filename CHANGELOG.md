@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.43.1] - 2026-12-16
+
+### Fixed
+
+- v4.43.0 未发布：CI 的 `format:check` 报 `web/src/i18n/zh.ts` 未按 Prettier 换行，Release 被 CI 门禁拦截。本版仅补上格式化（无逻辑变更），功能同 v4.43.0。
+
 ## [v4.43.0] - 2026-12-16
 
 ### Fixed
