@@ -4,6 +4,22 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.55.0] - 2026-12-19
+
+### Fixed
+
+- **流中断错误帧按下游协议输出**：`internal/httpapi/availability_delivery.go` 在检测到流被截断（没有收到 `finish_reason`、`[DONE]`、`message_stop`/`stop_reason`、`response.completed` 等终态信号）时会补发一个错误帧，此前固定发 OpenAI chat 形状的 `data: {"error":{...}}`。对 `/v1/messages` 客户端（Anthropic SDK）该帧缺少 `event: error` 与 `{"type":"error","error":{...}}` 信封，SDK 流解码器不认，截断的回答看起来像正常结束；对 `/v1/responses` 客户端也不是合法错误事件。现在按客户端协议选帧：
+  - Anthropic：`event: error` + `{"type":"error","error":{"type":"api_error","message":"upstream stream ended before completion"}}`
+  - Responses：`event: error` + `{"type":"error","code":"stream_interrupted","message":"...","param":null}`
+  - chat/completions：保持原帧。
+  - 翻译路径（OpenAI→Anthropic、Chat→Responses、Anthropic→OpenAI、Gemini→OpenAI）本就会发各自协议的失败事件，已由 `sawFailure` 识别，不重复补帧。
+- 测试：新增 `TestTruncatedSSEErrorFrameMatchesClientProtocol`（Anthropic / Responses / OpenAI chat 三种场景，断言帧内容、互不串协议、outcome=failed）。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：labring/aiproxy、LeenHawk/gproxy、openziti/llm-gateway、MiXaiLL76/auto_ai_router、giaupan/toolcase-gateway（冷门 8★）、asyncdargen/claude-proxy（冷门 14★）。aiproxy 近期的「clean EOF before [DONE] 要报错 / Claude 与 Gemini 流在 message_stop 结束 / 流中上游错误在各协议只报一次」三项检查后确认我们已有等价能力（Anthropic/Gemini/Chat→Responses 翻译器都带 `sawFinish` 保护，`availability_delivery.go` 统一补帧并去重），但顺着这条线发现补帧本身没有按协议区分——即本轮修复；其余项目（gproxy 的 CLI 适配、llm-gateway 的零信任网络、auto_ai_router 的 provider 计费细节、toolcase 的工具名大小写修复、claude-proxy 的多账号轮换）评估后本轮不纳入。
+- 全量校验：`gofmt / go build / go vet / go test ./... / docsgen / staticcheck / deadcode` 全部通过。
+
 ## [v4.54.0] - 2026-12-18
 
 ### Fixed

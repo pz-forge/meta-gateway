@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 123 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 124 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.55.0 | **流中断错误帧按下游协议输出**：上游流被截断（没收到 `finish_reason`/`[DONE]`/`message_stop`/`response.completed`）时，网关补发的错误帧此前固定是 OpenAI chat 形状的 `data: {"error":...}`。对 `/v1/messages`（Anthropic）客户端该帧被 SDK 忽略——缺 `event: error` 和 `{"type":"error","error":{...}}` 信封；对 `/v1/responses` 客户端也不是合法错误事件（应为 `event: error` + `type/code/message/param`）。现在按客户端协议选帧：Anthropic→`event: error`+`{"type":"error","error":{"type":"api_error",...}}`，Responses→`event: error`+`{"type":"error","code":"stream_interrupted",...}`，chat/completions 保持原帧；翻译路径（OpenAI→Anthropic、Chat→Responses）本就会发各自协议的 failed 事件，不受影响 |
 | v4.54.0 | **Anthropic→OpenAI 流式终态 usage 继承 message_start 输入侧**：Anthropic 流只在 `message_start` 里带 `input_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`，`message_delta` 通常只给 `output_tokens`。此前翻译成 OpenAI 流时，终态 chunk 的 usage 会写成 `prompt_tokens:0` 且缺 `total_tokens`（本地 tee 因零值跳过合并仍能正确计费，但下游客户端看到的终态用量是残的）。现在翻译器记住 `message_start` 的 prompt/cache 计数，`message_delta` 缺省时回填并补 `total_tokens`；`message_start` 仅有 cache 计数（prompt=0）时也不再丢弃 |
 | v4.53.0 | **流式并行 tool call 复用 index 修复 + usage 计数容错**：部分 OpenAI 兼容上游把多个并行 tool call 都塞在 `index=0`（或干脆不带 index），只靠 `id` 区分调用。新增 `toolCallDeltaStartsAnotherCall`（id 变化、或参数已开始后 name 变化即视为新调用），在 Anthropic 流式翻译（`tool_use` 新 block）、Responses 流式翻译（新 `function_call` item）、`aggregateChatStream`（新 tool_call slot）三处按 id 重绑 index，避免第二个调用的参数被拼进第一个或整段丢失；usage 解析新增 `tokenCount` 自定义类型，容忍 `12.0`、`"12"` 这类非整数计数与非法/负值（坏字段归 0 不再让整个 usage 反序列化失败而丢掉计费） |
 | v4.52.0 | **CI 稳定性 + Anthropic 错误信封加固**：`TestLoginLockoutIsPerClientNotGlobal` 改为统计整轮 150 次洪泛的拒绝率（≥75%）且尾部 10 次至少 8 次 429，不再断言「第 150 次恰好 429」——race 慢跑时 per-IP 桶 30/min 会 refill 出 token，边界上偶发 401 会把 tag CI 的 race job 卡挂（v4.51.0 发布时真实踩到，rerun 才过）；错误信封改写响应体时顺手清掉 `Content-Encoding`/`Content-Range`/`Content-Length` 等旧响应体头，避免上游压缩错误被二次解码，补 1 个测试 |

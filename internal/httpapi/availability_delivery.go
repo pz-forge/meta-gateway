@@ -156,6 +156,37 @@ func (b *observedBody) Read(data []byte) (int, error) {
 // frame falls into an unknown-upstream-error bucket that is never retried.
 var streamInterruptedSSEFrame = []byte(`data: {"error":{"message":"upstream stream ended before completion","type":"server_error","code":"stream_interrupted","status":502,"param":null}}` + "\n\n")
 
+// streamInterruptedAnthropicFrame is the same interruption notice for a native
+// /v1/messages client. Anthropic-style SSE clients match `event: error` and a
+// {"type":"error","error":{...}} envelope; handing them an OpenAI-shaped
+// `data: {"error":...}` frame is ignored by the SDK stream decoder, so the
+// clipped answer could look like a normal end.
+var streamInterruptedAnthropicFrame = []byte("event: error\n" +
+	`data: {"type":"error","error":{"type":"api_error","message":"upstream stream ended before completion"}}` + "\n\n")
+
+// streamInterruptedResponsesFrame is the same notice for a /v1/responses
+// client. The Responses API reports mid-stream failures as an `event: error`
+// whose data carries type/code/message/param (there is no choices-based
+// `{"error":...}` chat frame in that protocol).
+var streamInterruptedResponsesFrame = []byte("event: error\n" +
+	`data: {"type":"error","code":"stream_interrupted","message":"upstream stream ended before completion","param":null}` + "\n\n")
+
+// streamInterruptedFrame picks the interruption notice that matches the
+// client's wire protocol. Translated paths already emit their own protocol
+// failure event, so this only matters for pass-through streams (Anthropic
+// upstream on /v1/messages, Responses upstream on /v1/responses) and the
+// default OpenAI chat/completions surface.
+func streamInterruptedFrame(req proxy.Request) []byte {
+	switch {
+	case req.DownstreamProtocol == "anthropic":
+		return streamInterruptedAnthropicFrame
+	case req.OpenAIPath == "responses":
+		return streamInterruptedResponsesFrame
+	default:
+		return streamInterruptedSSEFrame
+	}
+}
+
 // Record final delivery separately from attempts: a recovered failover is one
 // successful request, while a stream broken after HTTP 200 is not a success.
 func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx context.Context,
@@ -258,7 +289,7 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 	if stream && tracked.status >= 200 && tracked.status < 300 && !tracked.sawTerminal.Load() && !tracked.sawFailure.Load() &&
 		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) &&
 		(result == nil || !result.StreamAnomaly) {
-		_, _ = tracked.Write(streamInterruptedSSEFrame)
+		_, _ = tracked.Write(streamInterruptedFrame(req))
 	}
 	return
 }
