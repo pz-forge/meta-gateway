@@ -901,6 +901,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	relayHandler.SetLiveTrace(liveRegistry)
 	newLiveTraceHandler(liveRegistry).Register(adminGroup)
 	v1Group := chi.NewRouter()
+	v1Group.Use(anthropicErrorEnvelopeMiddleware)
 	v1Group.Use(auth.NewDownstreamAuth(db.DownstreamKey).Middleware())
 	v1Group.Use(teamHandler.RelayMiddleware)
 	v1Group.Use(rateLimitMiddleware(relayLimiter, downstreamRateKey, "relay", metrics))

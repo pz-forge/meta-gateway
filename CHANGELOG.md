@@ -4,6 +4,20 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.51.0] - 2026-12-18
+
+### Fixed
+
+- **Anthropic 端点错误响应不是 Anthropic 错误信封**：`/v1/messages` 与 `/v1/messages/count_tokens` 上的失败响应此前是 `{"error":"..."}` 扁平 JSON（本地校验/鉴权/限流/路由），或是上游原样透传的 OpenAI / new-api 错误体，甚至 401 是 `text/plain`。Anthropic SDK（Claude Code 等）按 `{"type":"error","error":{"type":"<type>","message":"..."}}` 区分错误类型，拿不到 envelope 时无法区分 401/404/429。现在新增 Anthropic 错误信封中间件，只拦 `/v1/messages*` 且 `status >= 400` 的响应（200 流式零影响）：
+  - 从响应体里提取 `message`（兼容扁平 `{"error":"..."}`、OpenAI `error.message`、new-api `error.message/code`、顶层 `message`/`detail`、纯文本），状态码映射 Anthropic 错误类型（400→`invalid_request_error`、401→`authentication_error`、403→`permission_error`、404→`not_found_error`、413→`request_too_large`、429/402→`rate_limit_error`、529→`overloaded_error`、其余 5xx→`api_error`）；上游 type 若本身就是 Anthropic 类型则保留；
+  - 已是合法 Anthropic 信封的上游错误（原生 Anthropic 渠道）原样透传；
+  - 错误体缓冲上限 16KB，message 折叠空白并截断到 2048 字符；`Content-Type` 统一 `application/json`。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：pcaarvalho/llm-gateway-conformance（冷门）、Lokesh-Chimakurthi/rosetta-llm（冷门）、gumieri/nenya（冷门）、theagentrouter/agent-router（Envoy AI Gateway）、mlflow/mlflow AI Gateway、IBM/mcp-context-forge。用 conformance 的 `gwcheck.py` 对生产 `/v1/messages` + `/v1/chat/completions` 实测，唯一 WARN 就是 `anthropic.errors.shape`（错误体缺 `{type:"error",error:{type}}`），据此落地本补丁。rosetta-llm 的 stop reason 映射（refusal→content_filter，v4.44.0 已有）、SSE 单事件上限、错误词汇翻译评估后未采纳（生产无对应问题）；nenya 的峰谷时段策略不适用（无分时定价）；agent-router 的 MergeBackends 配额/故障转移与 MCP 多后端指令聚合不适用；mlflow AI Gateway 的路径段 `..` 校验（我们已有 `IsSafeURLPathSuffix`）与上游方法覆盖头过滤（出站只带固定头集合）已等价覆盖；mcp-context-forge 的 MCP/A2A 网关不在当前路线。
+- 测试：新增 `internal/httpapi/anthropic_error_test.go`（本地扁平错误改写、状态码映射表、Anthropic 信封透传、OpenAI/new-api 错误翻译、纯文本 401/404 包裹、非 Anthropic 路径不受影响、SSE 200 流式透传与 Flush）。
+
 ## [v4.50.0] - 2026-12-18
 
 ### Fixed
