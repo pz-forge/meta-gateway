@@ -141,6 +141,33 @@ func TestAggregateChatStreamCRLF(t *testing.T) {
 	}
 }
 
+func TestAggregateChatStreamRefusal(t *testing.T) {
+	stream := "data: {\"id\":\"c2\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"refusal\":\"I can't \"}}]}\n\n" +
+		"data: {\"id\":\"c2\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"help.\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	raw, err := aggregateChatStream(strings.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var completion struct {
+		Choices []struct {
+			Message struct {
+				Content any    `json:"content"`
+				Refusal string `json:"refusal"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &completion); err != nil {
+		t.Fatalf("decode: %v\n%s", err, raw)
+	}
+	if len(completion.Choices) != 1 || completion.Choices[0].Message.Refusal != "I can't help." {
+		t.Fatalf("refusal missing: %s", raw)
+	}
+	if completion.Choices[0].Message.Content != nil {
+		t.Fatalf("refusal-only stream should leave content null: %s", raw)
+	}
+}
+
 func TestSynthesizeStreamFromCompletion(t *testing.T) {
 	completion := []byte(`{"id":"c9","created":7,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"all at once"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`)
 	raw, err := synthesizeStreamFromCompletion(completion)

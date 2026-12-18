@@ -4,6 +4,18 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.50.0] - 2026-12-18
+
+### Fixed
+
+- **流式首帧判定漏掉 refusal / reasoning / audio，拒答流被当成空响应重试**：`classifyStreamFrames` 只识别 `delta.content` / `tool_calls` / `function_call` / `reasoning_content`，上游若只返回 `delta.refusal`（模型拒答）、`delta.reasoning`（部分兼容上游使用的 reasoning 别名）或 `delta.audio`，200 SSE 会被判成 `streamSilent` → 主动关流、记 `ErrEmptyCompletion` 并换渠道/报错，客户端拿不到拒答或音频内容。现在这些 delta 都算真实内容，正常 commit 给客户端。
+- **强制 stream→non-stream 聚合丢 refusal / reasoning 别名**：`aggregateChatStream` 只拼 `content` / `reasoning_content` / `tool_calls`，`delta.refusal` 与 `delta.reasoning` 被丢弃。现在 refusal 聚合到 `message.refusal`（纯拒答时 `content` 置 `null`），无 `reasoning_content` 时把 `delta.reasoning` 落到 `reasoning_content`。
+
+### 说明
+
+- 对标 6 个首次纳入的项目：musistudio/claude-code-router、kgateway-dev/kgateway、kubernetes-sigs/gateway-api-inference-extension、getlago/lago、openmeterio/openmeter、vllm-project/production-stack。ccr #2036（bound SSE fallback inspection：peek 超时后转发原流并处理 keepalive）评估后放弃——我们 peek 已有 `maxStreamFirstChunkBytes` 上限与 first-byte 超时，且生产近 3 天无 first-byte timeout / silent 记录；ccr #2026（pending 时捕获客户端 FIN）已有客户端取消/499 处理；kgateway（OIDC discovery 刷新、ServiceEntry 排序）、Gateway API Inference Extension（锁/端口注解校验）、Lago（钱包、时间戳归一）、OpenMeter（过滤器校验）、vLLM production-stack（指标、前缀缓存）均为不适用或已有等价能力。
+- 测试：`internal/proxy/proxy_test.go` 的首帧判定表新增 reasoning 别名 / refusal / audio 用例；新增 `TestAggregateChatStreamRefusal`。
+
 ## [v4.49.0] - 2026-12-18
 
 ### Fixed

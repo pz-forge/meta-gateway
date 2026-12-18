@@ -132,6 +132,9 @@ func classifySSEFrame(frame []byte) (streamPrefixDecision, bool) {
 					ToolCalls        []json.RawMessage `json:"tool_calls"`
 					FunctionCall     json.RawMessage   `json:"function_call"`
 					ReasoningContent json.RawMessage   `json:"reasoning_content"`
+					Reasoning        json.RawMessage   `json:"reasoning"`
+					Refusal          json.RawMessage   `json:"refusal"`
+					Audio            json.RawMessage   `json:"audio"`
 				} `json:"delta"`
 			} `json:"choices"`
 		}
@@ -143,7 +146,9 @@ func classifySSEFrame(frame []byte) (streamPrefixDecision, bool) {
 		}
 		for _, choice := range frameBody.Choices {
 			if jsonValuePresent(choice.Delta.Content) || len(choice.Delta.ToolCalls) > 0 ||
-				jsonValuePresent(choice.Delta.FunctionCall) || jsonValuePresent(choice.Delta.ReasoningContent) {
+				jsonValuePresent(choice.Delta.FunctionCall) || jsonValuePresent(choice.Delta.ReasoningContent) ||
+				jsonValuePresent(choice.Delta.Reasoning) || jsonValuePresent(choice.Delta.Refusal) ||
+				jsonValuePresent(choice.Delta.Audio) {
 				return streamCommit, true
 			}
 		}
@@ -343,6 +348,8 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 	message := map[string]any{}
 	content := strings.Builder{}
 	reasoning := strings.Builder{}
+	reasoningAlias := strings.Builder{}
+	refusal := strings.Builder{}
 	var toolCalls []map[string]any
 	finishReason := any(nil)
 	var usage map[string]any
@@ -365,6 +372,8 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 						Role             string `json:"role"`
 						Content          string `json:"content"`
 						ReasoningContent string `json:"reasoning_content"`
+						Reasoning        string `json:"reasoning"`
+						Refusal          string `json:"refusal"`
 						ToolCalls        []struct {
 							Index    int    `json:"index"`
 							ID       string `json:"id"`
@@ -405,6 +414,8 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 				}
 				content.WriteString(choice.Delta.Content)
 				reasoning.WriteString(choice.Delta.ReasoningContent)
+				reasoningAlias.WriteString(choice.Delta.Reasoning)
+				refusal.WriteString(choice.Delta.Refusal)
 				for _, call := range choice.Delta.ToolCalls {
 					// A negative index is not a valid slot: the upstream is
 					// misbehaving (or hostile). Skip the fragment rather than
@@ -440,8 +451,16 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 		message["role"] = "assistant"
 	}
 	message["content"] = content.String()
+	if refusal.Len() > 0 {
+		message["refusal"] = refusal.String()
+		if content.Len() == 0 {
+			message["content"] = nil
+		}
+	}
 	if reasoning.Len() > 0 {
 		message["reasoning_content"] = reasoning.String()
+	} else if reasoningAlias.Len() > 0 {
+		message["reasoning_content"] = reasoningAlias.String()
 	}
 	if toolCalls != nil {
 		message["tool_calls"] = toolCalls

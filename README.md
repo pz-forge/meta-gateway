@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 118 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 119 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.50.0 | **流式内容判定补齐 refusal/reasoning/audio**：`classifyStreamFrames` 把 `delta.refusal`/`delta.reasoning`/`delta.audio` 视为真实内容，拒答流不再被当作空响应重试；`aggregateChatStream` 聚合 `message.refusal`（纯拒答 content=null）与 `reasoning` 别名 |
 | v4.49.0 | **Responses 拒答内容保留**：chat 上游 `message.refusal` / `delta.refusal` 翻译为 Responses message item 的 `refusal` content part（非流式 + 流式 `response.refusal.delta`/`.done` 事件），不再丢成空消息；纯拒答流不生成空 `output_text` 消息 |
 | v4.48.0 | **流式请求改写保留大整数精度**：注入 `stream_options.include_usage` 与渠道强制 `stream` 改写改用 `map[string]json.RawMessage` 只动目标字段，`seed`/工具 schema 中的 64 位整数不再经 float64 丢精度；已带 `include_usage` 时不再整包重写 |
 | v4.47.0 | **Anthropic 工具语义补齐**：① 工具定义双向透传 `strict`（chat→Anthropic 的 `function.strict`、Anthropic→chat 的 `tool.strict`，未设置不补字段）。② `parallel_tool_calls: false` → Anthropic `tool_choice.disable_parallel_tool_use: true`（无 tool_choice 补 `auto`，`none` 除外）；反向 `disable_parallel_tool_use: true` → `parallel_tool_calls: false` |

@@ -1116,6 +1116,9 @@ func TestClassifyStreamFrames(t *testing.T) {
 		{"empty delta then DONE is silent", "data: {\"choices\":[{\"delta\":{},\"index\":0}]}\n\ndata: [DONE]\n\n", streamSilent},
 		{"usage-only frame then DONE is silent", "data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n", streamSilent},
 		{"reasoning content commits", "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n", streamCommit},
+		{"reasoning alias commits", "data: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking\"}}]}\n\n", streamCommit},
+		{"refusal commits", "data: {\"choices\":[{\"delta\":{\"refusal\":\"I can't help.\"}}]}\n\n", streamCommit},
+		{"audio delta commits", "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AAAA\",\"transcript\":\"hi\"}}}]}\n\n", streamCommit},
 		{"tool calls commit", "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"t\"}]}}]}\n\n", streamCommit},
 		// Fail-open shapes must commit immediately (never judged silent).
 		{"non-json keepalive commits", ": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n", streamCommit},
