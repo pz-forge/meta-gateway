@@ -69,6 +69,7 @@ type anthropicTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
+	Strict      *bool           `json:"strict"`
 }
 
 // MessagesToOpenAIChat converts a native Anthropic Messages request body into
@@ -163,6 +164,9 @@ func MessagesToOpenAIChat(body []byte) ([]byte, error) {
 		outbound["tools"] = tools
 		if choice := anthropicToolChoiceToOpenAI(incoming.ToolChoice); choice != nil {
 			outbound["tool_choice"] = choice
+		}
+		if anthropicDisablesParallelToolUse(incoming.ToolChoice) {
+			outbound["parallel_tool_calls"] = false
 		}
 	}
 	// Ask the upstream for usage in the final stream chunk so conversion has it.
@@ -349,6 +353,9 @@ func anthropicToolsToOpenAI(tools []anthropicTool) []map[string]any {
 		} else {
 			function["parameters"] = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
+		if tool.Strict != nil {
+			function["strict"] = *tool.Strict
+		}
 		out = append(out, map[string]any{"type": "function", "function": function})
 	}
 	return out
@@ -385,6 +392,21 @@ func anthropicToolChoiceToOpenAI(raw json.RawMessage) any {
 }
 
 func errorsNew(text string) error { return fmt.Errorf("%s", text) }
+
+// anthropicDisablesParallelToolUse reports whether an Anthropic tool_choice
+// object asks for at most one tool call (disable_parallel_tool_use=true).
+func anthropicDisablesParallelToolUse(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var choice struct {
+		DisableParallelToolUse *bool `json:"disable_parallel_tool_use"`
+	}
+	if err := json.Unmarshal(raw, &choice); err != nil {
+		return false
+	}
+	return choice.DisableParallelToolUse != nil && *choice.DisableParallelToolUse
+}
 
 // ---- response: OpenAI chat/completions → Anthropic Messages ----
 

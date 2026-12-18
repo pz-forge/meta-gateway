@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 115 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 116 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.47.0 | **Anthropic 工具语义补齐**：① 工具定义双向透传 `strict`（chat→Anthropic 的 `function.strict`、Anthropic→chat 的 `tool.strict`，未设置不补字段）。② `parallel_tool_calls: false` → Anthropic `tool_choice.disable_parallel_tool_use: true`（无 tool_choice 补 `auto`，`none` 除外）；反向 `disable_parallel_tool_use: true` → `parallel_tool_calls: false` |
 | v4.46.0 | **翻译层 token 上限别名 + 图片透传**：① chat→Anthropic 与 chat→Gemini 按 `max_tokens → max_completion_tokens → max_output_tokens` 取第一个正数（不再忽略现代 SDK 的 `max_completion_tokens` 回落到默认上限，别名不外泄）。② chat→Anthropic 的 user/assistant/tool content 数组里 `image_url` 转 Anthropic `image` block（data URL→base64 source、http(s)→url source，`image/jpg`→`image/jpeg`），有图时 user 与带图 `tool_result` 都发 content blocks 数组；chat→Gemini 的 `image_url` 转 `inlineData`/`fileData`。③ Anthropic→OpenAI Chat 的 `image` block 转 `image_url`（base64→data URL、url 原样），不再只取 text |
 | v4.45.0 | **Responses 自定义工具（custom / freeform）跨 chat 翻译 + Anthropic 初始工具参数**：① `custom` 工具（如 Codex 的 `apply_patch`）不再被当 dropped：请求侧包装成单字符串参数 `input` 的 chat function，`tool_choice:{"type":"custom",…}` 同步映射；历史里的 `custom_tool_call` / `custom_tool_call_output` 转成 assistant `tool_calls` / `tool` 消息（与并行调用一起折叠），`*_call_output` 的 `output` 也接受 content parts 数组。② 响应侧经 `ResponseWithCustomTools` / `StreamWithCustomTools` 透传 custom 工具名：非流输出 `custom_tool_call` item（拆出 freeform `input`），流式发 `response.custom_tool_call_input.delta` / `.done` 与 `custom_tool_call` 的 `output_item.added/done`；有 custom 工具时等拿到 name 再分类，普通 function 照旧流式。③ `AnthropicToOpenAIStream` 转发 `content_block_start` 里非空的 `input`（兼容不发 `input_json_delta` 的 Anthropic 兼容上游）。参考 new-api #8520 / gpt-load #997、bifrost #9824 |
 | v4.44.0 | **Responses 并行工具调用合并 + 截断标记 incomplete + usage 明细**：① `responsesInputToMessages` 把相邻 `function_call` 折叠进同一 assistant 消息的 `tool_calls`（并行调用不再拆成多个 assistant turn，chat 上游不再 400、Anthropic 不再缺紧邻 `tool_result`）；`role:"tool"` message 带 `tool_call_id`。② `finish_reason: length/content_filter` → Responses `status:"incomplete"` + `incomplete_details`（`max_output_tokens` / `content_filter`），输出 item 同步 `incomplete`，流式改发 `response.incomplete`（不再 `response.completed`）。③ 新增 `chatUsageToResponsesUsage`：流式/非流统一 output usage 形状，保留 `cached_tokens` 与 `reasoning_tokens` 明细。④ Anthropic `stop_reason:"refusal"` → `finish_reason:"content_filter"`。⑤ 上下文估算 data URI 正则支持 `;BASE64` 大小写与 URL-safe base64（`-_`） |

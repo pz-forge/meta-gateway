@@ -98,6 +98,7 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 		System              json.RawMessage `json:"system"`
 		Tools               json.RawMessage `json:"tools"`
 		ToolChoice          json.RawMessage `json:"tool_choice"`
+		ParallelToolCalls   *bool           `json:"parallel_tool_calls"`
 	}
 	if err := json.Unmarshal(openaiBody, &incoming); err != nil {
 		return nil, fmt.Errorf("anthropic: decode chat body: %w", err)
@@ -237,7 +238,19 @@ func ChatToAnthropicMessages(openaiBody []byte) ([]byte, error) {
 	// answers a tool-wielding OpenAI client with prose it cannot act on.
 	if tools := openAIToolsToAnthropic(incoming.Tools); len(tools) > 0 {
 		outbound["tools"] = tools
-		if choice := openAIToolChoiceToAnthropic(incoming.ToolChoice); choice != nil {
+		choice := openAIToolChoiceToAnthropic(incoming.ToolChoice)
+		if incoming.ParallelToolCalls != nil && !*incoming.ParallelToolCalls {
+			// OpenAI's parallel_tool_calls=false must become Anthropic's
+			// disable_parallel_tool_use, otherwise the upstream happily emits
+			// several tool_use blocks for a client that asked for one.
+			if choice == nil {
+				choice = map[string]any{"type": "auto"}
+			}
+			if choice["type"] != "none" {
+				choice["disable_parallel_tool_use"] = true
+			}
+		}
+		if choice != nil {
 			outbound["tool_choice"] = choice
 		}
 	}
@@ -256,6 +269,7 @@ func openAIToolsToAnthropic(raw json.RawMessage) []map[string]any {
 			Name        string          `json:"name"`
 			Description string          `json:"description"`
 			Parameters  json.RawMessage `json:"parameters"`
+			Strict      *bool           `json:"strict"`
 		} `json:"function"`
 	}
 	if err := json.Unmarshal(raw, &tools); err != nil {
@@ -274,6 +288,11 @@ func openAIToolsToAnthropic(raw json.RawMessage) []map[string]any {
 		entry := map[string]any{"name": name, "input_schema": schema}
 		if description := strings.TrimSpace(tool.Function.Description); description != "" {
 			entry["description"] = description
+		}
+		if tool.Function.Strict != nil {
+			// Anthropic tool definitions accept OpenAI's `strict` flag
+			// (constrained decoding); keep it instead of silently dropping it.
+			entry["strict"] = *tool.Function.Strict
 		}
 		out = append(out, entry)
 	}

@@ -4,6 +4,20 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.47.0] - 2026-12-16
+
+### Fixed
+
+- **Anthropic 工具定义丢失 `strict` 标志**：OpenAI chat 工具定义里的 `function.strict` 在 `openAIToolsToAnthropic` 中被丢弃，Anthropic 上游无法启用结构化输出约束；反向 `anthropicToolsToOpenAI` 也丢掉 Anthropic 工具上的 `strict`。现在双向保留（`true`/`false` 原样转发，未提供时不补字段）。对标 Portkey-AI/gateway #1542。
+- **`parallel_tool_calls: false` 未翻译成 Anthropic `disable_parallel_tool_use`**：OpenAI 客户端明确只要单次工具调用时，chat→Anthropic 仍可能收到并行 `tool_use`；反过来 Anthropic 请求里的 `tool_choice.disable_parallel_tool_use=true` 也在 Anthropic→chat 翻译中被丢弃。现在：
+  - chat→Anthropic：`parallel_tool_calls=false` 且提供了工具时，给 `tool_choice` 加上 `disable_parallel_tool_use: true`（未指定 `tool_choice` 时补 `{"type":"auto"}`；`tool_choice:"none"` 除外）。
+  - Anthropic→chat：`tool_choice.disable_parallel_tool_use=true` 时输出 `parallel_tool_calls: false`。
+
+### 说明
+
+- 本轮自查翻译层 + 对标 6 个项目（BerriAI/litellm、songquanpeng/one-api、Portkey-AI/gateway、apache/apisix、Helicone/helicone、Kong/kong，均为此前未对标过的新项目）。采纳 Portkey #1542 的 `strict` 透传；APISIX #14328（从 incomplete/failed Responses 流读取 usage）评估后放弃——`internal/usage` 已对任意 SSE 事件的 `response.usage` 提取，属于已有等价能力；其余项目近期 PR 为 UI/CI/安全配置类，无适用项。
+- 测试：新增 `TestChatToAnthropicMessagesForwardsStrictToolField`、`TestMessagesToOpenAIChatForwardsStrictToolField`、`TestChatToAnthropicMessagesTranslatesParallelToolCalls`、`TestMessagesToOpenAIChatTranslatesDisableParallelToolUse`。
+
 ## [v4.46.0] - 2026-12-16
 
 ### Fixed

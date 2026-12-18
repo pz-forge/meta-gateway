@@ -541,3 +541,76 @@ func TestMessagesToOpenAIChatForwardsImages(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagesToOpenAIChatForwardsStrictToolField(t *testing.T) {
+	body := []byte(`{
+		"model":"claude-sonnet-4-5",
+		"max_tokens":128,
+		"messages":[{"role":"user","content":"hi"}],
+		"tools":[
+			{"name":"get_weather","description":"d","input_schema":{"type":"object","properties":{}},"strict":true},
+			{"name":"plain","input_schema":{"type":"object"},"strict":false},
+			{"name":"defaulted","input_schema":{"type":"object"}}
+		]
+	}`)
+	converted, err := MessagesToOpenAIChat(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Tools []struct {
+			Function struct {
+				Name   string `json:"name"`
+				Strict *bool  `json:"strict"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(converted, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Tools) != 3 {
+		t.Fatalf("tools=%s", converted)
+	}
+	if parsed.Tools[0].Function.Name != "get_weather" || parsed.Tools[0].Function.Strict == nil || !*parsed.Tools[0].Function.Strict {
+		t.Fatalf("strict=true not forwarded: %s", converted)
+	}
+	if parsed.Tools[1].Function.Strict == nil || *parsed.Tools[1].Function.Strict {
+		t.Fatalf("strict=false not forwarded: %s", converted)
+	}
+	if parsed.Tools[2].Function.Strict != nil {
+		t.Fatalf("omitted strict should stay omitted: %s", converted)
+	}
+}
+
+func TestMessagesToOpenAIChatTranslatesDisableParallelToolUse(t *testing.T) {
+	base := `"model":"claude-sonnet-4-5","max_tokens":128,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"get_weather","input_schema":{"type":"object"}}]`
+	cases := []struct {
+		name     string
+		choice   string
+		wantFlag bool
+	}{
+		{"disabled", `"tool_choice":{"type":"auto","disable_parallel_tool_use":true}`, true},
+		{"enabled", `"tool_choice":{"type":"auto","disable_parallel_tool_use":false}`, false},
+		{"absent", `"tool_choice":{"type":"auto"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			converted, err := MessagesToOpenAIChat([]byte(`{` + base + `,` + tc.choice + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parsed map[string]any
+			if err := json.Unmarshal(converted, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			flag, ok := parsed["parallel_tool_calls"].(bool)
+			if tc.wantFlag {
+				if !ok || flag {
+					t.Fatalf("parallel_tool_calls=false missing: %s", converted)
+				}
+			} else if ok {
+				t.Fatalf("unexpected parallel_tool_calls: %s", converted)
+			}
+		})
+	}
+}

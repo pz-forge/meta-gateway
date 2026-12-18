@@ -286,3 +286,83 @@ func TestChatToAnthropicMessagesForwardsImages(t *testing.T) {
 		t.Fatalf("tool_result blocks wrong: %+v", resultBlocks)
 	}
 }
+
+func TestChatToAnthropicMessagesForwardsStrictToolField(t *testing.T) {
+	body := []byte(`{
+		"model":"claude-sonnet-4-5",
+		"messages":[{"role":"user","content":"hi"}],
+		"tools":[
+			{"type":"function","function":{"name":"get_weather","description":"d","parameters":{"type":"object","properties":{"city":{"type":"string"}}},"strict":true}},
+			{"type":"function","function":{"name":"plain","parameters":{"type":"object"},"strict":false}},
+			{"type":"function","function":{"name":"defaulted","parameters":{"type":"object"}}}
+		]
+	}`)
+	out, err := adapters.ChatToAnthropicMessages(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Tools []struct {
+			Name   string `json:"name"`
+			Strict *bool  `json:"strict"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Tools) != 3 {
+		t.Fatalf("tools=%s", out)
+	}
+	if parsed.Tools[0].Name != "get_weather" || parsed.Tools[0].Strict == nil || !*parsed.Tools[0].Strict {
+		t.Fatalf("strict=true not forwarded: %s", out)
+	}
+	if parsed.Tools[1].Strict == nil || *parsed.Tools[1].Strict {
+		t.Fatalf("strict=false not forwarded: %s", out)
+	}
+	if parsed.Tools[2].Strict != nil {
+		t.Fatalf("omitted strict should stay omitted: %s", out)
+	}
+}
+
+func TestChatToAnthropicMessagesTranslatesParallelToolCalls(t *testing.T) {
+	tools := `"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}]`
+	cases := []struct {
+		name        string
+		extra       string
+		wantChoice  bool
+		wantDisable bool
+	}{
+		{"false without choice", `"parallel_tool_calls":false`, true, true},
+		{"false with auto", `"parallel_tool_calls":false,"tool_choice":"auto"`, true, true},
+		{"false with none", `"parallel_tool_calls":false,"tool_choice":"none"`, true, false},
+		{"true", `"parallel_tool_calls":true`, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],` + tools + `,` + tc.extra + `}`)
+			out, err := adapters.ChatToAnthropicMessages(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parsed struct {
+				ToolChoice map[string]any `json:"tool_choice"`
+			}
+			if err := json.Unmarshal(out, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantChoice {
+				if parsed.ToolChoice != nil {
+					t.Fatalf("unexpected tool_choice: %s", out)
+				}
+				return
+			}
+			if parsed.ToolChoice == nil {
+				t.Fatalf("missing tool_choice: %s", out)
+			}
+			disable, _ := parsed.ToolChoice["disable_parallel_tool_use"].(bool)
+			if disable != tc.wantDisable {
+				t.Fatalf("disable_parallel_tool_use=%v want %v: %s", disable, tc.wantDisable, out)
+			}
+		})
+	}
+}
