@@ -314,5 +314,31 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	lines = append(lines, fmt.Sprintf("健康: %d · 降级: %d · 不健康: %d · 已禁用: %d · 自动禁用: %d", healthy, degraded, unhealthy, disabled, autoDisabled))
 	lines = append(lines, fmt.Sprintf("累计失败成员: %d", failures))
 	lines = append(lines, "低余额: 见各连接详情页")
+
+	// Usage digest: the health counts above say whether channels still answer;
+	// this block says what the day actually cost. Prompt-cache hit rate is
+	// worth surfacing because cached input bills far cheaper — a channel that
+	// silently stops reporting cache reads shows up as a cost jump long before
+	// it shows up as a failure.
+	since := s.now().Add(-24 * time.Hour)
+	if usage, err := db.Usage.SummarySince(store.UsageScope{}, &since); err != nil {
+		log.Printf("alert: daily summary usage: %v", err)
+	} else if usage.RequestCount > 0 {
+		lines = append(lines, fmt.Sprintf("近24小时请求: %d（2xx %d · 4xx %d · 5xx %d）",
+			usage.RequestCount, usage.OkCount, usage.ClientErrorCount, usage.ServerErrorCount))
+		lines = append(lines, fmt.Sprintf("Token: prompt %d · completion %d · 合计 %d",
+			usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens))
+		if usage.PromptTokens > 0 {
+			rate := float64(usage.CacheReadTokens) / float64(usage.PromptTokens)
+			if rate > 1 {
+				rate = 1
+			}
+			lines = append(lines, fmt.Sprintf("提示缓存命中: %.1f%%（读取 %d tokens）", rate*100, usage.CacheReadTokens))
+		}
+		lines = append(lines, fmt.Sprintf("估算花费: $%.4f", usage.Cost))
+		if usage.AvgLatencyMs > 0 {
+			lines = append(lines, fmt.Sprintf("成功请求平均耗时: %.1fs", float64(usage.AvgLatencyMs)/1000))
+		}
+	}
 	notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
 }

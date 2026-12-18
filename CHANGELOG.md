@@ -4,6 +4,25 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.56.0] - 2026-12-19
+
+### Added
+
+- **每日摘要追加近 24 小时用量摘要**：`internal/financesweep` 的每日摘要此前只列渠道健康数据，现在在健康行后追加：
+  - `近24小时请求: N（2xx a · 4xx b · 5xx c）`
+  - `Token: prompt … · completion … · 合计 …`
+  - `提示缓存命中: xx.x%（读取 … tokens）`（`cache_read_tokens / prompt_tokens`，封顶 100%）
+  - `估算花费: $x.xxxx`
+  - `成功请求平均耗时: x.xs`（有成功样本时）
+  - 数据复用现有 `UsageStore.SummarySince(UsageScope{}, &since)`，窗口为过去 24 小时；窗口内无请求时不输出该段，查询出错只记日志不影响健康摘要发送。
+- 测试：新增 `TestDailySummaryIncludesUsageDigest`（验证 24h 窗口包含/过期排除与各统计行）和 `TestDailySummarySkipsUsageDigestWhenEmpty`。
+- 有用性：生产每日摘要已开启（`daily_summary_enabled=true`，间隔 86400s），但此前完全看不到当天 token 与花费；生产提示缓存读取占 prompt 约 88%，渠道静默丢掉缓存上报时费用会先涨、失败率不动，摘要里直接给出缓存命中率让这种回归当天可见。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：logicplanes/kaeso（流式连接内存占用优化、硬预算，评估后不纳入）、voidmind-io/voidllm（PII 守卫/规则，已有 prompt guard，不纳入）、mxyhi/token_proxy（#384「仅输出推理后遇过载自动重试」需要缓冲推理增量、牺牲实时 reasoning 展示，放弃；空回复回退我们已有空响应 failover）、thediymaker/obleth-gateway（冷门 34★，fairshare 租户调度，个人单用户场景不需要）、modelship-ai/modelship（Responses 流失败补 `error` 事件再 `response.failed`，生产 7 天 /v1/responses 零请求，低优先级不搞）、renefichtmueller/adaptive-llm-gateway（冷门 20★，阈值路由评估不纳入）。
+- 全量校验：`gofmt / go build / go vet / go test ./... / docsgen / staticcheck / deadcode` 全部通过。
+
 ## [v4.55.0] - 2026-12-19
 
 ### Fixed
