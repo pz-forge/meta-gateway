@@ -85,6 +85,16 @@ type ChatStreamToResponsesStream struct {
 	reasoningAnnounced bool
 	reasoningText      strings.Builder
 
+	// Chat upstreams signal a declined answer through delta.refusal (a string
+	// streamed instead of content). Responses clients render that as a message
+	// item whose content part is {"type":"refusal","refusal":...}, announced
+	// lazily in first-seen order and streamed with response.refusal.delta /
+	// .done events.
+	refusalIndex     int
+	refusalItemID    string
+	refusalAnnounced bool
+	refusalText      strings.Builder
+
 	// sawFinish records that the upstream chat stream actually reached a
 	// terminal marker — a choice finish_reason or [DONE]. Without it the stream
 	// was cut off mid-flight: finish() must report response.failed and never
@@ -122,6 +132,8 @@ func NewChatStreamToResponsesStreamWithCustomTools(source io.ReadCloser, customT
 		msgIndex:        -1,
 		reasoningIndex:  -1,
 		reasoningItemID: "rs_" + hexString(randomIDBytes(12)),
+		refusalIndex:    -1,
+		refusalItemID:   "msg_" + hexString(randomIDBytes(12)),
 		toolCallByIndex: map[int]*streamedToolCall{},
 		customTools:     customTools,
 	}
@@ -191,6 +203,7 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 				Content          any                  `json:"content"`
 				ReasoningContent string               `json:"reasoning_content"`
 				Reasoning        string               `json:"reasoning"`
+				Refusal          string               `json:"refusal"`
 				ToolCalls        []chatStreamToolCall `json:"tool_calls"`
 			} `json:"delta"`
 			FinishReason *string `json:"finish_reason"`
@@ -244,6 +257,9 @@ func (s *ChatStreamToResponsesStream) handleFrame(data string) {
 		}
 		for _, call := range delta.ToolCalls {
 			s.appendToolCall(call)
+		}
+		if delta.Refusal != "" {
+			s.appendRefusal(delta.Refusal)
 		}
 		var text string
 		switch value := delta.Content.(type) {
@@ -478,6 +494,50 @@ func (s *ChatStreamToResponsesStream) announceMessage() {
 	})
 }
 
+// appendRefusal streams one delta.refusal chunk as a Responses refusal message
+// item. The item is allocated lazily (a refusal-only turn must not grow a
+// phantom empty output_text message) and announced with a refusal content part
+// before the first delta, matching OpenAI's response.refusal.* event shape.
+func (s *ChatStreamToResponsesStream) appendRefusal(delta string) {
+	if !s.refusalAnnounced {
+		s.refusalAnnounced = true
+		s.refusalIndex = s.allocOutputIndex()
+		s.preamble()
+		s.pending.WriteString("event: response.output_item.added\n")
+		s.writeData(map[string]any{
+			"type": "response.output_item.added", "sequence_number": s.nextSeq(),
+			"output_index": s.refusalIndex,
+			"item": map[string]any{
+				"id": s.refusalItemID, "type": "message", "status": "in_progress",
+				"role": "assistant", "content": []any{},
+			},
+		})
+		s.pending.WriteString("event: response.content_part.added\n")
+		s.writeData(map[string]any{
+			"type": "response.content_part.added", "sequence_number": s.nextSeq(),
+			"item_id": s.refusalItemID, "output_index": s.refusalIndex, "content_index": 0,
+			"part": map[string]any{"type": "refusal", "refusal": ""},
+		})
+	}
+	s.refusalText.WriteString(delta)
+	s.pending.WriteString("event: response.refusal.delta\n")
+	s.writeData(map[string]any{
+		"type": "response.refusal.delta", "sequence_number": s.nextSeq(),
+		"item_id": s.refusalItemID, "output_index": s.refusalIndex, "content_index": 0,
+		"delta": delta,
+	})
+}
+
+// refusalMessageItem is the terminal message item carrying the full refusal
+// text as a refusal content part.
+func (s *ChatStreamToResponsesStream) refusalMessageItem(refusal, status string) map[string]any {
+	return map[string]any{
+		"id": s.refusalItemID, "type": "message", "status": status,
+		"role":    "assistant",
+		"content": []any{map[string]any{"type": "refusal", "refusal": refusal}},
+	}
+}
+
 func (s *ChatStreamToResponsesStream) nextSeq() int {
 	s.seq++
 	return s.seq
@@ -506,7 +566,7 @@ func (s *ChatStreamToResponsesStream) finish() {
 			s.announceToolCall(tc)
 		}
 	}
-	if !s.msgAnnounced && len(s.toolCalls) == 0 && !s.reasoningAnnounced {
+	if !s.msgAnnounced && len(s.toolCalls) == 0 && !s.reasoningAnnounced && !s.refusalAnnounced {
 		// Nothing streamed at all: still emit the message shape so the
 		// document carries an output item (ChatToResponses does the same).
 		s.announceMessage()
@@ -551,6 +611,22 @@ func (s *ChatStreamToResponsesStream) finish() {
 			"part": map[string]any{"type": "output_text", "text": outText, "annotations": []any{}},
 		})
 		items = append(items, outputItem{index: s.msgIndex, item: s.messageItem(outText, itemStatus)})
+	}
+	if s.refusalAnnounced {
+		refusal := s.refusalText.String()
+		s.pending.WriteString("event: response.refusal.done\n")
+		s.writeData(map[string]any{
+			"type": "response.refusal.done", "sequence_number": s.nextSeq(),
+			"item_id": s.refusalItemID, "output_index": s.refusalIndex, "content_index": 0,
+			"refusal": refusal,
+		})
+		s.pending.WriteString("event: response.content_part.done\n")
+		s.writeData(map[string]any{
+			"type": "response.content_part.done", "sequence_number": s.nextSeq(),
+			"item_id": s.refusalItemID, "output_index": s.refusalIndex, "content_index": 0,
+			"part": map[string]any{"type": "refusal", "refusal": refusal},
+		})
+		items = append(items, outputItem{index: s.refusalIndex, item: s.refusalMessageItem(refusal, itemStatus)})
 	}
 	for _, tc := range s.toolCalls {
 		if tc.custom {

@@ -26,6 +26,7 @@ type chatConvMessage struct {
 	Reasoning        string         `json:"reasoning,omitempty"`
 	ToolCalls        []chatConvCall `json:"tool_calls,omitempty"`
 	ToolCallID       string         `json:"tool_call_id,omitempty"`
+	Refusal          string         `json:"refusal,omitempty"`
 }
 
 type chatConvCall struct {
@@ -768,21 +769,18 @@ func ChatToResponsesWithCustomTools(chatBody []byte, customTools map[string]bool
 			})
 		}
 		text := messageContent(message.Content)
+		refusal := message.Refusal
 		if len(message.ToolCalls) > 0 {
 			// A chat turn may carry both prose and tool calls; keep the prose
 			// as a message item instead of dropping it with the early
 			// continue.
-			if strings.TrimSpace(text) != "" {
+			if strings.TrimSpace(text) != "" || strings.TrimSpace(refusal) != "" {
 				output = append(output, map[string]any{
-					"id":     "msg_" + hex.EncodeToString(randomIDBytes(12)),
-					"type":   "message",
-					"status": itemStatus,
-					"role":   "assistant",
-					"content": []any{map[string]any{
-						"type":        "output_text",
-						"text":        text,
-						"annotations": []any{},
-					}},
+					"id":      "msg_" + hex.EncodeToString(randomIDBytes(12)),
+					"type":    "message",
+					"status":  itemStatus,
+					"role":    "assistant",
+					"content": assistantMessageContent(text, refusal),
 				})
 			}
 			for _, call := range message.ToolCalls {
@@ -813,15 +811,11 @@ func ChatToResponsesWithCustomTools(chatBody []byte, customTools map[string]bool
 			continue
 		}
 		output = append(output, map[string]any{
-			"id":     "msg_" + hex.EncodeToString(randomIDBytes(12)),
-			"type":   "message",
-			"status": itemStatus,
-			"role":   "assistant",
-			"content": []any{map[string]any{
-				"type":        "output_text",
-				"text":        text,
-				"annotations": []any{},
-			}},
+			"id":      "msg_" + hex.EncodeToString(randomIDBytes(12)),
+			"type":    "message",
+			"status":  itemStatus,
+			"role":    "assistant",
+			"content": assistantMessageContent(text, refusal),
 		})
 	}
 	if len(output) == 0 {
@@ -943,6 +937,21 @@ func randomIDBytes(n int) []byte {
 		}
 	}
 	return buf
+}
+
+// assistantMessageContent builds the Responses message content array from a
+// chat completion message. A non-empty chat `refusal` maps to a refusal
+// content part (the shape Responses clients render as a declined answer);
+// otherwise the text becomes the usual output_text part.
+func assistantMessageContent(text, refusal string) []any {
+	if strings.TrimSpace(refusal) != "" {
+		return []any{map[string]any{"type": "refusal", "refusal": refusal}}
+	}
+	return []any{map[string]any{
+		"type":        "output_text",
+		"text":        text,
+		"annotations": []any{},
+	}}
 }
 
 func messageContent(content any) string {

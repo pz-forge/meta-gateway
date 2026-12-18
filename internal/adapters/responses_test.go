@@ -1080,3 +1080,67 @@ func TestChatStreamToResponsesStreamCustomToolsMixed(t *testing.T) {
 		t.Fatalf("completed items wrong: %+v", items)
 	}
 }
+
+func TestChatToResponsesRefusalContentPart(t *testing.T) {
+	body := []byte(`{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I can't help with that."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`)
+	out, err := ChatToResponses(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Output []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type    string `json:"type"`
+				Refusal string `json:"refusal"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	if len(parsed.Output) != 1 || parsed.Output[0].Type != "message" || len(parsed.Output[0].Content) != 1 ||
+		parsed.Output[0].Content[0].Type != "refusal" || parsed.Output[0].Content[0].Refusal != "I can't help with that." {
+		t.Fatalf("refusal content part wrong: %s", out)
+	}
+	if strings.Contains(string(out), "output_text") {
+		t.Fatalf("refusal-only message must not carry output_text: %s", out)
+	}
+}
+
+func TestChatStreamToResponsesStreamRefusal(t *testing.T) {
+	source := "data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"refusal\":\"I can't \"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"do that.\"}}]}\n\n" +
+		"data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n\n" +
+		"data: [DONE]\n\n"
+	wrapped := NewChatStreamToResponsesStream(io.NopCloser(strings.NewReader(source)))
+	defer wrapped.Close()
+	eventsBytes, err := io.ReadAll(wrapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := string(eventsBytes)
+	deltas := sseDatas(t, events, "response.refusal.delta")
+	if len(deltas) != 2 || deltas[0]["delta"] != "I can't " || deltas[1]["delta"] != "do that." {
+		t.Fatalf("refusal deltas wrong: %+v\n%s", deltas, events)
+	}
+	dones := sseDatas(t, events, "response.refusal.done")
+	if len(dones) != 1 || dones[0]["refusal"] != "I can't do that." {
+		t.Fatalf("refusal done wrong: %+v\n%s", dones, events)
+	}
+	items := completedOutputItems(t, events)
+	if len(items) != 1 || items[0]["type"] != "message" {
+		t.Fatalf("completed items wrong: %+v\n%s", items, events)
+	}
+	content, _ := items[0]["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("completed refusal content wrong: %+v", items[0])
+	}
+	part, _ := content[0].(map[string]any)
+	if part["type"] != "refusal" || part["refusal"] != "I can't do that." {
+		t.Fatalf("completed refusal part wrong: %+v", part)
+	}
+	if len(sseDatas(t, events, "response.output_text.delta")) != 0 {
+		t.Fatalf("refusal-only stream must not emit output_text deltas:\n%s", events)
+	}
+}

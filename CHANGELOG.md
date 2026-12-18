@@ -4,6 +4,19 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.49.0] - 2026-12-18
+
+### Fixed
+
+- **Responses 翻译丢失 chat 上游的 refusal 拒答内容**：chat 上游拒答时把文本放在 `message.refusal`（非流式）或 `delta.refusal`（流式）而不是 `content`。`ChatToResponses` 之前只读 `content`，`ChatStreamToResponsesStream` 完全不解析 `delta.refusal`，于是 `/v1/responses` 客户端（如 Codex）在模型拒答时只收到一条空消息。现在：
+  - 非流式：`chatConvMessage` 增加 `Refusal`，非空时 message item 的 content part 输出 `{"type":"refusal","refusal":...}` 且不再生成空 `output_text`；带 tool_calls 且同时有文本/refusal 时也保留 message item。
+  - 流式：解析 `delta.refusal`，懒创建独立的 refusal message item，按 OpenAI Responses 事件序列发 `response.output_item.added` → `response.content_part.added`（part `type:"refusal"`）→ `response.refusal.delta` → `response.refusal.done` → `response.content_part.done` → `response.output_item.done`，并在 `response.completed` 的 output 中带完整 refusal 文本；纯拒答流不再生成空的 `output_text` 消息。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：Oaklight/llm-rosetta、api7/aisix、yanstd888/9routerx、zyycn/codex-proxy-rs、smg-project/smg、varium-ai/bosapi。采纳 llm-rosetta #2100（从终端流事件恢复 refusal 文本）的思路并自查发现 chat→Responses 非流式与流式两处都漏 refusal；llm-rosetta #2108（首事件超时/事件前失败重试）已有 header/first-byte 超时与换渠道策略，放弃；9routerx #363/#357 大整数精度上一轮已修热路径（其余 body 改写点无生产配置使用），#360 截断流报错已有 SSE 终止信号判定；codex-proxy-rs #913/#917 等限流重试/冷却语义不适用；smg、bosapi、aisix 其余 PR 为文档/管理台/传输错误文案类。
+- 测试：新增 `TestChatToResponsesRefusalContentPart`、`TestChatStreamToResponsesStreamRefusal`。
+
 ## [v4.48.0] - 2026-12-18
 
 ### Fixed
