@@ -290,20 +290,34 @@ func forceNonStreamRequestBody(body []byte) ([]byte, bool) {
 	return rewriteStreamFlag(body, false)
 }
 
+// rewriteStreamFlag edits only `stream` / `stream_options` using raw JSON
+// values, so untouched numbers (large integers in tool schemas, seeds, …) keep
+// their exact lexemes instead of going through float64 via map[string]any.
 func rewriteStreamFlag(body []byte, stream bool) ([]byte, bool) {
-	var payload map[string]any
+	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
 		return body, false
 	}
-	payload["stream"] = stream
 	if stream {
-		options, ok := payload["stream_options"].(map[string]any)
-		if !ok {
-			options = map[string]any{}
-			payload["stream_options"] = options
+		payload["stream"] = json.RawMessage("true")
+		var options map[string]json.RawMessage
+		if raw, ok := payload["stream_options"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			if err := json.Unmarshal(raw, &options); err != nil || options == nil {
+				// Non-object stream_options used to be replaced by a fresh
+				// object; keep accepting it instead of failing open.
+				options = map[string]json.RawMessage{}
+			}
+		} else {
+			options = map[string]json.RawMessage{}
 		}
-		options["include_usage"] = true
+		options["include_usage"] = json.RawMessage("true")
+		encodedOptions, err := json.Marshal(options)
+		if err != nil {
+			return body, false
+		}
+		payload["stream_options"] = encodedOptions
 	} else {
+		payload["stream"] = json.RawMessage("false")
 		delete(payload, "stream_options")
 	}
 	out, err := json.Marshal(payload)

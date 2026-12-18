@@ -47,6 +47,31 @@ func TestRewriteStreamFlag(t *testing.T) {
 	}
 }
 
+func TestRewriteStreamFlagPreservesLargeIntegers(t *testing.T) {
+	body := []byte(`{"model":"m","stream":false,"seed":9007199254740993,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"id":{"type":"integer","const":1234567890123456789}}}}}],"messages":[]}`)
+	forced, ok := forceStreamRequestBody(body)
+	if !ok {
+		t.Fatal("valid body rejected")
+	}
+	if !bytes.Contains(forced, []byte(`"seed":9007199254740993`)) || !bytes.Contains(forced, []byte(`"const":1234567890123456789`)) {
+		t.Fatalf("large integers lost precision: %s", forced)
+	}
+	withOptions, ok := forceStreamRequestBody([]byte(`{"model":"m","stream":false,"stream_options":{"trace":{"id":9007199254740993}},"seed":9007199254740993}`))
+	if !ok {
+		t.Fatal("valid body with stream_options rejected")
+	}
+	if !bytes.Contains(withOptions, []byte(`"id":9007199254740993`)) || !bytes.Contains(withOptions, []byte(`"include_usage":true`)) {
+		t.Fatalf("existing stream_options not preserved: %s", withOptions)
+	}
+	plain, ok := forceNonStreamRequestBody([]byte(`{"model":"m","stream":true,"seed":9007199254740993}`))
+	if !ok {
+		t.Fatal("valid body rejected for non-stream")
+	}
+	if !bytes.Contains(plain, []byte(`"seed":9007199254740993`)) {
+		t.Fatalf("large integer lost precision on non-stream: %s", plain)
+	}
+}
+
 const sampleStream = "data: {\"id\":\"c1\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
 	"data: {\"id\":\"c1\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n" +
 	"data: {\"id\":\"c1\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\n" +

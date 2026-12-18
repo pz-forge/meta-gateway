@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.48.0] - 2026-12-18
+
+### Fixed
+
+- **流式 chat 请求体改写丢失大整数精度**：为拿到流式 usage，代理会给流式 chat 请求注入 `stream_options.include_usage`（渠道流式策略改写 `stream` 时同样），此前用 `map[string]any` 解码再编码，所有 JSON 数字变成 float64，`seed`、工具 schema 中的 `const`/`enum`/`default`/`minimum` 等 64 位整数会被四舍五入（如 `1234567890123456789` → `1234567890123456768`），上游可能直接参数校验失败或行为改变；并且客户端已带 `include_usage` 时也会整包重写。现在两处都改为 `map[string]json.RawMessage`，只修改目标字段、其余字段原样保留；已有 `include_usage` 时直接返回原始请求体。
+
+### 说明
+
+- 本轮自查生产热路径（近 3 天 7500+ 请求，绝大多数为 chat/completions 流式直连 OpenAI 兼容渠道）+ 对标 6 个首次纳入的项目：mozilla-ai/otari、ENTERPILOT/GoModel、majiayu000/litellm-rs、Soju06/codex-lb、higress-group/higress、yym68686/uni-api。GoModel #1822/#1825（工具参数保留 64 位整数）启发自查：Anthropic 工具 `input` 已用 `json.RawMessage` 无精度问题，但流式注入 `stream_options` 走 `map[string]any` 会丢精度 → 采纳修复。其余评估：litellm-rs #1522（SSE payload 前导空白）不适用（我们只对 JSON 解析前 TrimSpace）；codex-lb #2816（Responses developer 消息跨轮保留）已有等价能力；higress #5566（frontend-gray 配置未生效）、uni-api #141/#174、otari 近期 PR 均不适用或不在生产热路径。
+- 测试：新增 `TestEnsureStreamUsageOptionPreservesLargeIntegers`、`TestRewriteStreamFlagPreservesLargeIntegers`。
+
 ## [v4.47.0] - 2026-12-16
 
 ### Fixed

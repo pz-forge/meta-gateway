@@ -1097,21 +1097,31 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 
 // ensureStreamUsageOption asks OpenAI-compatible upstreams to emit a final usage
 // chunk on SSE streams so the gateway can meter tokens without buffering the full reply.
+// The body is edited through json.RawMessage values so every untouched field —
+// including large integers in tool schemas or seeds that float64 would round —
+// is forwarded byte-for-byte instead of being re-encoded through map[string]any.
 func ensureStreamUsageOption(body []byte) []byte {
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
 		return body
 	}
 	raw, ok := payload["stream_options"]
-	if !ok || raw == nil {
-		payload["stream_options"] = map[string]any{"include_usage": true}
-	} else if options, ok := raw.(map[string]any); ok {
-		if _, exists := options["include_usage"]; !exists {
-			options["include_usage"] = true
-			payload["stream_options"] = options
-		}
+	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		payload["stream_options"] = json.RawMessage(`{"include_usage":true}`)
 	} else {
-		return body
+		var options map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &options); err != nil || options == nil {
+			return body
+		}
+		if _, exists := options["include_usage"]; exists {
+			return body
+		}
+		options["include_usage"] = json.RawMessage("true")
+		encodedOptions, err := json.Marshal(options)
+		if err != nil {
+			return body
+		}
+		payload["stream_options"] = encodedOptions
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
