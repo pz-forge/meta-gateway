@@ -4,6 +4,18 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.52.0] - 2026-12-18
+
+### Fixed
+
+- **`TestLoginLockoutIsPerClientNotGlobal` 在 race 慢跑下会偶发失败**（v4.51.0 的 tag CI race job 真实踩到，rerun 才通过）：原断言只检查 150 次洪泛后的最后一个状态恰好是 429，但 per-IP 登录桶按 30/min 补充 token，4.9s 的 race 运行会在末尾正好补出 1 个 token 返回 401。改为统计整轮拒绝数（≥ 3/4）并额外要求尾部 10 次里至少 8 次 429，仍然验证「per-IP 桶兜住洪泛且不耗尽共享层」。
+- **Anthropic 错误信封改写时清理旧响应体头**：`anthropicErrorWriter.finish()` 在重写错误体时除 `Content-Length` 外还会删掉 `Content-Encoding` 与 `Content-Range`，避免上游返回压缩错误时客户端按旧头对重编码后的明文 JSON 再解一次；新增对应单测（共 9 个）。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：mnfst/llm-gateway、respanai/respan-gateway、routatic/proxy（冷门）、BenedictKing/ccx、aklivity/zilla、Nya-Foundation/NyaProxy（冷门）。mnfst/llm-gateway #3262 的限流窗口与字符串布尔解析（Go 结构体解码字符串进 bool 会直接报错，不适用）、#3266 新建 provider key 归属（我们无此问题）评估后放弃；respan-gateway 的 responses 加密推理仅限推理模型 / namespace tools 扁平化 / Anthropic inline system（我们 Responses 转换已处理 reasoning 输入、Anthropic system 数组已支持）无新缺口；routatic/proxy 近期以依赖升级为主、aklivity/zilla 为通用多协议流式网关非 LLM 专用、NyaProxy 的密钥轮换/健康检查已有等价能力；ccx 的 new-api 用量日志校准（我们只按上游响应 usage 计费，不依赖 new-api 日志）与 Responses error:null 判定（无对应判定路径）不适用。
+- 测试：`go test ./internal/httpapi -run "TestLoginLockoutIsPerClientNotGlobal|AnthropicErrorEnvelope" -count=2` 通过；全量 build/vet/test/docsgen/staticcheck/deadcode 通过。
+
 ## [v4.51.0] - 2026-12-18
 
 ### Fixed

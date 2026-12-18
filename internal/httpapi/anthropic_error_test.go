@@ -132,6 +132,25 @@ func TestAnthropicErrorEnvelopeWrapsPlainText(t *testing.T) {
 	}
 }
 
+func TestAnthropicErrorEnvelopeDropsStaleBodyHeaders(t *testing.T) {
+	rec := runAnthropicErrorMiddleware("/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Range", "bytes 0-9/10")
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("plain failure"))
+	})
+	env := decodeAnthropicError(t, rec)
+	if env.Error.Type != "api_error" || env.Error.Message != "plain failure" {
+		t.Fatalf("envelope = %+v", env)
+	}
+	for _, header := range []string{"Content-Encoding", "Content-Range", "Content-Length"} {
+		if got := rec.Header().Get(header); got != "" {
+			t.Fatalf("%s header leaked: %q", header, got)
+		}
+	}
+}
+
 func TestAnthropicErrorEnvelopeIgnoresOtherPaths(t *testing.T) {
 	rec := runAnthropicErrorMiddleware("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no eligible channel")

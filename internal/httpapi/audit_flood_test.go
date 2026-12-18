@@ -149,12 +149,25 @@ func TestLoginLockoutIsPerClientNotGlobal(t *testing.T) {
 	// One source spends its own budget (per-IP burst is 5) and keeps knocking:
 	// attempts refused by that bucket must not also drain the shared ceiling, or
 	// the flood simply moves the lockout onto everybody else.
-	var last int
-	for i := 0; i < 150; i++ {
-		last = login("203.0.113.9")
+	//
+	// The per-IP bucket refills at 30/min while the loop runs, so a slow -race
+	// run can legitimately let a request or two through mid-flood; the flood
+	// must still be refused almost entirely and the client must still be locked
+	// out at the tail (asserting only the very last status flakes on a refill
+	// boundary).
+	const attempts, tail = 150, 10
+	refused, tailRefused := 0, 0
+	for i := 0; i < attempts; i++ {
+		limited := login("203.0.113.9") == http.StatusTooManyRequests
+		if limited {
+			refused++
+			if i >= attempts-tail {
+				tailRefused++
+			}
+		}
 	}
-	if last != http.StatusTooManyRequests {
-		t.Fatalf("flooding client was not rate limited: status=%d", last)
+	if refused < attempts*3/4 || tailRefused < tail-2 {
+		t.Fatalf("flooding client was not rate limited: refused %d/%d, tail %d/%d", refused, attempts, tailRefused, tail)
 	}
 	// ...and another source is still served.
 	if code := login("203.0.113.10"); code != http.StatusUnauthorized {

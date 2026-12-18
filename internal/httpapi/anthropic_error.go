@@ -104,6 +104,10 @@ func (w *anthropicErrorWriter) finish() {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Del("Content-Length")
+	// The body was re-encoded as plain JSON; a stale Content-Encoding from the
+	// original error response would make the client try to decode it again.
+	w.Header().Del("Content-Encoding")
+	w.Header().Del("Content-Range")
 	w.ResponseWriter.WriteHeader(w.status)
 	_, _ = w.ResponseWriter.Write(anthropicErrorEnvelopeBody(w.status, w.body.Bytes()))
 }
