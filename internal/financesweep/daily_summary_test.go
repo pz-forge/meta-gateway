@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,5 +118,55 @@ func TestDailySummarySkipsUsageDigestWhenEmpty(t *testing.T) {
 
 	if strings.Contains(got.Message, "近24小时请求") || strings.Contains(got.Message, "提示缓存命中") {
 		t.Fatalf("empty window should not print a usage digest:\n%s", got.Message)
+	}
+}
+
+// A restart (every deploy restarts the process) used to reset the ticker and
+// resend the "daily" digest immediately, so with frequent deploys it went out
+// several times a day. The last send time is persisted in job_runs now.
+func TestDailySummaryRestartRespectsSentTimestamp(t *testing.T) {
+	cases := []struct {
+		name      string
+		lastRunAt time.Duration // relative to now; 0 = never
+		wantHits  int32
+	}{
+		{name: "sent 1h ago skips", lastRunAt: -1 * time.Hour, wantHits: 0},
+		{name: "sent 25h ago sends", lastRunAt: -25 * time.Hour, wantHits: 1},
+		{name: "never sent sends", lastRunAt: 0, wantHits: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := store.OpenTest(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+
+			now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+			if tc.lastRunAt != 0 {
+				if err := db.RecordJobRun(dailySummaryJobName, now.Add(tc.lastRunAt), time.Second, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var hits int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&hits, 1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(server.Close)
+
+			summary := NewDailySummary(db, webhook.New(server.URL, 0), 24*time.Hour, true)
+			summary.now = func() time.Time { return now }
+			summary.Start()
+			deadline := time.Now().Add(300 * time.Millisecond)
+			for time.Now().Before(deadline) && atomic.LoadInt32(&hits) < tc.wantHits {
+				time.Sleep(10 * time.Millisecond)
+			}
+			summary.Stop()
+
+			if got := atomic.LoadInt32(&hits); got != tc.wantHits {
+				t.Fatalf("webhook hits = %d, want %d", got, tc.wantHits)
+			}
+		})
 	}
 }

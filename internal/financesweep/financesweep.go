@@ -196,29 +196,51 @@ func (s *DailySummary) Start() {
 	s.lifecycleMu.Unlock()
 	go func() {
 		defer close(s.done)
-		// Preserve the original semantics: an initially disabled digest does
-		// not run once at startup (a later SetInterval restart only ticks).
 		s.mu.RLock()
-		initialEnabled := s.interval > 0
+		interval := s.interval
 		s.mu.RUnlock()
-		if initialEnabled {
+		// Preserve the original semantics: an initially disabled digest does
+		// not run once at startup (a later SetInterval only schedules the
+		// next run). A restart inside the interval no longer re-sends it —
+		// the last sent time is persisted as a job_runs row.
+		if interval > 0 && s.dueIn(interval) == 0 {
 			s.runOnce(ctx)
 		}
-		ticker := s.newTicker()
-		defer func() {
-			if ticker != nil {
-				ticker.Stop()
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		disarm := func() {
+			if timer != nil {
+				timer.Stop()
+				timer = nil
 			}
-		}()
+			timerC = nil
+		}
+		arm := func() {
+			disarm()
+			s.mu.RLock()
+			interval := s.interval
+			s.mu.RUnlock()
+			if interval <= 0 || s.db == nil || s.notifier == nil {
+				return
+			}
+			delay := s.dueIn(interval)
+			if delay <= 0 || s.lastSentAt().IsZero() {
+				// No prior run on record: wait a full interval instead of
+				// firing immediately when the loop is (re)armed.
+				delay = interval
+			}
+			timer = time.NewTimer(delay)
+			timerC = timer.C
+		}
+		arm()
+		defer disarm()
 		for {
 			select {
 			case <-s.updateCh:
-				if ticker != nil {
-					ticker.Stop()
-				}
-				ticker = s.newTicker()
-			case <-s.tick(ticker):
+				arm()
+			case <-timerC:
 				s.runOnce(ctx)
+				arm()
 			case <-ctx.Done():
 				return
 			}
@@ -254,22 +276,42 @@ func (s *DailySummary) Stop() {
 	<-done
 }
 
-// newTicker returns nil when the current interval is disabled.
-func (s *DailySummary) newTicker() *time.Ticker {
+const dailySummaryJobName = "daily_summary"
+
+// lastSentAt returns when the digest last went out, read back from the
+// job_runs row recorded by runOnce. Without this a restart (deploy, crash)
+// reset the ticker and re-sent the "daily" digest immediately.
+func (s *DailySummary) lastSentAt() time.Time {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.interval <= 0 || s.db == nil || s.notifier == nil {
-		return nil
+	db := s.db
+	s.mu.RUnlock()
+	if db == nil {
+		return time.Time{}
 	}
-	return time.NewTicker(s.interval)
+	runs, err := db.RecentJobRunsFiltered(store.JobRunFilter{Job: dailySummaryJobName, Limit: 1})
+	if err != nil || len(runs) == 0 {
+		return time.Time{}
+	}
+	t, err := time.Parse("2006-01-02 15:04:05", runs[0].StartedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
 }
 
-// tick resolves a nil ticker (disabled) to a channel that never fires.
-func (s *DailySummary) tick(ticker *time.Ticker) <-chan time.Time {
-	if ticker == nil {
-		return nil
+// dueIn returns how long until the next digest should go out (0 = due now).
+func (s *DailySummary) dueIn(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
 	}
-	return ticker.C
+	last := s.lastSentAt()
+	if last.IsZero() {
+		return 0
+	}
+	if d := interval - s.now().Sub(last); d > 0 {
+		return d
+	}
+	return 0
 }
 
 func (s *DailySummary) runOnce(ctx context.Context) {
@@ -285,6 +327,7 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	if notifier == nil {
 		return
 	}
+	started := s.now()
 	overviews, err := db.Channel.ListOverviews(s.now())
 	if err != nil {
 		log.Printf("alert: daily summary channel list: %v", err)
@@ -347,5 +390,8 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 			lines = append(lines, fmt.Sprintf("成功请求平均耗时: %.1fs", float64(usage.AvgLatencyMs)/1000))
 		}
 	}
-	notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
+	sent := notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
+	if err := db.RecordJobRun(dailySummaryJobName, started, s.now().Sub(started), nil, map[string]any{"sent": sent}); err != nil {
+		log.Printf("alert: daily summary job record: %v", err)
+	}
 }

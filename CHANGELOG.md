@@ -4,6 +4,21 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.58.0] - 2026-12-19
+
+### Fixed
+
+- **每日摘要重启后重复发送**：`DailySummary` 的间隔只靠进程内 ticker，且开启时每次启动都会立即 `runOnce`。巡检每小时一键更新会重启进程，于是「每日摘要」实际每次部署都被重发（一天多条），且 24h 定时器永远跑不到。现在：
+  - `runOnce` 结束时把本次执行写入 `job_runs`（job=`daily_summary`，带 `sent` 摘要），`GET /admin/jobs` 可直接看到；
+  - 启动/定时器 arm 时读取最近一条 `daily_summary` 的 `started_at`：距上次 ≥ 间隔（或从无记录）才发送，否则按剩余时间等待；
+  - loop 由固定 ticker 改为按到期时间 arm `time.Timer`，`SetInterval` 触发时重新计算剩余等待。
+- 测试：新增 `TestDailySummaryRestartRespectsSentTimestamp`（1h 前发过→重启不重发；25h 前发过→发；从未发过→发）。
+
+### 说明
+
+- 本轮对标 6 个首次纳入的项目：cuihuan/llm-gateway-bench（冷门 4★，针对中转站的保真探针：假流式/用量注水，非网关功能，仅作参考）、is7Qin/c3api（准入等待上限，我们无限流队列不做）、phaseoteam/Phaseo（冷门 9★，健康感知路由/故障转移/遥测，能力已覆盖）、NadirRouter/NadirClaw（#132 Gemini thinking tokens 计入 completion_tokens——我们 Gemini 适配器未加 thoughtsTokenCount，但生产渠道全是 new-api/openai-compatible/sub2api，无 Gemini 渠道，放弃）、Lore-Hex/quill-router（失败探针后重新熔断、价格读取重试，已有模型级冷却，放弃）、thibautrey/multivibe（boolean thinking 归一化为 vLLM 对象，不适用我们渠道，放弃）。
+- 全量校验：`gofmt / go build / go vet / go test ./... / docsgen / staticcheck / deadcode` 全部通过。
+
 ## [v4.57.0] - 2026-12-19
 
 ### Fixed
