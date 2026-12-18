@@ -245,7 +245,14 @@ func splitSafe(combined string) (emit, carry string) {
 	}
 	for k := maxK; k >= 1; k-- {
 		if string(r[len(r)-k:]) == string(m[:k]) {
-			return string(r[:len(r)-k]), string(r[len(r)-k:])
+			cut := len(r) - k
+			// Hold back any "<" / "</" directly in front of the partial marker
+			// too, so startsTag still sees the tag delimiter when the marker
+			// completes in the next chunk.
+			for cut > 0 && (r[cut-1] == '<' || r[cut-1] == '/') {
+				cut--
+			}
+			return string(r[:cut]), string(r[cut:])
 		}
 	}
 	if strings.HasSuffix(combined, "</") {

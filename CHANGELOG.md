@@ -4,6 +4,12 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.39.1] - 2026-12-19
+
+### Fixed
+
+- **DSML 修复误伤：正文里提到标记不再被截断**：v4.39.0 把「内容里出现标记」当作泄露判定条件，导致模型在解释 DSML 本身、在正文（含代码片段）里引用裸标记时也被当成泄露，回复恰好在引用处被截断。现收紧为只认「真实 DSML 标签」——标记前必须是 `<` 或 `</`、后必须跟 ` invoke` / ` parameter` / ` calls` / ` function_calls` 关键字；流式下还允许关键字前缀（关键字仍在路上也能识别），并且跨 chunk 切分时会把标记前缀连同前面的 `<` / `</` 一起回握，保证拼接完整后仍判定为标签。正文引用标记、没有实际标签时逐字节透传，正常畸形泄露的修复行为不变。
+
 ## [v4.39.0] - 2026-12-19
 
 ### Fixed

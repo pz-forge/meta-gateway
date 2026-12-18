@@ -226,6 +226,93 @@ func TestDSMLMalformedNonStreamIsRepaired(t *testing.T) {
 	}
 }
 
+// TestDSMLProseMentionIsNotTruncated guards the regression where an assistant
+// that merely quotes the marker while explaining DSML had its reply cut short
+// at the quoted marker: prose with no real tag must pass through untouched.
+func TestDSMLProseMentionIsNotTruncated(t *testing.T) {
+	answer := "The leak is the marker " + dsmlMarker + " (full-width bars around DSML); " +
+		"a real tag uses angle brackets. Done."
+	var sse strings.Builder
+	sse.WriteString(dsmlChunk(t, map[string]any{"role": "assistant"}, nil))
+	for _, p := range splitIntoRunes(answer, 9) {
+		sse.WriteString(dsmlChunk(t, map[string]any{"content": p}, nil))
+	}
+	sse.WriteString(dsmlChunk(t, map[string]any{}, "stop"))
+	sse.WriteString("data: [DONE]\n\n")
+	upstreamBody := sse.String()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, part := range strings.SplitAfter(upstreamBody, "\n\n") {
+			_, _ = io.WriteString(w, part)
+			w.(http.Flusher).Flush()
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	service, db, high, _ := setupProxy(t, relay.NewWithClient(server.Client()))
+	service.SetAdapterRegistry(adapters.NewRegistry(nil))
+	pointChannelAt(t, db, channelOfMember(t, db, high), server.URL+"/v1")
+
+	result := service.ChatCompletions(context.Background(), Request{
+		RequestID: "dsml-prose", Model: "model",
+		Body:   []byte(`{"model":"model","messages":[{"role":"user","content":"go"}],"stream":true}`),
+		Stream: true, PreferMemberID: high,
+	})
+	if result.Body == nil {
+		t.Fatalf("no body: status=%d err=%v", result.StatusCode, result.Err)
+	}
+	defer result.Body.Close()
+	out, err := io.ReadAll(result.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotContent strings.Builder
+	var sawToolCall bool
+	finish := ""
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(line[len("data:"):])
+		if payload == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content   string           `json:"content"`
+					ToolCalls []map[string]any `json:"tool_calls"`
+				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			t.Fatalf("bad downstream chunk %q: %v", payload, err)
+		}
+		for _, c := range chunk.Choices {
+			gotContent.WriteString(c.Delta.Content)
+			if len(c.Delta.ToolCalls) > 0 {
+				sawToolCall = true
+			}
+			if c.FinishReason != nil {
+				finish = *c.FinishReason
+			}
+		}
+	}
+	if got := gotContent.String(); got != answer {
+		t.Fatalf("prose mentioning the marker was truncated:\n got %q\nwant %q", got, answer)
+	}
+	if sawToolCall {
+		t.Fatal("prose must not be converted into tool_calls")
+	}
+	if finish != "stop" {
+		t.Fatalf("finish = %q, want stop", finish)
+	}
+}
+
 func splitIntoRunes(s string, n int) []string {
 	r := []rune(s)
 	var out []string

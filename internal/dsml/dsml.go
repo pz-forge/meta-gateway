@@ -93,10 +93,10 @@ func RepairCompletion(raw []byte) ([]byte, bool) {
 		content, _ := msg["content"].(string)
 		reasoning, _ := msg["reasoning_content"].(string)
 		source := content
-		if !ContainsMarker(source) {
+		if firstMarkerStart(source) < 0 {
 			source = reasoning
 		}
-		if !ContainsMarker(source) {
+		if firstMarkerStart(source) < 0 {
 			continue
 		}
 		changed = true
@@ -130,17 +130,62 @@ func proseBeforeDSML(s string) string {
 	return strings.TrimRight(s[:idx], " \t\r\n")
 }
 
+// dsmlTagKeywords are the tag names that may follow the marker inside a real
+// DSML tag ("<marker> invoke ...", "</marker> parameter>", "<marker> calls>", ...).
+var dsmlTagKeywords = []string{" invoke", " parameter", " calls", " function_calls"}
+
 // firstMarkerStart returns the byte index where the first DSML *tag* begins
 // (including a leading '<' or '</'), or -1.
+//
+// It deliberately matches tags, not the bare marker token: an assistant that
+// merely talks about DSML (quotes the marker in a code span, describes it in a
+// sentence) must never be mistaken for a leak, or its prose would be truncated
+// at the quoted marker. A tag is the marker preceded by '<' or '</' and
+// followed by a known tag keyword.
 func firstMarkerStart(s string) int {
-	i := strings.Index(s, marker)
-	if i < 0 {
-		return -1
+	from := 0
+	for from <= len(s) {
+		i := strings.Index(s[from:], marker)
+		if i < 0 {
+			return -1
+		}
+		i += from
+		if startsTag(s, i) {
+			start := i
+			for start > 0 && (s[start-1] == '<' || s[start-1] == '/') {
+				start--
+			}
+			return start
+		}
+		from = i + len(marker)
 	}
-	for i > 0 && (s[i-1] == '<' || s[i-1] == '/') {
-		i--
+	return -1
+}
+
+// startsTag reports whether the marker at s[i:] opens a DSML tag. The marker
+// must be preceded by '<' (opening tag) or by '</' (closing tag) and followed
+// by one of the tag keywords (or a prefix of one, because in a stream the
+// keyword may still be arriving).
+func startsTag(s string, i int) bool {
+	preceded := false
+	if i >= 1 && s[i-1] == '<' {
+		preceded = true
+	} else if i >= 2 && s[i-1] == '/' && s[i-2] == '<' {
+		preceded = true
 	}
-	return i
+	if !preceded {
+		return false
+	}
+	rest := s[i+len(marker):]
+	for _, kw := range dsmlTagKeywords {
+		if strings.HasPrefix(rest, kw) {
+			return true
+		}
+		if len(rest) < len(kw) && strings.HasPrefix(kw, rest) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseInvokes extracts every complete "<…invoke name="X">…</…invoke>" block

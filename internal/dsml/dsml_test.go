@@ -279,3 +279,60 @@ func TestStreamGuardPassesNativeToolCalls(t *testing.T) {
 		t.Fatalf("finish = %q, want tool_calls", res.finish)
 	}
 }
+
+// proseMention quotes the bare marker token inside a sentence, exactly as an
+// assistant explaining the bug would. It contains no '<' before the marker and
+// no tag keyword after it, so it is not DSML markup.
+func proseMention() string {
+	return "The leak is the marker " + marker + " (full-width vertical bars around DSML); " +
+		"a real tag looks like an angle bracket followed by " + marker + " invoke name=\"Tool\". Done."
+}
+
+func TestRepairCompletionIgnoresProseMention(t *testing.T) {
+	msg := map[string]any{"role": "assistant", "content": proseMention()}
+	root := map[string]any{
+		"id":      "c1",
+		"object":  "chat.completion",
+		"model":   "deepseek-v4.1-flash",
+		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": "stop"}},
+	}
+	raw, _ := json.Marshal(root)
+
+	out, changed := RepairCompletion(raw)
+	if changed {
+		t.Fatalf("prose mentioning the marker must not be treated as a leak:\n%s", out)
+	}
+	if !bytes.Equal(out, raw) {
+		t.Fatalf("body mutated despite no tag:\n%s", out)
+	}
+}
+
+func TestStreamGuardPassesProseMention(t *testing.T) {
+	answer := proseMention()
+	var in strings.Builder
+	in.WriteString(chunkFrame(t, map[string]any{"role": "assistant"}, nil))
+	for _, part := range splitRunes(answer, 7) {
+		in.WriteString(chunkFrame(t, map[string]any{"content": part}, nil))
+	}
+	in.WriteString(chunkFrame(t, map[string]any{}, "stop"))
+	in.WriteString("data: [DONE]\n\n")
+
+	guard := NewStreamGuard(io.NopCloser(strings.NewReader(in.String())))
+	out, err := io.ReadAll(guard)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	res := parseSSEOut(t, out)
+	if got := res.content.String(); got != answer {
+		t.Fatalf("prose mentioning the marker was truncated:\n got %q\nwant %q", got, answer)
+	}
+	if len(res.toolCalls) != 0 {
+		t.Fatalf("prose must not gain tool_calls, got %v", res.toolCalls)
+	}
+	if res.finish != "stop" {
+		t.Fatalf("finish = %q, want stop", res.finish)
+	}
+	if !res.sawDone {
+		t.Fatal("missing [DONE]")
+	}
+}
