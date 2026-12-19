@@ -307,3 +307,60 @@ func TestSpendWindowMetricSumsCost(t *testing.T) {
 		t.Fatalf("spend_window rule rejected: %v", err)
 	}
 }
+
+// TestAlertMessageIncludesFailoverDetail: a failover_rate notification must
+// report the share of bounced requests and name the channels they were retried
+// away from, so silent upstream degradation is actionable.
+func TestAlertMessageIncludesFailoverDetail(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bad, err := db.Channel.Create(&domain.Channel{Name: "坏站", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, err := db.Channel.Create(&domain.Channel{Name: "好站", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One request bounced 坏站 -> 好站 (round 2 survives).
+	old, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "fo1", ChannelID: bad, Model: "gpt-4o", Status: 429, Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	survivor, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "fo1", ChannelID: good, Model: "gpt-4o", Status: 200, Attempt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE proxy_logs SET merged_into = ? WHERE id = ?`, survivor, old); err != nil {
+		t.Fatal(err)
+	}
+	// Two plain first-try successes keep the denominator at three.
+	for _, id := range []string{"ok1", "ok2"} {
+		if _, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: id, ChannelID: good, Model: "gpt-4o", Status: 200, Attempt: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AlertRule.Upsert(&store.AlertRule{
+		Name: "failover rate", Metric: MetricFailoverRate, Operator: "gt",
+		Threshold: 0.1, WindowSeconds: 3600, CooldownSeconds: 900,
+		Level: "warning", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingNotifier{}
+	s := New(db, nil)
+	s.notifier = rec
+	s.Tick(context.Background())
+	if len(rec.messages) != 1 {
+		t.Fatalf("alerts fired: %d", len(rec.messages))
+	}
+	msg := rec.messages[0]
+	for _, want := range []string{"窗口内请求 3 次，其中 1 次发生故障转移", "坏站"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("notification missing %q:\n%s", want, msg)
+		}
+	}
+}

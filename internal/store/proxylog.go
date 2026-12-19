@@ -296,6 +296,56 @@ func (s *ProxyLogStore) TopFailBriefs(since time.Time, limit int) ([]FailBriefSt
 	return out, rows.Err()
 }
 
+// FailoverRate returns relay requests over the window and how many of them
+// needed more than one upstream attempt. attempt is the 1-based failover round,
+// so attempt > 1 means an earlier candidate errored, was rejected by a payload
+// rule, or was skipped: the request only completed by bouncing elsewhere. Like
+// FailRate it counts requests (merged_into IS NULL) and ignores rows a client
+// canceled or that are still pending, so the two gauges share a denominator.
+func (s *ProxyLogStore) FailoverRate(since time.Time) (total, failedOver int) {
+	row := s.db.QueryRow(
+		`SELECT COUNT(*), COALESCE(SUM(CASE WHEN attempt > 1 THEN 1 ELSE 0 END), 0)
+		 FROM proxy_logs WHERE created_at >= ? AND merged_into IS NULL AND `+canceledOutcomePredicate,
+		sqliteUTC(since),
+	)
+	_ = row.Scan(&total, &failedOver)
+	return total, failedOver
+}
+
+// TopFailoverSources returns the channels that requests were retried away from
+// most often since the given time. It reads the superseded attempt rows (each
+// records the member left behind) joined to the surviving row, so only genuine
+// cross-channel moves count — a same-channel key retry is not a failover. Feeds
+// the detail lines of failover_rate alert notifications.
+func (s *ProxyLogStore) TopFailoverSources(since time.Time, limit int) ([]FailChannelStat, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	rows, err := s.db.Query(
+		`SELECT x.channel_id, COALESCE(c.name, ''), COUNT(*) AS n
+		 FROM proxy_logs pl
+		 JOIN proxy_logs x ON x.request_id = pl.request_id AND x.merged_into = pl.id
+		 LEFT JOIN channels c ON c.id = x.channel_id
+		 WHERE pl.merged_into IS NULL AND pl.request_id <> ''
+		   AND pl.created_at >= ? AND x.channel_id <> pl.channel_id
+		 GROUP BY x.channel_id ORDER BY n DESC, x.channel_id LIMIT ?`,
+		sqliteUTC(since), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FailChannelStat
+	for rows.Next() {
+		var st FailChannelStat
+		if err := rows.Scan(&st.ChannelID, &st.ChannelName, &st.Failed); err != nil {
+			continue
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
 // LatencyHistogram aggregates the newest sampleSize proxy log latencies,
 // optionally restricted to an inclusive time window. A window makes the panel
 // answer "how slow was the last hour", not just "how slow is the tail".

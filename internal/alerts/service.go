@@ -32,6 +32,11 @@ const (
 	// routing; candidate-list churn stays silent unless a rule asks for it.
 	MetricModelChangeRemoved = "model_change_removed"
 	MetricModelChangeRoutes  = "model_change_affected_routes"
+	// MetricFailoverRate is the reliability-adjacent gauge: share of requests
+	// that needed more than one upstream attempt. request_fail_rate stays near
+	// zero while failover quietly rescues every request, so a degrading upstream
+	// only shows up here — before users start seeing latency or errors.
+	MetricFailoverRate = "failover_rate"
 	// MetricSpendWindow is the money gauge: total metered cost over the rule's
 	// window (default 24h). The gateway had no alert on spend at all — a runaway
 	// agent loop or a leaked key only showed up on the next day's bill.
@@ -46,6 +51,7 @@ var MetricDescriptions = map[string]string{
 	MetricErrorRate:           "alias of request_fail_rate",
 	MetricModelChangeRemoved:  "count of pending suspected removals from upstream model syncs",
 	MetricModelChangeRoutes:   "count of routes impacted by pending suspected removals",
+	MetricFailoverRate:        "share of relay requests that needed a failover (more than one upstream attempt) over the window (0..1, from proxy logs)",
 	MetricSpendWindow:         "total metered cost over the window (currency, from usage records)",
 }
 
@@ -249,6 +255,9 @@ func (s *Service) computeMetrics(ctx context.Context, rules []store.AlertRule) m
 	}
 	if want(MetricSpendWindow) {
 		out[MetricSpendWindow] = s.computeSpendWindow(rules)
+	}
+	if want(MetricFailoverRate) {
+		out[MetricFailoverRate] = s.computeFailoverRate(rules)
 	}
 	if want(MetricModelChangeRemoved) || want(MetricModelChangeRoutes) {
 		removed, routes, _, err := s.windowedModelChanges(rules)
@@ -455,6 +464,23 @@ func (s *Service) computeRequestFailRate(rules []store.AlertRule) float64 {
 	return float64(failed) / float64(total)
 }
 
+// computeFailoverRate returns the share of relay requests that needed more than
+// one upstream attempt over the failover_rate rule window.
+func (s *Service) computeFailoverRate(rules []store.AlertRule) float64 {
+	window := time.Hour
+	for _, r := range rules {
+		if r.Metric == MetricFailoverRate && r.WindowSeconds > 0 {
+			window = time.Duration(r.WindowSeconds) * time.Second
+			break
+		}
+	}
+	total, failedOver := s.db.ProxyLog.FailoverRate(s.now().Add(-window))
+	if total == 0 {
+		return 0
+	}
+	return float64(failedOver) / float64(total)
+}
+
 // confirmedFailingChannelIDs returns the sorted IDs of enabled channels whose
 // latest probe failed (a real failure verdict, not probe_slow/probe_forbidden)
 // and that have failed probeFailureConfirmations probes in a row.
@@ -525,6 +551,8 @@ func (s *Service) ruleDetail(rule store.AlertRule) string {
 		return s.lowAvailabilityDetail(rule)
 	case MetricRequestFailRate, MetricErrorRate:
 		return s.failRateDetail(rule)
+	case MetricFailoverRate:
+		return s.failoverRateDetail(rule)
 	case MetricModelChangeRemoved, MetricModelChangeRoutes:
 		return s.modelChangeDetail(rule)
 	case MetricSpendWindow:
@@ -671,8 +699,32 @@ func (s *Service) failRateDetail(rule store.AlertRule) string {
 	return detailBlock(fmt.Sprintf("失败概况 (窗口 %s)", humanWindow(window)), lines)
 }
 
-// spendWindow returns the rule's window, defaulting to a day: spend alerts are
-// about "what is this costing me", and anything shorter just reports normal
+// failoverRateDetail lists how many requests bounced and which channels they
+// were retried away from, so a silent degradation names the culprit upstream.
+func (s *Service) failoverRateDetail(rule store.AlertRule) string {
+	window := time.Hour
+	if rule.WindowSeconds > 0 {
+		window = time.Duration(rule.WindowSeconds) * time.Second
+	}
+	since := s.now().Add(-window)
+	total, failedOver := s.db.ProxyLog.FailoverRate(since)
+	if total == 0 {
+		return ""
+	}
+	lines := []string{fmt.Sprintf("窗口内请求 %d 次，其中 %d 次发生故障转移", total, failedOver)}
+	if top, err := s.db.ProxyLog.TopFailoverSources(since, 5); err == nil {
+		for _, st := range top {
+			label := fmt.Sprintf("#%d", st.ChannelID)
+			if st.ChannelName != "" {
+				label += " " + st.ChannelName
+			}
+			lines = append(lines, fmt.Sprintf("被换下的渠道: %s (%d 次)", label, st.Failed))
+		}
+	}
+	return detailBlock(fmt.Sprintf("故障转移概况 (窗口 %s)", humanWindow(window)), lines)
+}
+
+// spendWindow returns the rule's window, defaulting to a day: spend alerts are// about "what is this costing me", and anything shorter just reports normal
 // traffic as an alarm.
 func spendWindow(rule store.AlertRule) time.Duration {
 	if rule.WindowSeconds > 0 {

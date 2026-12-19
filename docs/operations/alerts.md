@@ -26,6 +26,8 @@
 | :--- | :--- |
 | `channel_availability` | 时间窗内**最低**的单渠道可用率（0~1） |
 | `request_fail_rate` | 时间窗内失败请求 / 总请求（0~1） |
+| `failover_rate` | 时间窗内需要故障转移的请求 / 总请求（0~1，口径同 `request_fail_rate`：排除客户端 400/422 与 canceled）。详情列出被换下的渠道 Top |
+| `spend_window` | 时间窗内计量花费之和（货币） |
 | `channel_error` | 任一渠道最近一次探测失败时为 1 |
 | `error_rate` | `request_fail_rate` 的别名 |
 | 模型变更相关 | 来自上游差异台账：**有受影响路由的待处理移除**是正在或即将破坏路由的那些；候选清单的日常变动保持静默，除非有规则明确要求 |

@@ -264,3 +264,37 @@ func TestProxyLogFailoverOnlyFilter(t *testing.T) {
 		t.Fatalf("all rows = %d, want 2", len(all))
 	}
 }
+
+// TestFailoverRateAndSources: the reliability gauge counts requests that took
+// more than one attempt, and TopFailoverSources names the channel left behind.
+func TestFailoverRateAndSources(t *testing.T) {
+	db := openTestDB(t)
+
+	// One request that failed over ch1 -> ch2 (round 2 survives).
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-fo", ChannelID: 1, Model: "gpt-4o", Status: 429, Attempt: 1,
+	})
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-fo", ChannelID: 2, Model: "gpt-4o", Status: 200, Attempt: 2,
+	})
+	// Two plain first-try successes, so the denominator is three.
+	for _, id := range []string{"req-a", "req-b"} {
+		recordAttempt(t, db, &domain.ProxyLog{
+			RequestID: id, ChannelID: 2, Model: "gpt-4o", Status: 200, Attempt: 1,
+		})
+	}
+
+	since := time.Now().Add(-time.Hour)
+	total, failedOver := db.ProxyLog.FailoverRate(since)
+	if total != 3 || failedOver != 1 {
+		t.Fatalf("FailoverRate = %d/%d, want 1/3", failedOver, total)
+	}
+
+	src, err := db.ProxyLog.TopFailoverSources(since, 5)
+	if err != nil {
+		t.Fatalf("TopFailoverSources: %v", err)
+	}
+	if len(src) != 1 || src[0].ChannelID != 1 || src[0].Failed != 1 {
+		t.Fatalf("TopFailoverSources = %+v, want ch1 x1", src)
+	}
+}
