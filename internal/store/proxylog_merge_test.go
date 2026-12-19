@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -296,5 +297,25 @@ func TestFailoverRateAndSources(t *testing.T) {
 	}
 	if len(src) != 1 || src[0].ChannelID != 1 || src[0].Failed != 1 {
 		t.Fatalf("TopFailoverSources = %+v, want ch1 x1", src)
+	}
+}
+
+// TestListFilterHonorsPageSizeOfThousand: the console offers a 1000-row page,
+// so the store must not silently clamp it back to 500.
+func TestListFilterHonorsPageSizeOfThousand(t *testing.T) {
+	db := openTestDB(t)
+	for i := 0; i < 650; i++ {
+		if _, err := db.ProxyLog.Insert(&domain.ProxyLog{
+			RequestID: fmt.Sprintf("req-%d", i), ChannelID: 1, Model: "gpt-4o", Status: 200, Attempt: 1,
+		}); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	rows, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Limit: 1000})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(rows) != 650 {
+		t.Fatalf("rows = %d, want 650 (limit 1000 must not clamp to 500)", len(rows))
 	}
 }

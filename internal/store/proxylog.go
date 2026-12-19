@@ -454,8 +454,10 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 500 {
-		limit = 500
+	// Matches the API's maxProxyLogLimit and the console's largest page size
+	// (1000). The old 500 clamp silently cut a requested 1000-row page in half.
+	if limit > 1000 {
+		limit = 1000
 	}
 
 	// One request, one row: every attempt but the last is marked merged_into,
