@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/lan/meta-gateway/internal/domain"
+	"github.com/lan/meta-gateway/internal/store"
 )
 
 // TestGCDeletesOrphansAndKeepsValidRows verifies orphan cleanup across the
@@ -107,4 +108,74 @@ func itoa(v int) string {
 		v /= 10
 	}
 	return string(digits)
+}
+
+// TestGCRepairsFailoverChainAfterChannelDelete covers a data-integrity hole:
+// when a request failed over onto a channel that was later deleted, GC removed
+// that channel's surviving proxy_logs row, leaving every earlier attempt marked
+// merged-away — so the request vanished from the console (which lists only
+// survivors) and its merged_into pointers dangled. GC must promote the
+// highest-id remaining attempt back to survivor and re-point the rest.
+func TestGCRepairsFailoverChainAfterChannelDelete(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "gc-fo", BaseURL: "http://fo.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{SiteID: ptr(site), Name: "gc-fo-ch", BaseURL: "http://fo.example.com", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Attempt 1 failed on a live channel; attempt 2 landed (survivor) on a
+	// channel whose id no longer exists, as if that channel was deleted.
+	recordAttempt(t, db, &domain.ProxyLog{RequestID: "req-gc-fo", ChannelID: ch, Model: "m", Status: 502, ErrorBrief: "upstream_5xx"})
+	if _, err := db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, route_id, model, status, created_at) VALUES ('req-gc-fo', 9999, 0, 'm', 200, datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	var keepID int64
+	if err := db.QueryRow(`SELECT id FROM proxy_logs WHERE request_id='req-gc-fo' AND channel_id=9999`).Scan(&keepID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ProxyLog.MarkSuperseded("req-gc-fo", keepID); err != nil {
+		t.Fatal(err)
+	}
+	var surv int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM proxy_logs WHERE request_id='req-gc-fo' AND merged_into IS NULL`).Scan(&surv); err != nil {
+		t.Fatal(err)
+	}
+	if surv != 1 {
+		t.Fatalf("survivors before GC = %d, want 1", surv)
+	}
+
+	res, err := db.GC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ProxyLogs != 1 {
+		t.Fatalf("proxy_logs deleted = %d, want 1 (the orphaned survivor)", res.ProxyLogs)
+	}
+	if res.ProxyLogMergeRepairs < 1 {
+		t.Fatalf("merge repairs = %d, want >= 1", res.ProxyLogMergeRepairs)
+	}
+	// The request must be visible again as a single, final-hop row.
+	rows, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RequestID != "req-gc-fo" {
+		t.Fatalf("rows after GC = %+v, want the repaired request back", rows)
+	}
+	if len(rows[0].Attempts) != 1 || !rows[0].Attempts[0].Final {
+		t.Fatalf("repaired chain = %+v, want exactly one final hop", rows[0].Attempts)
+	}
+	var dangling int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM proxy_logs a WHERE a.merged_into IS NOT NULL AND NOT EXISTS (SELECT 1 FROM proxy_logs b WHERE b.id = a.merged_into)`).Scan(&dangling); err != nil {
+		t.Fatal(err)
+	}
+	if dangling != 0 {
+		t.Fatalf("dangling merge pointers = %d, want 0", dangling)
+	}
 }

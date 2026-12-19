@@ -63,7 +63,11 @@ export function formatJobSummary(
   switch (run.job) {
     case "db_gc": {
       const total = gcDeletedTotal(summary as unknown as DBGCResult);
-      return t("ops.jobs.summary.gc", { n: total });
+      const repairs = num(summary.proxy_log_merge_repairs);
+      const base = t("ops.jobs.summary.gc", { n: total });
+      // Surface failover chains GC had to repair so a channel delete that broke
+      // proxy_logs chains is not silent.
+      return repairs > 0 ? `${base} · ${t("ops.jobs.summary.gcRepairs", { n: repairs })}` : base;
     }
     case "discovery_refresh":
       return t("ops.jobs.summary.discovery", {

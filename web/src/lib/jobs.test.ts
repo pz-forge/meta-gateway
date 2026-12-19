@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { DBGCResult } from "../api/types";
-import { gcDeletedTotal } from "./jobs";
+import type { DBGCResult, JobRun } from "../api/types";
+import { formatJobSummary, gcDeletedTotal } from "./jobs";
 
 describe("gcDeletedTotal", () => {
   it("sums every deletion counter, including fields added after the panel was written", () => {
@@ -23,5 +23,26 @@ describe("gcDeletedTotal", () => {
   it("ignores missing or non-numeric fields", () => {
     const result = { proxy_logs: 7 } as unknown as DBGCResult;
     expect(gcDeletedTotal(result)).toBe(7);
+  });
+});
+
+describe("formatJobSummary for db_gc", () => {
+  const t = (key: string, vars?: Record<string, string | number>) =>
+    key === "ops.jobs.summary.gc" ? `清理 ${vars?.n} 行` : `修复 ${vars?.n} 条故障转移链路`;
+
+  it("appends repaired failover chains when GC fixed any", () => {
+    const summary = formatJobSummary(
+      { job: "db_gc", summary: { proxy_logs: 2, proxy_log_merge_repairs: 3 } } as unknown as JobRun,
+      t,
+    );
+    expect(summary).toBe("清理 2 行 · 修复 3 条故障转移链路");
+  });
+
+  it("leaves the summary unchanged when nothing needed repair", () => {
+    const summary = formatJobSummary(
+      { job: "db_gc", summary: { proxy_logs: 2 } } as unknown as JobRun,
+      t,
+    );
+    expect(summary).toBe("清理 2 行");
   });
 });

@@ -2928,6 +2928,7 @@ export const zh: Dict = {
   "ops.jobs.name.model_catalog_sync": "模型目录同步",
   "ops.jobs.name.backup_create": "备份",
   "ops.jobs.summary.gc": "清理 {n} 行",
+  "ops.jobs.summary.gcRepairs": "修复 {n} 条故障转移链路",
   "ops.jobs.summary.discovery": "{success} 成功 · {failure} 失败 · {skipped} 跳过",
   "ops.jobs.summary.health": "{probed} 次探测 · {operational} 正常 · {error} 异常",
   "ops.jobs.summary.catalog": "{matched} 匹配 · {prices} 价格",

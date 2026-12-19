@@ -9,6 +9,7 @@ import (
 type GCResult struct {
 	RouteMembers            int64 `json:"route_members"`
 	ProxyLogs               int64 `json:"proxy_logs"`
+	ProxyLogMergeRepairs    int64 `json:"proxy_log_merge_repairs"`
 	Discovered              int64 `json:"discovered_models"`
 	CheckinLogs             int64 `json:"checkin_logs"`
 	UsageRecords            int64 `json:"usage_records"`
@@ -61,6 +62,26 @@ func (db *DB) GC() (*GCResult, error) {
 		{"route_request_outcomes", `DELETE FROM route_request_outcomes WHERE route_id NOT IN (SELECT id FROM routes)`, &res.RouteOutcomes},
 		{"route_members", `DELETE FROM route_members WHERE route_id NOT IN (SELECT id FROM routes) OR channel_id NOT IN (SELECT id FROM channels)`, &res.RouteMembers},
 		{"proxy_logs", `DELETE FROM proxy_logs WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ProxyLogs},
+		// Deleting a channel can remove the surviving row of a request's
+		// failover chain (the last attempt to land). The remaining attempts are
+		// all marked merged-away, so the console — which lists only survivors —
+		// silently drops the request and its merged_into pointers dangle. Promote
+		// the highest-id remaining attempt back to survivor and re-point the rest.
+		{"proxy_log_merge_repairs", `UPDATE proxy_logs
+			SET merged_into = CASE
+				WHEN id = (SELECT MAX(x.id) FROM proxy_logs x WHERE x.request_id = proxy_logs.request_id) THEN NULL
+				ELSE (SELECT MAX(y.id) FROM proxy_logs y WHERE y.request_id = proxy_logs.request_id)
+			END
+			WHERE request_id <> ''
+			  AND request_id IN (
+				SELECT request_id FROM proxy_logs WHERE request_id <> ''
+				GROUP BY request_id
+				HAVING SUM(CASE WHEN merged_into IS NULL THEN 1 ELSE 0 END) <> 1
+				UNION
+				SELECT a.request_id FROM proxy_logs a
+				WHERE a.request_id <> '' AND a.merged_into IS NOT NULL
+				  AND NOT EXISTS (SELECT 1 FROM proxy_logs t WHERE t.id = a.merged_into)
+			  )`, &res.ProxyLogMergeRepairs},
 		{"discovered_models", `DELETE FROM discovered_models WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.Discovered},
 		{"checkin_logs", `DELETE FROM checkin_logs WHERE credential_id NOT IN (SELECT id FROM credentials)`, &res.CheckinLogs},
 		{"usage_records", `DELETE FROM usage_records WHERE channel_id NOT IN (SELECT id FROM channels) OR downstream_key_id NOT IN (SELECT id FROM downstream_keys)`, &res.UsageRecords},

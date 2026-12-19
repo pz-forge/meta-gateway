@@ -3159,6 +3159,7 @@ export const en: Dict = {
   "ops.jobs.name.model_catalog_sync": "Model catalog sync",
   "ops.jobs.name.backup_create": "Backup",
   "ops.jobs.summary.gc": "{n} rows cleaned",
+  "ops.jobs.summary.gcRepairs": "{n} failover chains repaired",
   "ops.jobs.summary.discovery": "{success} ok · {failure} failed · {skipped} skipped",
   "ops.jobs.summary.health": "{probed} probes · {operational} ok · {error} failed",
   "ops.jobs.summary.catalog": "{matched} matched · {prices} prices",

@@ -1345,6 +1345,8 @@ export interface SearchHits {
 export interface DBGCResult {
   route_members: number;
   proxy_logs: number;
+  /** Failover chains GC had to repair after a channel delete (not a deletion). */
+  proxy_log_merge_repairs: number;
   discovered_models: number;
   checkin_logs: number;
   usage_records: number;

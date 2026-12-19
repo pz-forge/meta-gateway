@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.63.0] - 2026-12-19
+
+### Fixed
+
+- **渠道删除后 GC 让故障转移请求凭空消失**：GC 用 `DELETE FROM proxy_logs WHERE channel_id NOT IN (SELECT id FROM channels)` 清理孤儿日志。当一个请求在渠道间故障转移、而它的「存活行」（最后一次尝试、`merged_into IS NULL`）恰好落在后来被删除的渠道上时，这一行被删掉；同一请求其余尝试行都带 `merged_into` 指向它，于是控制台（只列存活行 `merged_into IS NULL`）把整条请求隐藏，同时 `merged_into` 指针悬空。生产实测 8 个请求因此消失、11 条指针悬空（`merged_into = 下一个 id` 但该行已不存在）。
+- 修复：GC 删除孤儿日志后新增 `proxy_log_merge_repairs` 步骤，对每条「存活行数 ≠ 1」或「存在悬空指针」的请求，把 id 最大的剩余尝试提升回存活行、其余行重新指向它（单条幂等 UPDATE；生产库实测 ~184ms，走 `idx_proxy_logs_request_id`）。`/admin/jobs` 的 db_gc 摘要会显示「修复 N 条故障转移链路」，`GCResult` 新增 `proxy_log_merge_repairs` 字段。
+- 测试：`internal/store/gc_test.go` 新增 `TestGCRepairsFailoverChainAfterChannelDelete`（构造「存活行落在被删渠道」的场景，断言 GC 后请求重新可见、只剩一个 final hop、无悬空指针）；`web/src/lib/jobs.test.ts` 新增 `formatJobSummary` db_gc 修复计数用例。
+
 ## [v4.62.0] - 2026-12-19
 
 ### Fixed
