@@ -43,7 +43,7 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 		COALESCE(completion_outcome,''), first_byte_ms, total_ms, latency_ms
 		FROM proxy_logs
 		WHERE channel_id = ? AND created_at >= datetime('now', ?) AND model <> ''
-		ORDER BY id ASC LIMIT 200000`, channelID, fmt.Sprintf("-%d days", days))
+		ORDER BY id DESC LIMIT 200000`, channelID, fmt.Sprintf("-%d days", days))
 	if err != nil {
 		return nil, err
 	}
@@ -64,9 +64,11 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 			accs[model] = acc
 		}
 		acc.item.Requests++
-		if status >= 400 || outcome == "failed" {
+		if diagnosticCountsAsError(status, outcome) {
 			acc.item.Errors++
-			if brief != "" {
+			// Rows come newest-first, so the first non-empty brief is the
+			// latest real channel error.
+			if brief != "" && acc.item.LastErrorBrief == "" {
 				acc.item.LastErrorBrief = brief
 			}
 		}
@@ -111,6 +113,22 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 		return out[i].Model < out[j].Model
 	})
 	return out, nil
+}
+
+// diagnosticCountsAsError matches the failure statistics used by the channel
+// list/alerts: client-canceled requests (outcome canceled/pending) and
+// malformed-client responses (400/422) are not channel faults. Counting them
+// here made the diagnostics card show e.g. 499 client_canceled or 400
+// invalid_request as channel errors and pushed the real upstream error out of
+// last_error_brief.
+func diagnosticCountsAsError(status int, outcome string) bool {
+	if outcome == "canceled" || outcome == "pending" {
+		return false
+	}
+	if status == 400 || status == 422 {
+		return false
+	}
+	return status >= 400 || outcome == "failed"
 }
 
 func isHeaderTimeoutDetail(detail string) bool {
