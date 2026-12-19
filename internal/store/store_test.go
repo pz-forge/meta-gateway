@@ -1788,6 +1788,22 @@ func TestUpdateTokensUsesGenerationWindow(t *testing.T) {
 	if got := logs[0].TokensPerSecond; got < 24 || got > 26 {
 		t.Fatalf("generation-window tps = %.2f, want ~25", got)
 	}
+	// A bursty upstream: the first byte only arrives at 4800ms of a 5000ms
+	// request. The 200ms "generation window" is not a decode window (it reported
+	// thousands of tok/s), so TPS falls back to end-to-end: 100 tokens / 5s.
+	if _, err := db.Exec(`UPDATE proxy_logs SET total_ms = 5000, first_byte_ms = 4800 WHERE id = ?`, id); err != nil {
+		t.Fatalf("seed burst timings: %v", err)
+	}
+	if err := db.ProxyLog.UpdateTokensByRequestID("req-tps", 10, 100, 110, 0, 0); err != nil {
+		t.Fatalf("update tokens burst: %v", err)
+	}
+	logs, err = db.ProxyLog.List(10)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("list: %v %+v", err, logs)
+	}
+	if got := logs[0].TokensPerSecond; got < 19 || got > 21 {
+		t.Fatalf("burst-fallback tps = %.2f, want ~20", got)
+	}
 }
 
 func TestChannelStableFirstLifecycle(t *testing.T) {

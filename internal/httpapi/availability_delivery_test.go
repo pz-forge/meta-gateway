@@ -268,14 +268,70 @@ func TestObservedDeliveryTotalMsAnchoredOnFirstByte(t *testing.T) {
 	if totalMs < firstMs {
 		t.Fatalf("total_ms=%d dropped below first_byte_ms=%d", totalMs, firstMs)
 	}
-	// 125 tokens generated after the first byte; the total is measured live, so
-	// assert the denominator rather than an absolute value.
-	genSeconds := float64(totalMs-firstByte) / 1000.0
+	// The test delivers the body in microseconds, so the first byte lands past
+	// the halfway point and the effective window is the whole total (end-to-end
+	// throughput) rather than the few-ms peek-to-end gap.
+	windowMs := totalMs - firstByte
+	if windowMs <= 0 || windowMs*2 < totalMs {
+		windowMs = totalMs
+	}
+	genSeconds := float64(windowMs) / 1000.0
 	if genSeconds < 0.01 {
 		genSeconds = 0.01
 	}
 	want := float64(completion) / genSeconds
 	if diff := tps - want; diff > 0.001 || diff < -0.001 {
 		t.Fatalf("tps=%.3f want %.3f (total=%d first=%d tokens=%d)", tps, want, totalMs, firstByte, completion)
+	}
+}
+
+// The generation-window TPS is only meaningful for a response that generated to
+// completion. A stream the client aborted right after the first byte leaves a
+// generation window of a few milliseconds, and dividing the tokens already
+// received by that window reports absurd throughput (a canceled request looked
+// like the fastest model on the box, and a "broken"/canceled stream is not a
+// throughput sample at all). Those rows must keep TPS at 0.
+func TestObservedDeliveryNoTPSForCanceledStream(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+	logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-abort", ChannelID: 8, MemberID: 9,
+		RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true, LatencyMs: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Context already canceled: delivery stops immediately after the peek, so the
+	// generation window collapses to near zero while tokens are still recorded.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	handler.writeObservedUpstreamResult(httptest.NewRecorder(), ctx,
+		proxy.Request{RequestID: "req-abort", Model: "alias", OpenAIPath: "chat/completions"},
+		&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+		&relay.Result{StatusCode: 200, LatencyMs: 300, FirstByteMs: 9_900, Body: io.NopCloser(strings.NewReader("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))},
+		true, func(u usage.Tokens, _ int, _ int, _ int64) {
+			if _, err := db.Exec(`UPDATE proxy_logs SET completion_tokens = 3000, first_byte_ms = 9900 WHERE id = ?`, logID); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, nil)
+
+	var outcome string
+	var tps float64
+	var totalMs, firstByte int
+	if err := db.QueryRow(`SELECT completion_outcome, tokens_per_second, COALESCE(total_ms,0), COALESCE(first_byte_ms,0) FROM proxy_logs WHERE id=?`, logID).
+		Scan(&outcome, &tps, &totalMs, &firstByte); err != nil {
+		t.Fatal(err)
+	}
+	if outcome == "complete" {
+		t.Fatalf("canceled delivery recorded outcome=%s", outcome)
+	}
+	if tps != 0 {
+		t.Fatalf("tps=%.1f for outcome=%s, want 0 (total=%d first=%d)", tps, outcome, totalMs, firstByte)
 	}
 }

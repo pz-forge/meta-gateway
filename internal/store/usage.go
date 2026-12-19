@@ -676,8 +676,8 @@ func (db *DB) RecordRelayUsage(record *domain.UsageRecord, keyID int64) error {
 	}
 
 	if strings.TrimSpace(record.RequestID) != "" {
-		// TPS is completion tokens over the generation window (whole request
-		// minus first byte). At this point neither total_ms nor first_byte_ms is
+		// TPS is completion tokens over the effective throughput window (see
+		// tpsWindowSQL). At this point neither total_ms nor first_byte_ms is
 		// stored yet for a live stream — writeObservedUpstreamResult recomputes
 		// the same expression once both exist — so fall back to latency_ms.
 		if _, err := tx.Exec(
@@ -685,8 +685,8 @@ func (db *DB) RecordRelayUsage(record *domain.UsageRecord, keyID int64) error {
 			 SET prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,
 			     cache_read_tokens = ?, cache_creation_tokens = ?,
 			     tokens_per_second = CASE
-			       WHEN ? > 0 AND COALESCE(NULLIF(total_ms, 0), latency_ms) > COALESCE(first_byte_ms, 0)
-			         THEN ? / MAX((COALESCE(NULLIF(total_ms, 0), latency_ms) - COALESCE(first_byte_ms, 0)) / 1000.0, 0.01)
+			       WHEN ? > 0 AND COALESCE(NULLIF(total_ms, 0), latency_ms) > 0
+			         THEN ? / MAX(`+tpsWindowSQL+` / 1000.0, 0.01)
 			       ELSE 0 END
 			 WHERE id = (
 			   SELECT id FROM proxy_logs WHERE request_id = ? ORDER BY id DESC LIMIT 1

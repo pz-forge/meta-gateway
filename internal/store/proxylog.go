@@ -697,11 +697,22 @@ func (s *DB) PruneProxyLogs(retentionDays int) (int64, error) {
 	return n, nil
 }
 
+// tpsWindowSQL is the effective throughput window (in ms) used to derive
+// tokens_per_second. It is the generation span (total minus first byte) only
+// when the stream was actually incremental; if the first byte lands past the
+// halfway point the upstream returned the answer in one burst, so the whole
+// total is the honest denominator instead of a few-millisecond "generation
+// window". Falls back to latency_ms while total_ms is not written yet.
+const tpsWindowSQL = `(CASE
+	WHEN COALESCE(NULLIF(total_ms, 0), latency_ms) - COALESCE(first_byte_ms, 0) > 0
+	 AND (COALESCE(NULLIF(total_ms, 0), latency_ms) - COALESCE(first_byte_ms, 0)) * 2 >= COALESCE(NULLIF(total_ms, 0), latency_ms)
+	THEN COALESCE(NULLIF(total_ms, 0), latency_ms) - COALESCE(first_byte_ms, 0)
+	ELSE COALESCE(NULLIF(total_ms, 0), latency_ms)
+END)`
+
 // UpdateTokensByRequestID attaches metered tokens to the newest log row for a
 // request. TokensPerSecond is derived in SQL from completion tokens over the
-// generation window (total minus first-byte, falling back to latency while
-// total_ms is not written yet), mirroring AxonHub's TPS metric with a 10ms
-// floor.
+// effective window above, mirroring AxonHub's TPS metric with a 10ms floor.
 func (s *ProxyLogStore) UpdateTokensByRequestID(requestID string, promptTokens, completionTokens, totalTokens, cacheReadTokens, cacheCreationTokens int) error {
 	if strings.TrimSpace(requestID) == "" || totalTokens <= 0 {
 		return nil
@@ -711,8 +722,8 @@ func (s *ProxyLogStore) UpdateTokensByRequestID(requestID string, promptTokens, 
 		 SET prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,
 		     cache_read_tokens = ?, cache_creation_tokens = ?,
 		     tokens_per_second = CASE
-		       WHEN ? > 0 AND COALESCE(NULLIF(total_ms, 0), latency_ms) > COALESCE(first_byte_ms, 0)
-		         THEN ? / MAX((COALESCE(NULLIF(total_ms, 0), latency_ms) - COALESCE(first_byte_ms, 0)) / 1000.0, 0.01)
+		       WHEN ? > 0 AND COALESCE(NULLIF(total_ms, 0), latency_ms) > 0
+		         THEN ? / MAX(`+tpsWindowSQL+` / 1000.0, 0.01)
 		       ELSE 0 END
 		 WHERE id = (
 		   SELECT id FROM proxy_logs WHERE request_id = ? ORDER BY id DESC LIMIT 1

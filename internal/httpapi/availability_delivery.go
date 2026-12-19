@@ -348,8 +348,24 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			// The usage backfill runs in onUsage, before first_byte_ms is stored,
 			// so it can only divide by latency_ms (the header wait). Recompute
 			// tokens_per_second here, once the real total and first-byte times are
-			// both known, over the generation window (total minus first byte).
+			// both known. The effective window is the generation span (total minus
+			// first byte) only when the stream was actually incremental; when the
+			// first byte lands past the halfway point the upstream clearly returned
+			// the answer in one burst, and a 10ms "generation window" reported
+			// 77k tok/s for a 5s request. In that case fall back to end-to-end
+			// throughput (completion over total).
+			// Only a completed answer is a throughput sample: a stream the client
+			// aborted or that broke mid-flight should not leave a throughput figure
+			// at all.
 			generationAnchor := firstByte
+			generationWindow := 0
+			if outcome == "ok" {
+				if gen := totalMs - generationAnchor; gen > 0 && gen*2 >= totalMs {
+					generationWindow = gen
+				} else {
+					generationWindow = totalMs
+				}
+			}
 			// A pre-header client cancel is currently recorded on the attempt row
 			// as an upstream 502 ("cancelled"), which makes aborted downloads look
 			// like upstream faults in status charts. Once the delivery resolves as
@@ -360,12 +376,13 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 				SET completion_outcome = ?, total_ms = ?,
 					first_byte_ms = MAX(COALESCE(first_byte_ms, 0), ?),
 					tokens_per_second = CASE
-						WHEN completion_tokens > 0 AND ? > 0
-							THEN completion_tokens / MAX((? - COALESCE(first_byte_ms, 0)) / 1000.0, 0.01)
+						WHEN ? = 'ok' AND completion_tokens > 0 AND ? > 0
+							THEN completion_tokens / MAX(? / 1000.0, 0.01)
+						WHEN ? <> 'ok' THEN 0
 						ELSE tokens_per_second END,
 					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' WHEN ? THEN 'duplicate_reasoning_content' ELSE error_brief END,
 					status = CASE WHEN ? = 'canceled' AND status >= 500 THEN 499 ELSE status END
-				WHERE id = ?`, outcome, totalMs, generationAnchor, totalMs, totalMs, outcome, streamAnomaly, outcome, meta.AttemptLogID)
+				WHERE id = ?`, outcome, totalMs, generationAnchor, outcome, generationWindow, float64(generationWindow), outcome, outcome, streamAnomaly, outcome, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}
