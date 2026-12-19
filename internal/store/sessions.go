@@ -68,9 +68,16 @@ func (s *ProxyLogStore) ListSessions(f SessionFilter) ([]SessionSummary, int, er
 	// Sum per session but only over the current page: the sort order does not
 	// depend on usage, so aggregating the usage of every session first was
 	// wasted work (the pure-Go sqlite driver made the old CTE chain ~200ms).
+	// error_count counts failed *requests*, not failover attempts: a request
+	// that walked several channels produced one row per attempt (superseded
+	// rows carry merged_into), so summing raw statuses made sessions report
+	// more errors than requests (e.g. 1 request / 3 errors). Only the surviving
+	// row (merged_into IS NULL) decides the outcome, and it follows the console
+	// failure rules: client 400/422 and canceled/pending delivery do not count.
 	pageQuery := `SELECT session_key,
 		COUNT(DISTINCT request_id) AS req_count,
-		SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS error_count,
+		SUM(CASE WHEN merged_into IS NULL AND (status >= 400 OR error_brief <> '')
+			AND ` + clientErrorPredicate + ` AND ` + canceledOutcomePredicate + ` THEN 1 ELSE 0 END) AS error_count,
 		GROUP_CONCAT(DISTINCT CASE WHEN channel_id > 0 THEN channel_id END) AS channel_ids,
 		GROUP_CONCAT(DISTINCT model) AS models,
 		MIN(created_at) AS first_at, MAX(created_at) AS last_at

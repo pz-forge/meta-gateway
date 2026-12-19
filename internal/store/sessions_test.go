@@ -77,14 +77,20 @@ func TestListSessionsAggregatesUsageAndAttempts(t *testing.T) {
 func TestListSessionsPageUsageOrderingAndFailoverDedup(t *testing.T) {
 	db := openTestDB(t)
 	base := time.Now().UTC().Add(-time.Hour)
-	for _, row := range []*domain.ProxyLog{
-		{RequestID: "req-a1", ChannelID: 6, Model: "z-model", Status: 502, SessionKey: "s-old", CreatedAt: base},
-		{RequestID: "req-a1", ChannelID: 5, Model: "a-model", Status: 200, SessionKey: "s-old", CreatedAt: base.Add(time.Second)},
-		{RequestID: "req-b1", ChannelID: 7, Model: "b-model", Status: 200, SessionKey: "s-new", CreatedAt: base.Add(2 * time.Second)},
-	} {
-		if _, err := db.ProxyLog.Insert(row); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-a1", ChannelID: 6, Model: "z-model", Status: 502, SessionKey: "s-old", CreatedAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	// The failed first hop was superseded by the successful retry, so only the
+	// surviving row (channel 5, 200) decides the request outcome.
+	idA, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-a1", ChannelID: 5, Model: "a-model", Status: 200, SessionKey: "s-old", CreatedAt: base.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ProxyLog.MarkSuperseded("req-a1", idA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-b1", ChannelID: 7, Model: "b-model", Status: 200, SessionKey: "s-new", CreatedAt: base.Add(2 * time.Second)}); err != nil {
+		t.Fatal(err)
 	}
 	for _, u := range []*domain.UsageRecord{
 		{RequestID: "req-a1", PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, Cost: 0.10, CreatedAt: base},
@@ -114,8 +120,8 @@ func TestListSessionsPageUsageOrderingAndFailoverDedup(t *testing.T) {
 		t.Fatalf("page2 items=%+v", page2)
 	}
 	s := page2[0]
-	if s.RequestCount != 1 || s.ErrorCount != 1 {
-		t.Fatalf("failover attempts must count as one request: %+v", s)
+	if s.RequestCount != 1 || s.ErrorCount != 0 {
+		t.Fatalf("failover attempts must count as one request and a surviving success is not an error: %+v", s)
 	}
 	if s.PromptTokens != 10 || s.TotalTokens != 15 {
 		t.Fatalf("failover usage must not double count: %+v", s)
@@ -125,6 +131,46 @@ func TestListSessionsPageUsageOrderingAndFailoverDedup(t *testing.T) {
 	}
 	if len(s.Models) != 2 || s.Models[0] != "a-model" || s.Models[1] != "z-model" {
 		t.Fatalf("models not sorted/deduped: %v", s.Models)
+	}
+}
+
+// The session error count follows the console failure rules: only the surviving
+// row of a request can mark it failed, and client 400/422 or a canceled/pending
+// delivery are not failures. Summing raw failover rows used to let a session
+// report more errors than requests (production saw 1 request / 3 errors).
+func TestListSessionsErrorCountFollowsConsoleFailureRules(t *testing.T) {
+	db := openTestDB(t)
+	base := time.Now().UTC().Add(-time.Hour)
+	// req-x1 failed over and still failed: 502 superseded by 503 -> 1 error.
+	if _, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-x1", ChannelID: 1, Model: "m", Status: 502, SessionKey: "s-mix", CreatedAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	keepX, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-x1", ChannelID: 2, Model: "m", Status: 503, SessionKey: "s-mix", CreatedAt: base.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ProxyLog.MarkSuperseded("req-x1", keepX); err != nil {
+		t.Fatal(err)
+	}
+	// Client error 400: not counted as a failure.
+	if _, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-y1", ChannelID: 1, Model: "m", Status: 400, SessionKey: "s-mix", CreatedAt: base.Add(2 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	// Client-canceled delivery (499): not counted as a failure.
+	if _, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-z1", ChannelID: 1, Model: "m", Status: 499, CompletionOutcome: "canceled", SessionKey: "s-mix", CreatedAt: base.Add(3 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, _, err := db.ProxyLog.ListSessions(store.SessionFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 1 {
+		t.Fatalf("items=%+v", page)
+	}
+	s := page[0]
+	if s.RequestCount != 3 || s.ErrorCount != 1 {
+		t.Fatalf("want 3 requests / 1 error (surviving 503 only): %+v", s)
 	}
 }
 

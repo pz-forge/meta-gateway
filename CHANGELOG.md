@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.62.0] - 2026-12-19
+
+### Fixed
+
+- **会话列表的「错误数」把故障转移重复计数**：`ListSessions` 的 `error_count` 原来直接对 `proxy_logs` 的所有行 `SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END)`，但一次请求在渠道间重试会留下多行（被超越的尝试行带 `merged_into`，只有最后一行是存活行）。于是它统计的是失败*尝试*而非失败*请求*，会大于请求数：生产库实测 6 个会话 `错误数 > 请求数`（例如某会话 `1 请求 / 3 错误`，另有会话 536 请求却报 26 错，全部是换渠道过程中的失败，最终都成功）。
+- 改为只认存活行（`merged_into IS NULL`）判定请求的最终成败，并复用控制台统一的失败口径常量（`clientErrorPredicate` 排除客户端 400/422、`canceledOutcomePredicate` 排除 canceled/pending），使「会话错误数」与日志页「失败」筛选、Dashboard 失败率口径一致。修完生产 6 个「错误>请求」会话全部归零；`/admin/sessions` 查询仍走同一路径，未增加额外扫描。
+- 测试：`internal/store/sessions_test.go` 的 `TestListSessionsPageUsageOrderingAndFailoverDedup` 改为真实故障转移（对失败尝试调用 `MarkSuperseded`）并断言「最终成功不计错」；新增 `TestListSessionsErrorCountFollowsConsoleFailureRules` 覆盖「换渠道后仍失败计 1 次」「400 客户端错误不计」「499 canceled 不计」。
+
 ## [v4.61.1] - 2026-12-19
 
 ### Fixed
