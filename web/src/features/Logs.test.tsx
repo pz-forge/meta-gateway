@@ -163,7 +163,10 @@ describe("proxy log filters", () => {
     const { requests } = renderLogs();
     await screen.findByText("fast-model");
     expect(requests.some((r) => r.get("limit") === "1000")).toBe(false);
-    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:mock") });
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:mock"),
+    });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
