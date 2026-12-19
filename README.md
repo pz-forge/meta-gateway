@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 129 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 130 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.60.0 | **SSE 终态/失败判定不再被模型正文误触发**：流式响应嗅探原先用裸子串匹配 `[DONE]`、`message_stop`、`response.completed`、`response.failed`，模型正文只要提到这些词（如用户问 Responses API/SSE 时输出 `response.failed`）就会被误判为协议失败或提前判定完成——正常流被记成 failed、截断流被记成 completed 并跳过补帧/重试；现改为按 SSE `event:` 行、`data: [DONE]` 整行与 JSON `type` 字段精确匹配（`sseEventPresent`/`sseDataDone`/`jsonStringFieldValue`），并补 spaced JSON 的 `"type": "error"` 支持 |
 | v4.59.0 | **每日摘要投递失败不再吞掉一整天**：v4.58.x 的调度把「有 job_run 记录」等同于「已发送」，webhook/Telegram 偶发失败时那条 `sent:false` 的记录也会被当成上次发送时间 → 整整 24h 不再重试；现在 `lastOutcome` 按 `{"sent":true/false}` 区分尝试与成功投递，失败后 15 分钟重试（`dailySummaryRetry`），并记为 `status=failed` 的 job_run（带错误原因，`/admin/jobs` 可见）；没有配置任何告警渠道时不写空记录、不空转，配置渠道后立即补发 |
 | v4.58.1 | **补 v4.58.0：首次到期立即发**：生产 env 里 `ALERT_DAILY_SUMMARY_INTERVAL_SECONDS=0`、配置来自 DB，进程启动后 `SetAlert` 才把 86400s 设进来；v4.58.0 的 arm 对「从未发过」仍等满一个间隔，而每小时更新会不断重启，导致每日摘要实际上永远发不出去。现在 arm 直接按 `dueIn`（从未发送/已超过间隔 → 0）立刻触发首条摘要，之后按 24h 周期；新增 `TestDailySummaryLaterEnableSendsFirstDigest` 覆盖该路径 |
 | v4.58.0 | **每日摘要发送时间持久化（重启不再每小时补发）**：`DailySummary` 以前靠进程内 ticker 计间隔，且启用后每次进程启动立刻 `runOnce`；由于每小时巡检都会一键更新重启进程，`每日摘要` 实际上每次部署都被重发（一天好几条），「每日」语义形同虚设。现在把上次发送时间记进 `job_runs`（job=`daily_summary`，`GET /admin/jobs` 也能看到），启动时只有距上次发送 ≥ 间隔（或从未发过）才发送，loop 改成按剩余到期时间 arm 定时器（支持 SetInterval 重算），并删掉旧的 ticker 辅助 |

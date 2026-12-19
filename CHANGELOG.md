@@ -4,6 +4,16 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.60.0] - 2026-12-19
+
+### Fixed
+
+- **SSE 终态/失败标记被模型正文误触发**：`sseTerminalSignal` / `sseFailureSignal` 原来直接对原始字节 `bytes.Contains` 匹配 `[DONE]`、`message_stop`、`response.completed`、`response.incomplete`、`response.failed`。这些词可以合法出现在模型输出正文里（用户在聊 SSE / Responses API 时很常见），导致：
+  - 正文出现 `response.failed` → `sawFailure=true` → 一个正常完成的流被记成 failed，且停止后续终态嗅探；
+  - 正文出现 `[DONE]` / `message_stop` / `response.completed` → `sawTerminal=true` → 后续真实截断不再补 `stream_interrupted` 帧、也不计入失败/重试。
+  现在按协议结构匹配：`sseEventPresent`（行首 `event: <name>`，冒号后空格可选）、`sseDataDone`（整行 `data: [DONE]`）、`jsonStringFieldValue`（`"type": "..."`，容忍冒号两侧空白）；`"type": "error"` 带空格写法也一并支持。JSON 字符串内的正文会被转义（`\"`），结构匹配不会被正文欺骗。
+- 测试：`TestSSETerminalSignal` / `TestSSEFailureSignal` 增加正文误触发与写法变体用例；新增 `TestObservedWriterIgnoresMarkersInContent`。
+
 ## [v4.59.0] - 2026-12-19
 
 ### Fixed

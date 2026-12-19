@@ -85,14 +85,22 @@ func (w *observedWriter) scanTerminal(data []byte) {
 }
 
 // sseTerminalSignal reports whether the SSE window contains a normal stream
-// completion marker. It recognises OpenAI chat/completions ([DONE] or a
-// non-null finish_reason), Anthropic messages (message_stop or a non-null
-// stop_reason) and the Responses API (response.completed / response.incomplete).
+// completion marker. It recognises OpenAI chat/completions (a `data: [DONE]`
+// line or a non-null finish_reason), Anthropic messages (message_stop event or
+// a non-null stop_reason) and the Responses API (response.completed /
+// response.incomplete events). Markers are matched as SSE event lines / JSON
+// `type` fields instead of bare substrings: model content can legitimately
+// mention "[DONE]" or "response.completed" (e.g. when discussing SSE), and a
+// bare substring match would mark the stream complete early and mask a real
+// truncation.
 func sseTerminalSignal(buf []byte) bool {
-	if bytes.Contains(buf, []byte("[DONE]")) ||
-		bytes.Contains(buf, []byte("message_stop")) ||
-		bytes.Contains(buf, []byte("response.completed")) ||
-		bytes.Contains(buf, []byte("response.incomplete")) {
+	if sseDataDone(buf) ||
+		sseEventPresent(buf, "message_stop") ||
+		sseEventPresent(buf, "response.completed") ||
+		sseEventPresent(buf, "response.incomplete") ||
+		jsonStringFieldValue(buf, "type", "message_stop") ||
+		jsonStringFieldValue(buf, "type", "response.completed") ||
+		jsonStringFieldValue(buf, "type", "response.incomplete") {
 		return true
 	}
 	return jsonStringFieldPresent(buf, "finish_reason") || jsonStringFieldPresent(buf, "stop_reason")
@@ -104,13 +112,78 @@ func sseTerminalSignal(buf []byte) bool {
 // (data {"error":{...}}). Translation layers emit these on truncation or
 // upstream errors, so the delivery layer has to count them as failed
 // terminals instead of appending yet another stream_interrupted frame after
-// them. Scanning the raw bytes is safe: real content lives inside JSON
-// strings where quotes are escaped (\"error\":{), so it cannot match.
+// them. Scanning the raw bytes is safe only for quoted JSON structure: real
+// content lives inside JSON strings where quotes are escaped
+// (\"error\":{, \"type\":\"error\"). The Responses failed marker used to be a
+// bare "response.failed" substring, which model output about the Responses
+// API could trigger, turning a healthy stream into a recorded failure.
 func sseFailureSignal(buf []byte) bool {
-	return bytes.Contains(buf, []byte("response.failed")) ||
-		bytes.Contains(buf, []byte(`"type":"error"`)) ||
+	return sseEventPresent(buf, "response.failed") ||
+		jsonStringFieldValue(buf, "type", "response.failed") ||
+		jsonStringFieldValue(buf, "type", "error") ||
 		bytes.Contains(buf, []byte(`"error":{`)) ||
 		bytes.Contains(buf, []byte(`"error": {`))
+}
+
+// sseDataDone reports whether the buffer has an SSE data line whose whole
+// payload is the OpenAI [DONE] sentinel.
+func sseDataDone(buf []byte) bool {
+	for _, line := range bytes.Split(buf, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		if bytes.Equal(bytes.TrimSpace(line[len("data:"):]), []byte("[DONE]")) {
+			return true
+		}
+	}
+	return false
+}
+
+// sseEventPresent reports whether the buffer contains an SSE `event: <name>`
+// line at the start of a line (optionally without the space after the colon).
+func sseEventPresent(buf []byte, name string) bool {
+	needle := []byte("event:")
+	rest := buf
+	base := 0
+	for {
+		i := bytes.Index(rest, needle)
+		if i < 0 {
+			return false
+		}
+		if i+base == 0 || buf[i+base-1] == '\n' || buf[i+base-1] == '\r' {
+			line := bytes.TrimLeft(rest[i+len(needle):], " \t")
+			if bytes.HasPrefix(line, []byte(name)) {
+				tail := line[len(name):]
+				if len(tail) == 0 || tail[0] == '\n' || tail[0] == '\r' || tail[0] == ' ' || tail[0] == '\t' {
+					return true
+				}
+			}
+		}
+		base += i + len(needle)
+		rest = rest[i+len(needle):]
+	}
+}
+
+// jsonStringFieldValue reports whether the buffer contains `"field" : "value"`
+// (whitespace tolerant around the colon).
+func jsonStringFieldValue(buf []byte, field, value string) bool {
+	needle := []byte(`"` + field + `"`)
+	valueNeedle := []byte(`"` + value + `"`)
+	for {
+		i := bytes.Index(buf, needle)
+		if i < 0 {
+			return false
+		}
+		rest := bytes.TrimLeft(buf[i+len(needle):], " \t\r\n")
+		if len(rest) > 0 && rest[0] == ':' {
+			rest = bytes.TrimLeft(rest[1:], " \t\r\n")
+			if bytes.HasPrefix(rest, valueNeedle) {
+				return true
+			}
+		}
+		buf = buf[i+len(needle):]
+	}
 }
 
 // jsonStringFieldPresent reports whether the buffer contains `"field" : "..."`,

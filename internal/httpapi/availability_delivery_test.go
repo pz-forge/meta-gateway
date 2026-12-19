@@ -127,6 +127,13 @@ func TestSSETerminalSignal(t *testing.T) {
 		{"anthropic", `"stop_reason":"end_turn"`, true},
 		{"message_stop", "event: message_stop", true},
 		{"response completed", "event: response.completed", true},
+		{"message_stop json", `data: {"type":"message_stop"}`, true},
+		{"response completed spaced json", `data: {"type": "response.completed"}`, true},
+		{"done without space", "data:[DONE]\n\n", true},
+		{"content mentions done", `data: {"choices":[{"delta":{"content":"the SSE sentinel [DONE] ends the stream"}}]}`, false},
+		{"content mentions message_stop", `data: {"choices":[{"delta":{"content":"emit event: message_stop at the end"}}]}`, false},
+		{"content mentions response.completed", `data: {"choices":[{"delta":{"content":"see response.completed in the docs"}}]}`, false},
+		{"data line is not done", `data: {"choices":[{"delta":{"content":"[DONE]"}}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := sseTerminalSignal([]byte(tc.buf)); got != tc.want {
@@ -143,10 +150,16 @@ func TestSSEFailureSignal(t *testing.T) {
 		want bool
 	}{
 		{"responses failed", "event: response.failed\ndata: {\"type\":\"response.failed\"}", true},
+		{"responses failed event only", "event: response.failed\n\n", true},
+		{"responses failed no space", "event:response.failed\ndata: {}\n\n", true},
+		{"responses failed spaced json", `data: {"type": "response.failed"}`, true},
 		{"anthropic error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}", true},
+		{"anthropic error spaced", `data: {"type": "error", "error": {"type": "overloaded_error"}}`, true},
 		{"openai error frame", `data: {"error":{"message":"boom"}}`, true},
 		{"openai error spaced", `data: {"error": {"message":"boom"}}`, true},
 		{"escaped content", `{"delta":{"content":"{\"error\":{\"message\":\"x\"}}"}}`, false},
+		{"content mentions response.failed", `data: {"choices":[{"delta":{"content":"the response.failed event carries the error"}}]}`, false},
+		{"content mentions type error quoted", `data: {"choices":[{"delta":{"content":"write \"type\":\"error\" in the frame"}}]}`, false},
 		{"null error", `{"response":{"error":null}}`, false},
 		{"normal chunk", `data: {"choices":[{"delta":{"content":"hi"}}]}`, false},
 	} {
@@ -170,5 +183,31 @@ func TestObservedWriterSniffsSplitMarker(t *testing.T) {
 	}
 	if !w.sawTerminal.Load() {
 		t.Fatal("expected split finish_reason to be detected")
+	}
+}
+
+// Model output can legitimately mention SSE markers ("response.failed",
+// "[DONE]", "message_stop") when the user asks about streaming APIs. Those
+// words inside a JSON content string must not be mistaken for protocol
+// events: previously a content substring "response.failed" set sawFailure
+// and a normal, completed answer was recorded as a failed request.
+func TestObservedWriterIgnoresMarkersInContent(t *testing.T) {
+	rec := httptest.NewRecorder()
+	w := &observedWriter{ResponseWriter: rec, sniffSSE: true}
+	chunks := []string{
+		`data: {"choices":[{"delta":{"content":"the response.failed event accompanies [DONE] and message_stop"}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\n",
+		"data: [DONE]\n\n",
+	}
+	for _, chunk := range chunks {
+		if _, err := w.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w.sawFailure.Load() {
+		t.Fatal("content text must not be treated as a protocol failure event")
+	}
+	if !w.sawTerminal.Load() {
+		t.Fatal("expected terminal signal from finish_reason/[DONE]")
 	}
 }
