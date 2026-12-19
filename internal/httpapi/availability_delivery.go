@@ -329,13 +329,27 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			log.Printf("availability: final request: %v", err)
 		}
 		if meta != nil && meta.AttemptLogID > 0 {
-			// total_ms is the full client-visible duration (time to upstream
-			// headers plus delivery/streaming), while latency_ms keeps its
-			// historical time-to-first-byte meaning for existing charts.
-			totalMs := int(time.Since(deliveryStart).Milliseconds())
-			if result != nil && result.LatencyMs > 0 {
-				totalMs += result.LatencyMs
+			// total_ms is the full client-visible duration, while latency_ms
+			// keeps its historical time-to-upstream-headers meaning for existing
+			// charts. For a stream, forward only returns after peeking the first
+			// upstream byte, so deliveryStart is already past that byte: anchor
+			// the total on first_byte_ms. Anchoring on latency_ms instead dropped
+			// the header-to-first-byte wait and could leave total_ms below
+			// first_byte_ms, which also made the TPS denominator nonsense.
+			firstByte := 0
+			if result != nil && result.FirstByteMs > 0 {
+				firstByte = result.FirstByteMs
 			}
+			base := firstByte
+			if base == 0 && result != nil && result.LatencyMs > 0 {
+				base = result.LatencyMs
+			}
+			totalMs := base + int(time.Since(deliveryStart).Milliseconds())
+			// The usage backfill runs in onUsage, before first_byte_ms is stored,
+			// so it can only divide by latency_ms (the header wait). Recompute
+			// tokens_per_second here, once the real total and first-byte times are
+			// both known, over the generation window (total minus first byte).
+			generationAnchor := firstByte
 			// A pre-header client cancel is currently recorded on the attempt row
 			// as an upstream 502 ("cancelled"), which makes aborted downloads look
 			// like upstream faults in status charts. Once the delivery resolves as
@@ -344,9 +358,14 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			streamAnomaly := result != nil && result.StreamAnomaly
 			_, err := h.db.Exec(`UPDATE proxy_logs
 				SET completion_outcome = ?, total_ms = ?,
+					first_byte_ms = MAX(COALESCE(first_byte_ms, 0), ?),
+					tokens_per_second = CASE
+						WHEN completion_tokens > 0 AND ? > 0
+							THEN completion_tokens / MAX((? - COALESCE(first_byte_ms, 0)) / 1000.0, 0.01)
+						ELSE tokens_per_second END,
 					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' WHEN ? THEN 'duplicate_reasoning_content' ELSE error_brief END,
 					status = CASE WHEN ? = 'canceled' AND status >= 500 THEN 499 ELSE status END
-				WHERE id = ?`, outcome, totalMs, outcome, streamAnomaly, outcome, meta.AttemptLogID)
+				WHERE id = ?`, outcome, totalMs, generationAnchor, totalMs, totalMs, outcome, streamAnomaly, outcome, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}

@@ -7,6 +7,7 @@ import (
 	"github.com/lan/meta-gateway/internal/proxy"
 	"github.com/lan/meta-gateway/internal/relay"
 	"github.com/lan/meta-gateway/internal/store"
+	"github.com/lan/meta-gateway/internal/usage"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -209,5 +210,72 @@ func TestObservedWriterIgnoresMarkersInContent(t *testing.T) {
 	}
 	if !w.sawTerminal.Load() {
 		t.Fatal("expected terminal signal from finish_reason/[DONE]")
+	}
+}
+
+// A stream's forward call only returns after the first upstream byte is
+// peeked, so the header wait (latency_ms) is shorter than first_byte_ms.
+// total_ms used to be built from latency_ms, which dropped the gap between
+// headers and the first byte and could store a total *below* first_byte_ms;
+// tokens_per_second then divided by that nonsense window. Both must now be
+// anchored on the first byte.
+func TestObservedDeliveryTotalMsAnchoredOnFirstByte(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+	const (
+		headerMs = 400 // latency_ms: forward returned after headers
+		firstMs  = 900 // upstream headers + first-byte peek
+	)
+	logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: "req-timing", ChannelID: 8, MemberID: 9,
+		RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true, LatencyMs: headerMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A real body is written to the client, so the response writer needs a real
+	// flushing ResponseWriter rather than the buffering test one.
+	rec := httptest.NewRecorder()
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	body := strings.NewReader(strings.Repeat(sse, 200))
+	handler.writeObservedUpstreamResult(rec, context.Background(),
+		proxy.Request{RequestID: "req-timing", Model: "alias", OpenAIPath: "chat/completions"},
+		&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+		&relay.Result{StatusCode: 200, LatencyMs: headerMs, FirstByteMs: firstMs, Body: io.NopCloser(body)},
+		true, func(u usage.Tokens, _ int, _ int, _ int64) {
+			// Mirrors the live order: the usage backfill runs first, then the
+			// first-byte time is attached.
+			if _, err := db.Exec(`UPDATE proxy_logs SET completion_tokens = ?, first_byte_ms = ? WHERE id = ?`, 125, firstMs, logID); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, nil)
+
+	var totalMs, firstByte, completion int
+	var tps float64
+	if err := db.QueryRow(`SELECT COALESCE(total_ms,0), COALESCE(first_byte_ms,0), completion_tokens, tokens_per_second FROM proxy_logs WHERE id=?`, logID).
+		Scan(&totalMs, &firstByte, &completion, &tps); err != nil {
+		t.Fatal(err)
+	}
+	if firstByte != firstMs {
+		t.Fatalf("first_byte_ms=%d want %d", firstByte, firstMs)
+	}
+	if totalMs < firstMs {
+		t.Fatalf("total_ms=%d dropped below first_byte_ms=%d", totalMs, firstMs)
+	}
+	// 125 tokens generated after the first byte; the total is measured live, so
+	// assert the denominator rather than an absolute value.
+	genSeconds := float64(totalMs-firstByte) / 1000.0
+	if genSeconds < 0.01 {
+		genSeconds = 0.01
+	}
+	want := float64(completion) / genSeconds
+	if diff := tps - want; diff > 0.001 || diff < -0.001 {
+		t.Fatalf("tps=%.3f want %.3f (total=%d first=%d tokens=%d)", tps, want, totalMs, firstByte, completion)
 	}
 }

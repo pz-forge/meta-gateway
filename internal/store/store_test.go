@@ -1745,6 +1745,51 @@ func TestProxyLogObservabilityMeta(t *testing.T) {
 	}
 }
 
+// TestUpdateTokensUsesGenerationWindow documents the TPS denominator: it is the
+// generation window (total minus first byte) once total_ms is known, and the
+// header wait (latency) only while total_ms is still empty.
+func TestUpdateTokensUsesGenerationWindow(t *testing.T) {
+	db := openTestDB(t)
+	ch, err := db.Channel.Create(&domain.Channel{Name: "ch-tps", Status: domain.StatusEnabled, Weight: 100})
+	if err != nil {
+		t.Fatalf("channel: %v", err)
+	}
+	id, err := db.ProxyLog.Insert(&domain.ProxyLog{
+		RequestID: "req-tps", ChannelID: ch, Model: "m", Status: 200,
+		LatencyMs: 1000, Attempt: 1, Stream: true,
+	})
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	// Before total/first-byte exist the fallback is the header wait: 100 tokens
+	// over 1s.
+	if err := db.ProxyLog.UpdateTokensByRequestID("req-tps", 10, 100, 110, 0, 0); err != nil {
+		t.Fatalf("update tokens: %v", err)
+	}
+	logs, err := db.ProxyLog.List(10)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("list: %v %+v", err, logs)
+	}
+	if got := logs[0].TokensPerSecond; got < 99 || got > 101 {
+		t.Fatalf("fallback tps = %.2f, want ~100", got)
+	}
+	// Once the delivery wrote total_ms=5000 and first_byte_ms=1000, the same
+	// token count covers 4s of generation, not the 5s total nor the 1s wait.
+	if _, err := db.Exec(`UPDATE proxy_logs SET total_ms = 5000, first_byte_ms = 1000 WHERE id = ?`, id); err != nil {
+		t.Fatalf("seed timings: %v", err)
+	}
+	if err := db.ProxyLog.UpdateTokensByRequestID("req-tps", 10, 100, 110, 0, 0); err != nil {
+		t.Fatalf("update tokens again: %v", err)
+	}
+	logs, err = db.ProxyLog.List(10)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("list: %v %+v", err, logs)
+	}
+	if got := logs[0].TokensPerSecond; got < 24 || got > 26 {
+		t.Fatalf("generation-window tps = %.2f, want ~25", got)
+	}
+}
+
 func TestChannelStableFirstLifecycle(t *testing.T) {
 	db := openTestDB(t)
 	siteID, _ := db.Site.Create(&domain.Site{Name: "gray", BaseURL: "https://gray.example", Platform: "openai-compatible", Status: domain.StatusEnabled})
