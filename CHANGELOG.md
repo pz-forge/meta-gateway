@@ -4,6 +4,17 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.59.0] - 2026-12-19
+
+### Fixed
+
+- **每日摘要投递失败后 24h 不再重试**：v4.58.x 的 `dueIn` 把任意一条 `daily_summary` job_run 都当成「上次发送成功」，webhook/Telegram 偶发失败（`sent:false`）也会被算进去，导致摘要被静默压掉一整天。现在 `lastOutcome()` 读取最近 job_runs 的 `summary_json`，区分「最近尝试」和「最近成功投递」（无 payload 的旧记录仍按成功处理），最新一次尝试失败时 15 分钟后重试；失败也会记成 `status=failed` 的 job_run（带 `digest delivery failed` 原因，`/admin/jobs` 可见）。
+- 未配置任何告警渠道时（`Notifier.HasChannel()` 为 false）`runOnce` 直接跳过、不写 job_run，`dueIn` 返回间隔避免空转；之后配置渠道会立即触发首条摘要。
+
+### Tests
+
+- 新增 `TestDailySummaryRetriesFailedDeliveryInsteadOfWaitingFullInterval`、`TestDailySummaryRecordsFailedDeliveryAsFailedJobRun`、`TestDailySummarySkipsWhenNoDeliveryChannelConfigured`、`TestJobRunDelivered`。
+
 ## [v4.58.1] - 2026-12-19
 
 ### Fixed

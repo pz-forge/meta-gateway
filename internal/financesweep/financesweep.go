@@ -5,6 +5,8 @@ package financesweep
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -275,27 +277,62 @@ func (s *DailySummary) Stop() {
 	<-done
 }
 
-const dailySummaryJobName = "daily_summary"
+const (
+	dailySummaryJobName = "daily_summary"
+	// dailySummaryRetry delays a retry when a digest attempt failed to
+	// deliver (webhook/Telegram outage), so a transient outage does not cost
+	// a full day of digests.
+	dailySummaryRetry = 15 * time.Minute
+)
 
-// lastSentAt returns when the digest last went out, read back from the
-// job_runs row recorded by runOnce. Without this a restart (deploy, crash)
-// reset the ticker and re-sent the "daily" digest immediately.
-func (s *DailySummary) lastSentAt() time.Time {
+// jobRunDelivered reports whether a recorded daily_summary job run actually
+// delivered the digest. Legacy rows without a payload are treated as sent.
+func jobRunDelivered(summary string) bool {
+	if strings.TrimSpace(summary) == "" {
+		return true
+	}
+	var payload struct {
+		Sent *bool `json:"sent"`
+	}
+	if err := json.Unmarshal([]byte(summary), &payload); err != nil {
+		return true
+	}
+	if payload.Sent == nil {
+		return true
+	}
+	return *payload.Sent
+}
+
+// lastOutcome returns timestamps of the most recent digest attempt and the
+// most recent successful delivery, read back from the job_runs rows recorded
+// by runOnce. Without this a restart (deploy, crash) reset the ticker and
+// re-sent the "daily" digest immediately; and a failed delivery used to count
+// as "last sent", suppressing the digest for a full interval.
+func (s *DailySummary) lastOutcome() (lastAttempt, lastSent time.Time) {
 	s.mu.RLock()
 	db := s.db
 	s.mu.RUnlock()
 	if db == nil {
-		return time.Time{}
+		return time.Time{}, time.Time{}
 	}
-	runs, err := db.RecentJobRunsFiltered(store.JobRunFilter{Job: dailySummaryJobName, Limit: 1})
+	runs, err := db.RecentJobRunsFiltered(store.JobRunFilter{Job: dailySummaryJobName, Limit: 20})
 	if err != nil || len(runs) == 0 {
-		return time.Time{}
+		return time.Time{}, time.Time{}
 	}
-	t, err := time.Parse("2006-01-02 15:04:05", runs[0].StartedAt)
-	if err != nil {
-		return time.Time{}
+	for _, run := range runs {
+		t, err := time.Parse("2006-01-02 15:04:05", run.StartedAt)
+		if err != nil {
+			continue
+		}
+		t = t.UTC()
+		if lastAttempt.IsZero() || t.After(lastAttempt) {
+			lastAttempt = t
+		}
+		if jobRunDelivered(run.Summary) && (lastSent.IsZero() || t.After(lastSent)) {
+			lastSent = t
+		}
 	}
-	return t.UTC()
+	return lastAttempt, lastSent
 }
 
 // dueIn returns how long until the next digest should go out (0 = due now).
@@ -303,11 +340,32 @@ func (s *DailySummary) dueIn(interval time.Duration) time.Duration {
 	if interval <= 0 {
 		return 0
 	}
-	last := s.lastSentAt()
-	if last.IsZero() {
+	s.mu.RLock()
+	notifier := s.notifier
+	s.mu.RUnlock()
+	if notifier != nil && !notifier.HasChannel() {
+		// Nothing to deliver to: do not spin on an undeliverable digest; the
+		// config watcher re-arms the loop as soon as a channel is added.
+		return interval
+	}
+	lastAttempt, lastSent := s.lastOutcome()
+	now := s.now()
+	if lastSent.IsZero() {
+		if lastAttempt.IsZero() {
+			return 0
+		}
+		if d := lastAttempt.Add(dailySummaryRetry).Sub(now); d > 0 {
+			return d
+		}
 		return 0
 	}
-	if d := interval - s.now().Sub(last); d > 0 {
+	next := lastSent.Add(interval)
+	if lastAttempt.After(lastSent) {
+		// The latest attempt failed to deliver: retry after the short backoff
+		// instead of waiting out a whole interval.
+		next = lastAttempt.Add(dailySummaryRetry)
+	}
+	if d := next.Sub(now); d > 0 {
 		return d
 	}
 	return 0
@@ -324,6 +382,12 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	notifier := s.notifier
 	s.mu.RUnlock()
 	if notifier == nil {
+		return
+	}
+	if !notifier.HasChannel() {
+		// No delivery channel configured: skip the run without recording an
+		// attempt, so the digest fires as soon as a channel is configured and
+		// does not pile up failed job_runs.
 		return
 	}
 	started := s.now()
@@ -390,7 +454,11 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 		}
 	}
 	sent := notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
-	if err := db.RecordJobRun(dailySummaryJobName, started, s.now().Sub(started), nil, map[string]any{"sent": sent}); err != nil {
+	var runErr error
+	if !sent {
+		runErr = errors.New("digest delivery failed: no alert channel accepted it")
+	}
+	if err := db.RecordJobRun(dailySummaryJobName, started, s.now().Sub(started), runErr, map[string]any{"sent": sent}); err != nil {
 		log.Printf("alert: daily summary job record: %v", err)
 	}
 }

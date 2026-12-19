@@ -3,6 +3,7 @@ package financesweep
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,5 +217,151 @@ func TestDailySummaryLaterEnableSendsFirstDigest(t *testing.T) {
 	summary.Stop()
 	if got := atomic.LoadInt32(&hits); got != 1 {
 		t.Fatalf("digest re-sent inside interval: hits = %d", got)
+	}
+}
+
+// A digest attempt that failed to deliver (webhook/Telegram outage) is
+// recorded as failed and must be retried after a short backoff instead of
+// suppressing the digest for the full interval.
+func TestDailySummaryRetriesFailedDeliveryInsteadOfWaitingFullInterval(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	seedRun := func(t *testing.T, db *store.DB, started time.Time, runErr error, summary map[string]any) {
+		t.Helper()
+		if err := db.RecordJobRun(dailySummaryJobName, started, time.Second, runErr, summary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name      string
+		seed      func(t *testing.T, db *store.DB)
+		wantDueIn time.Duration
+	}{
+		{
+			name: "failed attempt 2m ago waits out backoff",
+			seed: func(t *testing.T, db *store.DB) {
+				seedRun(t, db, now.Add(-2*time.Minute), errors.New("digest delivery failed"), map[string]any{"sent": false})
+			},
+			wantDueIn: dailySummaryRetry - 2*time.Minute,
+		},
+		{
+			name: "failed attempt 20m ago is due now",
+			seed: func(t *testing.T, db *store.DB) {
+				seedRun(t, db, now.Add(-20*time.Minute), errors.New("digest delivery failed"), map[string]any{"sent": false})
+			},
+			wantDueIn: 0,
+		},
+		{
+			name: "delivered 23h ago stays on daily schedule",
+			seed: func(t *testing.T, db *store.DB) {
+				seedRun(t, db, now.Add(-23*time.Hour), nil, map[string]any{"sent": true})
+			},
+			wantDueIn: time.Hour,
+		},
+		{
+			name: "delivered 25h ago then failed 1m ago retries after backoff",
+			seed: func(t *testing.T, db *store.DB) {
+				seedRun(t, db, now.Add(-25*time.Hour), nil, map[string]any{"sent": true})
+				seedRun(t, db, now.Add(-1*time.Minute), errors.New("digest delivery failed"), map[string]any{"sent": false})
+			},
+			wantDueIn: dailySummaryRetry - time.Minute,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := store.OpenTest(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			tc.seed(t, db)
+
+			summary := NewDailySummary(db, webhook.New("http://example.invalid", 0), 24*time.Hour, true)
+			summary.now = func() time.Time { return now }
+			if got := summary.dueIn(24 * time.Hour); got != tc.wantDueIn {
+				t.Fatalf("dueIn = %v, want %v", got, tc.wantDueIn)
+			}
+		})
+	}
+}
+
+// When the webhook rejects the digest the run must be recorded as failed
+// (visible in /admin/jobs) and the scheduler must arm the retry backoff.
+func TestDailySummaryRecordsFailedDeliveryAsFailedJobRun(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	summary := NewDailySummary(db, webhook.New(server.URL, 0), 24*time.Hour, true)
+	summary.now = func() time.Time { return now }
+	summary.runOnce(context.Background())
+
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("webhook hits = %d, want 1", got)
+	}
+	runs, err := db.RecentJobRunsFiltered(store.JobRunFilter{Job: dailySummaryJobName, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("job runs = %d, want 1", len(runs))
+	}
+	if runs[0].Status != "failed" || !strings.Contains(runs[0].Error, "delivery") {
+		t.Fatalf("failed run status=%q error=%q, want failed delivery", runs[0].Status, runs[0].Error)
+	}
+	if !strings.Contains(runs[0].Summary, `"sent":false`) {
+		t.Fatalf("summary = %q, want sent:false", runs[0].Summary)
+	}
+	if got := summary.dueIn(24 * time.Hour); got != dailySummaryRetry {
+		t.Fatalf("dueIn after failed delivery = %v, want %v", got, dailySummaryRetry)
+	}
+}
+
+// With no alert channel configured the digest must not record failed runs in
+// a loop; it should simply wait and fire once a channel is configured.
+func TestDailySummarySkipsWhenNoDeliveryChannelConfigured(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	summary := NewDailySummary(db, webhook.New("", 0), 24*time.Hour, true)
+	summary.now = func() time.Time { return now }
+	if got := summary.dueIn(24 * time.Hour); got != 24*time.Hour {
+		t.Fatalf("dueIn without channel = %v, want 24h", got)
+	}
+	summary.runOnce(context.Background())
+	runs, err := db.RecentJobRunsFiltered(store.JobRunFilter{Job: dailySummaryJobName, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("unexpected job runs without delivery channel: %d", len(runs))
+	}
+}
+
+func TestJobRunDelivered(t *testing.T) {
+	cases := map[string]bool{
+		"":               true,
+		`{"sent":true}`:  true,
+		`{"sent":false}`: false,
+		`{"other":1}`:    true,
+		"not-json":       true,
+	}
+	for summary, want := range cases {
+		if got := jobRunDelivered(summary); got != want {
+			t.Errorf("jobRunDelivered(%q) = %v, want %v", summary, got, want)
+		}
 	}
 }

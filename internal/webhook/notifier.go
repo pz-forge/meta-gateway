@@ -101,6 +101,19 @@ func (n *Notifier) Enabled() bool {
 	return n.url != ""
 }
 
+// HasChannel reports whether at least one alert delivery channel is
+// configured (legacy webhook URL or any channel of the alert matrix). The
+// daily digest uses it to avoid recording undeliverable runs and retrying
+// into the void when no channel is set up.
+func (n *Notifier) HasChannel() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	c := n.alert
+	return n.url != "" || c.WebhookURL != "" || c.BarkURL != "" || c.ServerChanKey != "" ||
+		(c.TelegramBotToken != "" && c.TelegramChatID != "") ||
+		(c.SMTPHost != "" && c.SMTPTo != "")
+}
+
 // SetAlertConfig hot-reloads the multi-channel alert matrix.
 func (n *Notifier) SetAlertConfig(cfg AlertConfig) {
 	n.mu.Lock()
