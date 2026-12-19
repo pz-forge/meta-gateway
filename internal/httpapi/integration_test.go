@@ -839,6 +839,13 @@ func TestProxyLogsListFilters(t *testing.T) {
 		t.Fatalf("before_id page got %v", got)
 	}
 
+	// The console's largest page-size option is 1000 rows; it must be accepted
+	// (the server used to cap at 500, so selecting 1000 in the UI returned 400).
+	status, _, body = getLogs("/admin/proxy-logs?limit=1000")
+	if status != http.StatusOK {
+		t.Fatalf("limit=1000 status=%d body=%s", status, body)
+	}
+
 	for _, badPath := range []string{
 		"/admin/proxy-logs?site_id=0",
 		"/admin/proxy-logs?channel_id=abc",

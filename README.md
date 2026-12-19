@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 137 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 138 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.67.0 | **修日志页选「1000」就报错 + CSV 导出不再被页大小截断**：日志页的每页下拉提供 `100/200/500/1000` 四档，但后端 `/admin/proxy-logs` 一直把 `limit` 卡在 500，选 1000 时直接 400、整张表报错——两边口径不一致是真 bug。现在后端上限提到 1000（`maxProxyLogLimit`，与前端最大档对齐），错误文案同步；「导出 CSV」也改为按当前筛选再拉一次 `limit=1000` 的结果再导出（拉取失败时退回屏幕上的行），避免默认 100 行时只导出半截（例如「仅故障转移」233 条只导 100 条）。测试：`integration_test.go` 断言 `limit=1000` 返回 200，`Logs.test.tsx` 断言点击导出会发出 `limit=1000` 的请求 |
 | v4.66.0 | **告警新增 `failover_rate` 指标（静默降级可见）**：上游开始间歇性失败时，网关会悄悄把请求故障转移到备用渠道，最终仍返回 2xx，所以 `request_fail_rate` 一直贴在 0 附近，用户在延迟变差之前完全看不到退化。新增告警指标 `failover_rate`（窗口内需要故障转移的请求 / 总请求，口径与 `request_fail_rate` 一致：排除客户端 400/422 与 canceled），取值来自 `ProxyLogStore.FailoverRate`（存活行 + `attempt > 1`，即不是一次打通的），超过阈值即告警；详情由 `TopFailoverSources` 列出「被换下的渠道 Top」，直接点名退化上游。规则校验、指标列表、控制台下拉自动带上该指标 |
 | v4.65.0 | **日志页新增「仅故障转移」筛选**：一次请求换渠道/被内容预筛拒绝后会留下多行尝试（存活行 `attempt` 记录它落在第几轮），但控制台只能逐条翻看，无法直接筛出「哪些请求不是一次打通的」——排障、评估上游稳定性时很费事。现在 `GET /admin/proxy-logs` 支持 `failover=1`（`pl.attempt > 1`），日志页快速筛选区新增「仅故障转移」勾选框（与「仅缓存」「仅并发合并」并列，进 URL、可清空、随「清空筛选」重置）。生产实测命中 233 条（约占全部请求的 2.4%）。测试：`proxylog_merge_test.go` 新增 `TestProxyLogFailoverOnlyFilter`，`Logs.test.tsx` 新增勾选→带参→清空用例 |
 | v4.64.0 | **响应缓存不再跨下游 key 串号（授权绕过）**：精确响应缓存（生产 `RELAY_RESPONSE_CACHE_SECONDS=300` 已开启）原来只用 `sha256(path + body)` 做 key，完全不含下游 key 的授权上下文（key id、route group、allowed/denied models），而缓存查找发生在 `proxy.ForwardWithMeta` 的模型白名单校验**之前**——于是受限 key B 只要发一个与 key A 相同的 body，就能在 TTL 内拿到 A 才被允许的模型答案。现在 `responseCacheKey` 额外折入 `responseCacheScope(keyID, routeGroup, allowed, denied)`；同 key 内缓存仍命中，跨 key/改策略即失效。测试：`response_cache_unit_test.go` 新增 scope 敏感性用例，`response_cache_test.go` 新增双 key 集成测试（B 必回源、A 二次 HIT） |

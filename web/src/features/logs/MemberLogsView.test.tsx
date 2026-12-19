@@ -119,6 +119,7 @@ it("exports the visible slow-only member rows without administrator columns", as
   await screen.findByText("slow-model");
   fireEvent.click(screen.getByRole("checkbox", { name: /slow/i }));
   fireEvent.click(screen.getByRole("button", { name: /export/i }));
+  await waitFor(() => expect(vi.mocked(downloadText)).toHaveBeenCalled());
   const content = String(vi.mocked(downloadText).mock.calls[0]?.[1]);
   expect(content).toContain("slow-id");
   expect(content).not.toContain("fast-id");

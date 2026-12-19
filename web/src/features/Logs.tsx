@@ -69,6 +69,8 @@ const HISTOGRAM_SLOW_FROM = 6;
  * which is not enough when one incident spans a few hundred requests.
  */
 const LOG_LIMITS = [100, 200, 500, 1000] as const;
+/** Largest page the API serves; CSV export pulls this so it is never clipped. */
+const LOG_EXPORT_LIMIT = 1000;
 
 /**
  * Rows pulled for the distribution. An explicit window asks for a large sample
@@ -1004,7 +1006,16 @@ export function LogsView({
    * page) — the usual reason to open this page is to hand the evidence to
    * someone else.
    */
-  const exportCSV = () => {
+  const exportCSV = async () => {
+    // Re-pull the filtered set at the server's max page so the CSV is not
+    // clipped to the on-screen page size; fall back to loaded rows on error.
+    let exportRows = visibleRows;
+    try {
+      const all = await source.logs({ ...filters, limit: LOG_EXPORT_LIMIT });
+      exportRows = slowOnly ? all.filter((log) => log.latency_ms >= 5000) : all;
+    } catch {
+      // Keep the rows already on screen.
+    }
     const header = [
       t("common.time"),
       t("common.model"),
@@ -1021,7 +1032,7 @@ export function LogsView({
       "request_id",
       ...(caps.upstream ? [t("logsPage.errorDetail")] : []),
     ];
-    const body = visibleRows.map((log) => [
+    const body = exportRows.map((log) => [
       log.created_at,
       log.model,
       ...(caps.upstream

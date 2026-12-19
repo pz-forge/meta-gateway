@@ -337,13 +337,18 @@ func (h *AdminHandler) latencyHistogram(w http.ResponseWriter, r *http.Request) 
 // small enough that the scan cannot be used to exhaust memory.
 const maxHistogramSample = 100000
 
+// maxProxyLogLimit bounds one proxy-log page. It matches the largest page size
+// the console offers in its limit selector (100/200/500/1000): the two used to
+// disagree at 500, so picking 1000 in the UI failed with a 400.
+const maxProxyLogLimit = 1000
+
 func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	limit := 100
-	if raw := query.Get("limit"); raw != "" {
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 500 {
-			writeError(w, http.StatusBadRequest, "limit must be between 1 and 500")
+		if err != nil || parsed < 1 || parsed > maxProxyLogLimit {
+			writeError(w, http.StatusBadRequest, "limit must be between 1 and 1000")
 			return
 		}
 		limit = parsed
