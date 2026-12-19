@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { I18nProvider } from "../i18n";
@@ -94,4 +95,35 @@ it("registers a dirty surface against its pathname, and drops it on unmount", ()
 it("does not register a surface that has nothing unsaved", () => {
   mount(false);
   expect(leavesDirtyZone("/settings", "/elsewhere")).toBe(false);
+});
+
+it("updates the guard in the same commit, before sibling layout effects run", () => {
+  // Regression: the zone used to be registered/removed in a passive effect, so
+  // a navigation fired right after a save (dirty true → false) still saw the
+  // stale dirty zone and asked a pointless "unsaved changes?" question. This
+  // probe checks the registry from a sibling layout effect, which runs after
+  // the guard's own layout effect but before any passive effect could have.
+  const seen: boolean[] = [];
+  function Guard({ dirty }: { dirty: boolean }) {
+    useUnsavedChanges(dirty);
+    return null;
+  }
+  function Probe() {
+    useLayoutEffect(() => {
+      seen.push(leavesDirtyZone("/settings", "/elsewhere"));
+    });
+    return null;
+  }
+  const tree = (dirty: boolean) => (
+    <I18nProvider>
+      <MemoryRouter initialEntries={["/settings"]}>
+        <Guard dirty={dirty} />
+        <Probe />
+      </MemoryRouter>
+    </I18nProvider>
+  );
+  const view = render(tree(false));
+  view.rerender(tree(true));
+  view.rerender(tree(false));
+  expect(seen).toEqual([false, true, false]);
 });

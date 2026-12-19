@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useLayoutEffect } from "react";
 import { useBeforeUnload, useLocation } from "react-router-dom";
 import { useI18n } from "../i18n";
 
@@ -79,7 +79,13 @@ export function useUnsavedChanges(dirty: boolean) {
   const { t } = useI18n();
   const { pathname } = useLocation();
 
-  useEffect(() => {
+  // The registry is updated in a layout effect, not a passive one: a save that
+  // just cleaned the draft (dirty true → false), or a field edit just typed
+  // (false → true), has to be visible to the guard before anything else runs.
+  // With a passive effect there was a window where navigating right after a
+  // save still saw the zone registered and asked a pointless "unsaved changes?"
+  // question (and CI's slower machines hit it).
+  useLayoutEffect(() => {
     if (!dirty) return;
     const zone: DirtyZone = { pathname };
     dirtyZones.add(zone);

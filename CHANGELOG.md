@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.61.1] - 2026-12-19
+
+### Fixed
+
+- **未保存改动守卫的注册时机**：`useUnsavedChanges` 原来在 passive effect 中把「脏页面」加入/移出注册表，于是刚保存完成（`dirty` true→false）或刚输入字段（false→true）就点击其它导航时，守卫读取到的仍是上一次提交的状态：前者会弹出多余的「有未保存修改」确认，后者在极端时序下会放行丢弃编辑。改为 `useLayoutEffect`，在提交阶段同步增删注册表（浏览器在派发下一次点击前一定会先跑完 layout effect）。
+- 这也是 CI 的抖动源：较慢的 runner 上，`web/src/team/OAuthPanel.test.tsx › leaves without a prompt once the board is saved` 会因同一时序间歇性失败（v4.61.0 的 CI/Release 因此失败）。修复后该用例稳定。
+- 测试：`web/src/lib/unsavedChanges.test.tsx` 新增回归用「兄弟组件 layout effect 检查注册表」断言同一提交内已更新（旧实现下该用例失败，差异为 `[false,false,true]` vs `[false,true,false]`）。
+
 ## [v4.61.0] - 2026-12-19
 
 ### Performance
