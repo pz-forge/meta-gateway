@@ -391,6 +391,8 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 	cacheHitOnly := cacheHitRaw == "1" || cacheHitRaw == "true"
 	coalescedRaw := strings.ToLower(strings.TrimSpace(query.Get("coalesced")))
 	coalescedOnly := coalescedRaw == "1" || coalescedRaw == "true"
+	failoverRaw := strings.ToLower(strings.TrimSpace(query.Get("failover")))
+	failoverOnly := failoverRaw == "1" || failoverRaw == "true"
 	logs, err := h.db.ProxyLog.ListFilter(store.ProxyLogFilter{
 		SiteID:            siteID,
 		ChannelID:         channelID,
@@ -401,6 +403,7 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 		FailedOnly:        failedOnly,
 		CacheHitOnly:      cacheHitOnly,
 		CoalescedOnly:     coalescedOnly,
+		FailoverOnly:      failoverOnly,
 		UpstreamRequestID: upstreamRequestID,
 		BeforeID:          beforeID,
 		Since:             since,

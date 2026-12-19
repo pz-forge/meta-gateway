@@ -609,6 +609,8 @@ export const api = (client: ApiClient) => ({
       cache_hit?: boolean;
       /** Restrict to rows answered by a concurrent singleflight leader. */
       coalesced?: boolean;
+      /** Restrict to requests that needed more than one upstream attempt. */
+      failover?: boolean;
       upstream_request_id?: string;
       before_id?: number;
       limit?: number;
@@ -630,6 +632,7 @@ export const api = (client: ApiClient) => ({
     if (filters?.status != null) query.set("status", String(filters.status));
     if (filters?.cache_hit) query.set("cache_hit", "1");
     if (filters?.coalesced) query.set("coalesced", "1");
+    if (filters?.failover) query.set("failover", "1");
     if (filters?.upstream_request_id) query.set("upstream_request_id", filters.upstream_request_id);
     if (filters?.before_id != null) query.set("before_id", String(filters.before_id));
     if (filters?.since) query.set("since", filters.since);

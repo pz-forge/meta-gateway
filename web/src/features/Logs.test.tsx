@@ -150,6 +150,15 @@ describe("proxy log filters", () => {
     expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
   });
 
+  it("toggles the failover-only filter from the quick filters", async () => {
+    const { requests } = renderLogs();
+    await screen.findByText("fast-model");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Failover only" }));
+    await waitFor(() => expect(requests.at(-1)!.get("failover")).toBe("1"));
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(requests.at(-1)!.get("failover")).toBeNull());
+  });
+
   it("keeps Clear available when an applied filter is erased but not submitted", async () => {
     renderLogs("/logs?model=old");
     await screen.findByText("fast-model");

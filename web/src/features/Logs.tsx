@@ -832,6 +832,7 @@ export function LogsView({
   const failedOnly = params.get("status") === "failed";
   const cacheOnly = params.get("cache") === "1";
   const coalescedOnly = params.get("coalesced") === "1";
+  const failoverOnly = params.get("failover") === "1";
   const upstreamIdParam = caps.upstream ? params.get("upstream_request_id")?.trim() || "" : "";
   const keyIdParam = positiveId(params.get("downstream_key_id"));
   const [modelDraft, setModelDraft] = useState(modelParam);
@@ -864,7 +865,8 @@ export function LogsView({
     failedOnly ||
     slowOnly ||
     cacheOnly ||
-    coalescedOnly,
+    coalescedOnly ||
+    failoverOnly,
   );
   const range = useUrlTimeRange(params, setParams);
   const sample = histogramSample(Boolean(range.since || range.until));
@@ -877,6 +879,7 @@ export function LogsView({
       status: failedOnly ? ("failed" as const) : undefined,
       cache_hit: cacheOnly || undefined,
       coalesced: coalescedOnly || undefined,
+      failover: failoverOnly || undefined,
       upstream_request_id: upstreamIdParam || undefined,
       q: queryParam || undefined,
       since: range.since,
@@ -889,6 +892,7 @@ export function LogsView({
       failedOnly,
       cacheOnly,
       coalescedOnly,
+      failoverOnly,
       modelParam,
       upstreamIdParam,
       queryParam,
@@ -979,6 +983,7 @@ export function LogsView({
       status: null,
       cache: null,
       coalesced: null,
+      failover: null,
       upstream_request_id: null,
       q: null,
     });
@@ -1395,6 +1400,14 @@ export function LogsView({
                   onChange={(e) => setFilter({ coalesced: e.target.checked ? "1" : null })}
                 />
                 <span>{t("logsPage.coalescedOnly")}</span>
+              </label>
+              <label className="check marginless">
+                <input
+                  type="checkbox"
+                  checked={failoverOnly}
+                  onChange={(e) => setFilter({ failover: e.target.checked ? "1" : null })}
+                />
+                <span>{t("logsPage.failoverOnly")}</span>
               </label>
             </div>
           </div>

@@ -2206,6 +2206,7 @@ export const en: Dict = {
   "logsPage.coalescedHint":
     "Merged with an identical in-flight request and reused its response without another upstream call",
   "logsPage.coalescedOnly": "Coalesced only",
+  "logsPage.failoverOnly": "Failover only",
   "logsPage.outcomeHint": "This request did not finish with a normal outcome",
   "logsPage.outcomePending": "Pending",
   "logsPage.outcomeCanceled": "Canceled",

@@ -1646,6 +1646,7 @@ export const zh: Dict = {
   "logsPage.coalescedBadge": "合并",
   "logsPage.coalescedHint": "与同时到达的相同请求合并，复用首个请求的响应，未额外请求上游",
   "logsPage.coalescedOnly": "仅并发合并",
+  "logsPage.failoverOnly": "仅故障转移",
   "logsPage.outcomeHint": "该请求的完成结果未正常收尾",
   "logsPage.outcomePending": "等待中",
   "logsPage.outcomeCanceled": "已取消",

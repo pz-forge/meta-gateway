@@ -225,3 +225,42 @@ func TestProxyLogChainCapKeepsBothEnds(t *testing.T) {
 		t.Fatalf("last kept hop = channel %d final=%v, want the final answer", last.ChannelID, last.Final)
 	}
 }
+
+// TestProxyLogFailoverOnlyFilter: FailoverOnly must surface exactly the
+// requests that consumed more than one upstream round, and leave first-try
+// requests behind.
+func TestProxyLogFailoverOnlyFilter(t *testing.T) {
+	db := openTestDB(t)
+
+	// First-try success: round 1.
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-first", ChannelID: 1, Model: "gpt-4o", Status: 200, Attempt: 1,
+	})
+	// Failed over once: the surviving row is round 2.
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-retry", ChannelID: 2, Model: "gpt-4o", Status: 429, Attempt: 1,
+	})
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-retry", ChannelID: 3, Model: "gpt-4o", Status: 200, Attempt: 2,
+	})
+
+	rows, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{FailoverOnly: true, Limit: 50})
+	if err != nil {
+		t.Fatalf("list failover: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("failover rows = %d, want 1", len(rows))
+	}
+	if rows[0].RequestID != "req-retry" || rows[0].ChannelID != 3 {
+		t.Fatalf("failover row = %s/channel %d, want req-retry/3", rows[0].RequestID, rows[0].ChannelID)
+	}
+
+	// Without the filter both surviving rows are still listed.
+	all, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("all rows = %d, want 2", len(all))
+	}
+}

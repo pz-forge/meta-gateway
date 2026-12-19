@@ -35,7 +35,12 @@ type ProxyLogFilter struct {
 	CacheHitOnly bool
 	// CoalescedOnly selects rows answered by a concurrent singleflight leader
 	// (response cache coalescing) rather than a stored cache entry.
-	CoalescedOnly     bool
+	CoalescedOnly bool
+	// FailoverOnly selects requests that consumed more than one upstream round:
+	// an earlier member errored, was rejected by a payload filter, or was
+	// skipped, so the request had to be retried elsewhere. attempt is the
+	// 1-based round index, so attempt > 1 is exactly "this was not a first try".
+	FailoverOnly      bool
 	UpstreamRequestID string
 	BeforeID          *int64
 	Limit             int
@@ -445,6 +450,9 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 	}
 	if f.CoalescedOnly {
 		where = append(where, "pl.coalesced = 1")
+	}
+	if f.FailoverOnly {
+		where = append(where, "pl.attempt > 1")
 	}
 	if f.BeforeID != nil {
 		where = append(where, "pl.id < ?")
