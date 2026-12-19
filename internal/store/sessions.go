@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -64,57 +65,32 @@ func (s *ProxyLogStore) ListSessions(f SessionFilter) ([]SessionSummary, int, er
 		return nil, 0, fmt.Errorf("sessions count: %w", err)
 	}
 
-	query := `WITH req AS (
-		SELECT request_id, MIN(session_key) AS session_key, MIN(created_at) AS first_at, MAX(created_at) AS last_at
-		FROM proxy_logs WHERE ` + where + `
-		GROUP BY request_id
-	),
-	sess AS (
-		SELECT session_key, COUNT(*) AS req_count, MIN(first_at) AS first_at, MAX(last_at) AS last_at
-		FROM req GROUP BY session_key
-	),
-	pl AS (
-		SELECT r.session_key,
-		       SUM(CASE WHEN p.status >= 400 THEN 1 ELSE 0 END) AS error_count,
-		       GROUP_CONCAT(DISTINCT CASE WHEN p.channel_id > 0 THEN p.channel_id END) AS channel_ids,
-		       GROUP_CONCAT(DISTINCT p.model) AS models
-		FROM req r JOIN proxy_logs p ON p.request_id = r.request_id
-		GROUP BY r.session_key
-	),
-	us AS (
-		SELECT r.session_key,
-		       COALESCE(SUM(u.prompt_tokens), 0) AS prompt_tokens,
-		       COALESCE(SUM(u.completion_tokens), 0) AS completion_tokens,
-		       COALESCE(SUM(u.total_tokens), 0) AS total_tokens,
-		       COALESCE(SUM(u.cache_read_tokens), 0) AS cache_read_tokens,
-		       COALESCE(SUM(u.cache_creation_tokens), 0) AS cache_creation_tokens,
-		       COALESCE(SUM(u.cost), 0) AS cost
-		FROM req r LEFT JOIN usage_records u ON u.request_id = r.request_id
-		GROUP BY r.session_key
-	)
-	SELECT s.session_key, s.req_count, COALESCE(p.error_count, 0),
-	       COALESCE(u.prompt_tokens, 0), COALESCE(u.completion_tokens, 0), COALESCE(u.total_tokens, 0),
-	       COALESCE(u.cache_read_tokens, 0), COALESCE(u.cache_creation_tokens, 0), COALESCE(u.cost, 0),
-	       COALESCE(p.channel_ids, ''), COALESCE(p.models, ''), s.first_at, s.last_at
-	FROM sess s
-	LEFT JOIN pl p ON p.session_key = s.session_key
-	LEFT JOIN us u ON u.session_key = s.session_key
-	ORDER BY s.last_at DESC, s.session_key ASC
+	// Sum per session but only over the current page: the sort order does not
+	// depend on usage, so aggregating the usage of every session first was
+	// wasted work (the pure-Go sqlite driver made the old CTE chain ~200ms).
+	pageQuery := `SELECT session_key,
+		COUNT(DISTINCT request_id) AS req_count,
+		SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS error_count,
+		GROUP_CONCAT(DISTINCT CASE WHEN channel_id > 0 THEN channel_id END) AS channel_ids,
+		GROUP_CONCAT(DISTINCT model) AS models,
+		MIN(created_at) AS first_at, MAX(created_at) AS last_at
+	FROM proxy_logs WHERE ` + where + `
+	GROUP BY session_key
+	ORDER BY last_at DESC, session_key ASC
 	LIMIT ? OFFSET ?`
-	args = append(args, limit, f.Offset)
-	rows, err := s.db.Query(query, args...)
+	pageArgs := append(append([]any{}, args...), limit, f.Offset)
+	rows, err := s.db.Query(pageQuery, pageArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("sessions list: %w", err)
 	}
 	defer rows.Close()
 	out := make([]SessionSummary, 0, limit)
+	keys := make([]string, 0, limit)
 	for rows.Next() {
 		var item SessionSummary
 		var channelsCSV, modelsCSV, firstAt, lastAt string
 		if err := rows.Scan(
 			&item.SessionKey, &item.RequestCount, &item.ErrorCount,
-			&item.PromptTokens, &item.CompletionTokens, &item.TotalTokens,
-			&item.CacheReadTokens, &item.CacheCreationTokens, &item.Cost,
 			&channelsCSV, &modelsCSV, &firstAt, &lastAt,
 		); err != nil {
 			return nil, 0, fmt.Errorf("sessions scan: %w", err)
@@ -122,7 +98,9 @@ func (s *ProxyLogStore) ListSessions(f SessionFilter) ([]SessionSummary, int, er
 		if item.ChannelIDs, err = parseIntCSV(channelsCSV); err != nil {
 			return nil, 0, err
 		}
+		sort.Slice(item.ChannelIDs, func(a, b int) bool { return item.ChannelIDs[a] < item.ChannelIDs[b] })
 		item.Models = parseStringCSV(modelsCSV)
+		sort.Strings(item.Models)
 		if t, err := parseSQLiteTime(firstAt); err == nil {
 			item.FirstAt = t
 		}
@@ -130,11 +108,83 @@ func (s *ProxyLogStore) ListSessions(f SessionFilter) ([]SessionSummary, int, er
 			item.LastAt = t
 		}
 		out = append(out, item)
+		keys = append(keys, item.SessionKey)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	if len(keys) == 0 {
+		return out, total, nil
+	}
+	usage, err := s.sessionUsage(keys, where, args)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range out {
+		agg, ok := usage[out[i].SessionKey]
+		if !ok {
+			continue
+		}
+		out[i].PromptTokens = agg.promptTokens
+		out[i].CompletionTokens = agg.completionTokens
+		out[i].TotalTokens = agg.totalTokens
+		out[i].CacheReadTokens = agg.cacheReadTokens
+		out[i].CacheCreationTokens = agg.cacheCreationTokens
+		out[i].Cost = agg.cost
+	}
 	return out, total, nil
+}
+
+type sessionUsageAgg struct {
+	promptTokens        int64
+	completionTokens    int64
+	totalTokens         int64
+	cacheReadTokens     int64
+	cacheCreationTokens int64
+	cost                float64
+}
+
+// sessionUsage sums billed usage for the given session keys. Usage is joined
+// through request_id (deduplicated by MIN(session_key)) so a request that
+// failed over across channels still counts once, matching the page filters.
+func (s *ProxyLogStore) sessionUsage(keys []string, where string, filterArgs []any) (map[string]sessionUsageAgg, error) {
+	placeholders := make([]string, len(keys))
+	args := make([]any, 0, len(keys)+len(filterArgs))
+	for i, key := range keys {
+		placeholders[i] = "?"
+		args = append(args, key)
+	}
+	args = append(args, filterArgs...)
+	query := `SELECT r.session_key,
+		COALESCE(SUM(u.prompt_tokens), 0), COALESCE(SUM(u.completion_tokens), 0), COALESCE(SUM(u.total_tokens), 0),
+		COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_creation_tokens), 0), COALESCE(SUM(u.cost), 0)
+	FROM (
+		SELECT request_id, MIN(session_key) AS session_key
+		FROM proxy_logs
+		WHERE session_key IN (` + strings.Join(placeholders, ",") + `) AND ` + where + `
+		GROUP BY request_id
+	) r
+	LEFT JOIN usage_records u ON u.request_id = r.request_id
+	GROUP BY r.session_key`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("sessions usage: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]sessionUsageAgg, len(keys))
+	for rows.Next() {
+		var key string
+		var agg sessionUsageAgg
+		if err := rows.Scan(&key, &agg.promptTokens, &agg.completionTokens, &agg.totalTokens,
+			&agg.cacheReadTokens, &agg.cacheCreationTokens, &agg.cost); err != nil {
+			return nil, fmt.Errorf("sessions usage scan: %w", err)
+		}
+		out[key] = agg
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func parseIntCSV(csv string) ([]int64, error) {

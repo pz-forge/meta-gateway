@@ -4,6 +4,15 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.61.0] - 2026-12-19
+
+### Performance
+
+- **`/admin/sessions` 不再对全库做用量聚合**：原实现用一条 CTE 链（`req` → `sess`/`pl`/`us`）先把全库 `proxy_logs` 按 `request_id` 去重，再 JOIN `usage_records` 汇总每个会话的 token/花费；在纯 Go 的 modernc sqlite 驱动下，8.6k 行日志要 ~190ms（同一 SQL 在 C sqlite CLI 只要 3ms）。会话排序只依赖最后活动时间、与用量无关，因此拆成两步：先按筛选条件取当页会话（含请求数、失败数、渠道/模型、首末时间），再只对当页的 `session_key` 汇总用量（`sessionUsage`，沿用 `MIN(session_key)` 去重，失败换渠道的请求仍只计一次）。生产同库实测 190ms → 87ms，`limit=200` 130ms。
+- `ChannelIDs` / `Models` 现在排序输出（渠道升序、模型字典序），会话列表响应在数据不变时保持稳定，便于对比与缓存。
+- 用生产库副本对 6 组筛选（默认、`limit=200`、分页 offset、`since`、关键字搜索、越界 offset）做了新旧实现逐字段对比，请求数/失败数/用量/花费/首末时间完全一致（仅渠道/模型列表顺序由无序变为有序）。
+- 测试：`internal/store/sessions_test.go` 新增 `TestListSessionsPageUsageOrderingAndFailoverDedup`，覆盖分页用量只取当页、失败换渠道请求只计一次、渠道/模型排序。
+
 ## [v4.60.0] - 2026-12-19
 
 ### Fixed

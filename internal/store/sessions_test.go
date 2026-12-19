@@ -71,6 +71,63 @@ func TestListSessionsAggregatesUsageAndAttempts(t *testing.T) {
 	}
 }
 
+// The page is aggregated in two steps (sessions first, then usage for the
+// page keys); this covers pagination, deterministic ordering and failover
+// deduplication so the split cannot silently drift from the old CTE query.
+func TestListSessionsPageUsageOrderingAndFailoverDedup(t *testing.T) {
+	db := openTestDB(t)
+	base := time.Now().UTC().Add(-time.Hour)
+	for _, row := range []*domain.ProxyLog{
+		{RequestID: "req-a1", ChannelID: 6, Model: "z-model", Status: 502, SessionKey: "s-old", CreatedAt: base},
+		{RequestID: "req-a1", ChannelID: 5, Model: "a-model", Status: 200, SessionKey: "s-old", CreatedAt: base.Add(time.Second)},
+		{RequestID: "req-b1", ChannelID: 7, Model: "b-model", Status: 200, SessionKey: "s-new", CreatedAt: base.Add(2 * time.Second)},
+	} {
+		if _, err := db.ProxyLog.Insert(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []*domain.UsageRecord{
+		{RequestID: "req-a1", PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, Cost: 0.10, CreatedAt: base},
+		{RequestID: "req-b1", PromptTokens: 20, CompletionTokens: 7, TotalTokens: 27, Cost: 0.20, CreatedAt: base},
+	} {
+		if _, err := db.Usage.Insert(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	page1, total, err := db.ProxyLog.ListSessions(store.SessionFilter{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(page1) != 1 || page1[0].SessionKey != "s-new" {
+		t.Fatalf("page1 total=%d items=%+v", total, page1)
+	}
+	if page1[0].PromptTokens != 20 || page1[0].TotalTokens != 27 || page1[0].CompletionTokens != 7 {
+		t.Fatalf("page1 usage must come from its own session: %+v", page1[0])
+	}
+
+	page2, _, err := db.ProxyLog.ListSessions(store.SessionFilter{Limit: 1, Offset: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2) != 1 || page2[0].SessionKey != "s-old" {
+		t.Fatalf("page2 items=%+v", page2)
+	}
+	s := page2[0]
+	if s.RequestCount != 1 || s.ErrorCount != 1 {
+		t.Fatalf("failover attempts must count as one request: %+v", s)
+	}
+	if s.PromptTokens != 10 || s.TotalTokens != 15 {
+		t.Fatalf("failover usage must not double count: %+v", s)
+	}
+	if len(s.ChannelIDs) != 2 || s.ChannelIDs[0] != 5 || s.ChannelIDs[1] != 6 {
+		t.Fatalf("channel ids not sorted/deduped: %v", s.ChannelIDs)
+	}
+	if len(s.Models) != 2 || s.Models[0] != "a-model" || s.Models[1] != "z-model" {
+		t.Fatalf("models not sorted/deduped: %v", s.Models)
+	}
+}
+
 func TestProxyLogBodiesInsertGetAndPrune(t *testing.T) {
 	db := openTestDB(t)
 	id, err := db.ProxyLog.InsertBody(&store.ProxyLogBody{
