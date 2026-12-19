@@ -1806,6 +1806,63 @@ func TestUpdateTokensUsesGenerationWindow(t *testing.T) {
 	}
 }
 
+// NormalizeTimings repairs rows written before the streaming timing fixes:
+// an impossible total_ms (< first_byte_ms) gets the dropped header-to-first-byte
+// wait back, and every stored tok/s is brought onto the one effective-window
+// rule (with non-ok outcomes at zero). A second run must be a no-op.
+func TestNormalizeTimingsRepairsLegacyRows(t *testing.T) {
+	db := openTestDB(t)
+	insert := func(requestID string, stream bool, latency, firstByte, total, completion int, tps float64, outcome string) int64 {
+		id, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: requestID, ChannelID: 1, Model: "m", Status: 200,
+			Stream: stream, LatencyMs: latency, Attempt: 1})
+		if err != nil {
+			t.Fatalf("insert %s: %v", requestID, err)
+		}
+		if _, err := db.Exec(`UPDATE proxy_logs SET first_byte_ms = ?, total_ms = ?, completion_tokens = ?,
+			tokens_per_second = ?, completion_outcome = ? WHERE id = ?`, firstByte, total, completion, tps, outcome, id); err != nil {
+			t.Fatalf("seed %s: %v", requestID, err)
+		}
+		return id
+	}
+	brokenID := insert("req-old-broken", true, 100, 150, 120, 500, 1, "ok")
+	canceledID := insert("req-old-canceled", true, 1000, 200, 1000, 100, 100, "canceled")
+	burstID := insert("req-old-burst", true, 4700, 4800, 5000, 100, 77000, "ok")
+
+	res, err := db.ProxyLog.NormalizeTimings()
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if res.TotalRepaired != 1 || res.TPSRepaired != 3 {
+		t.Fatalf("normalize result = %+v, want {1 3}", res)
+	}
+
+	read := func(id int64) (total int, tps float64) {
+		if err := db.QueryRow(`SELECT COALESCE(total_ms,0), tokens_per_second FROM proxy_logs WHERE id = ?`, id).Scan(&total, &tps); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// 120 + (150 - 100) = 170ms; 500 tokens over 170ms end-to-end (20ms window
+	// is under half the total) = 2941.18 tok/s.
+	if total, tps := read(brokenID); total != 170 || tps < 2941 || tps > 2942 {
+		t.Fatalf("broken row: total=%d tps=%.2f, want 170/2941.18", total, tps)
+	}
+	if total, tps := read(canceledID); total != 1000 || tps != 0 {
+		t.Fatalf("canceled row: total=%d tps=%.2f, want 1000/0", total, tps)
+	}
+	if total, tps := read(burstID); total != 5000 || tps < 19 || tps > 21 {
+		t.Fatalf("burst row: total=%d tps=%.2f, want 5000/~20", total, tps)
+	}
+
+	res, err = db.ProxyLog.NormalizeTimings()
+	if err != nil {
+		t.Fatalf("second normalize: %v", err)
+	}
+	if res.TotalRepaired != 0 || res.TPSRepaired != 0 {
+		t.Fatalf("second normalize result = %+v, want {0 0} (idempotent)", res)
+	}
+}
+
 func TestChannelStableFirstLifecycle(t *testing.T) {
 	db := openTestDB(t)
 	siteID, _ := db.Site.Create(&domain.Site{Name: "gray", BaseURL: "https://gray.example", Platform: "openai-compatible", Status: domain.StatusEnabled})

@@ -105,6 +105,15 @@ func main() {
 	} else if swept > 0 {
 		logger.Info("marked stale pending proxy logs as canceled", "category", "database", "count", swept)
 	}
+	// Logs written before the streaming timing fixes carry total_ms < first_byte_ms
+	// and a token/s figure from a retired denominator; repair them once per start
+	// (idempotent) so charts and the logs page stop showing impossible numbers.
+	if normRes, normErr := db.ProxyLog.NormalizeTimings(); normErr != nil {
+		logger.Error("proxy log timing normalization failed", "category", "database", "error", normErr)
+	} else if normRes.TotalRepaired > 0 || normRes.TPSRepaired > 0 {
+		logger.Info("normalized historical proxy log timings",
+			"category", "database", "total_repaired", normRes.TotalRepaired, "tps_repaired", normRes.TPSRepaired)
+	}
 	// Price historical unpriced usage from the catalog reference quotes once at
 	// startup (idempotent, local only). Fresh traffic is priced at relay time and
 	// each discovery/price refresh triggers a throttled top-up backfill.

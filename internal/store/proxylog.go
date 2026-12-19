@@ -756,3 +756,56 @@ func (s *ProxyLogStore) SweepStalePendingOutcomes(olderThan time.Duration) (int6
 	n, _ := res.RowsAffected()
 	return n, nil
 }
+
+// NormalizeResult reports how many historical proxy_logs rows were repaired by
+// NormalizeTimings.
+type NormalizeResult struct {
+	TotalRepaired int64
+	TPSRepaired   int64
+}
+
+// NormalizeTimings repairs historical proxy_logs rows written before the
+// streaming timing fixes and is safe to run at every startup (idempotent):
+//   - rows with total_ms < first_byte_ms are impossible; the old total recipe
+//     dropped the header-to-first-byte wait, so re-add it (total += first byte
+//     minus latency) and never go below first_byte_ms;
+//   - tokens_per_second is recomputed with the one effective-window rule
+//     (tpsWindowSQL) wherever the stored figure is clearly off it (more than 5%
+//     or 0.5 tok/s), which catches non-ok outcomes still carrying throughput,
+//     the retired TTFB denominator and the bursty-stream inflation, without
+//     touching rows that are already within rounding noise.
+func (s *ProxyLogStore) NormalizeTimings() (NormalizeResult, error) {
+	var res NormalizeResult
+	tx, err := s.db.Begin()
+	if err != nil {
+		return res, fmt.Errorf("proxylog normalize begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	r, err := tx.Exec(`UPDATE proxy_logs
+		SET total_ms = MAX(first_byte_ms, total_ms + (first_byte_ms - COALESCE(latency_ms, 0)))
+		WHERE stream = 1 AND first_byte_ms > total_ms AND total_ms > 0 AND first_byte_ms > 0`)
+	if err != nil {
+		return res, fmt.Errorf("proxylog normalize total_ms: %w", err)
+	}
+	res.TotalRepaired, _ = r.RowsAffected()
+
+	tpsExpr := `CASE
+		WHEN completion_tokens <= 0 THEN 0
+		WHEN completion_outcome IS NOT NULL AND completion_outcome <> 'ok' THEN 0
+		WHEN COALESCE(NULLIF(total_ms, 0), latency_ms) > 0
+			THEN completion_tokens / MAX(` + tpsWindowSQL + ` / 1000.0, 0.01)
+		ELSE 0 END`
+	r, err = tx.Exec(`UPDATE proxy_logs SET tokens_per_second = ` + tpsExpr + `
+		WHERE (completion_tokens > 0 OR tokens_per_second > 0)
+		  AND ABS(COALESCE(tokens_per_second, -1) - (` + tpsExpr + `)) > MAX(0.05 * ABS(` + tpsExpr + `), 0.5)`)
+	if err != nil {
+		return res, fmt.Errorf("proxylog normalize tps: %w", err)
+	}
+	res.TPSRepaired, _ = r.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return res, fmt.Errorf("proxylog normalize commit: %w", err)
+	}
+	return res, nil
+}
