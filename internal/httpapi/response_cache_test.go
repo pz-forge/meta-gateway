@@ -222,6 +222,46 @@ func doChat(t *testing.T, base, token, body string, headers map[string]string) (
 	return string(raw), resp.Header
 }
 
+// A cached response must never be replayed to a different downstream key: the
+// exact-match key used to hash only path+body, so key B could receive a model
+// answer that key A was allowed to use but key B was not. The cache key now
+// folds in the downstream key (and its model policy / route group).
+func TestResponseCacheIsScopedToDownstreamKey(t *testing.T) {
+	var calls int32
+	upstream := newCountingUpstream(t, &calls, `{"id":"c","choices":[{"message":{"role":"assistant","content":"first"}}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
+	base, tokenA, _ := setupServerWithConfig(t, upstream, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+		cfg.RelayResponseCacheMaxEntries = 16
+		cfg.RelayResponseCacheMaxBodyKB = 64
+	})
+	status, created, raw := adminCall(t, base, "POST", "/admin/downstream-keys", map[string]string{"name": "second", "scopes": "relay"})
+	if status != http.StatusCreated {
+		t.Fatalf("create second key: %d %s", status, raw)
+	}
+	tokenB, _ := created["token"].(string)
+	if tokenB == "" {
+		t.Fatalf("no token for second key: %s", raw)
+	}
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"same prompt"}],"temperature":0}`
+	_, hA := doChat(t, base, tokenA, body, nil)
+	if got := hA.Get("X-Meta-Cache"); got != "MISS" {
+		t.Fatalf("key A first X-Meta-Cache=%q, want MISS", got)
+	}
+	_, hB := doChat(t, base, tokenB, body, nil)
+	if hB.Get("X-Meta-Cache") == "HIT" {
+		t.Fatal("second downstream key replayed another key's cached response")
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2 (second key must reach upstream)", got)
+	}
+	// Same key still gets its own cache hit.
+	_, hA2 := doChat(t, base, tokenA, body, nil)
+	if got := hA2.Get("X-Meta-Cache"); got != "HIT" {
+		t.Fatalf("key A repeat X-Meta-Cache=%q, want HIT", got)
+	}
+}
+
 func TestResponseCacheCoalescesConcurrentRequests(t *testing.T) {
 	var calls int32
 	release := make(chan struct{})

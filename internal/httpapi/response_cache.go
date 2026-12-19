@@ -452,12 +452,36 @@ func extractUsageTokens(body []byte) (prompt, completion int) {
 // responseCacheKey is the exact-match cache key: the relay surface plus the
 // request body, hashed. The model name lives inside the body already, so a
 // model change produces a different key by construction.
-func responseCacheKey(openAIPath string, body []byte) string {
+// responseCacheKey identifies a cached answer by request surface and body. The
+// body alone does not carry the downstream key's authorization context (its
+// model allow/deny policy and route group), so the caller folds that in via
+// scope — without it a restricted key could replay a cached answer for a model
+// it is not allowed to use. scope is "" only for callers with no such context.
+func responseCacheKey(openAIPath string, body []byte, scope string) string {
 	sum := sha256.New()
 	sum.Write([]byte(openAIPath))
 	sum.Write([]byte{0})
+	sum.Write([]byte(scope))
+	sum.Write([]byte{0})
 	sum.Write(body)
 	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// responseCacheScope renders the authorization context that decides whether a
+// cached response may be replayed to a request: the downstream key, its route
+// group, and its model allow/deny lists. Two keys therefore never share a cache
+// entry, and editing a key's model policy invalidates its own old entries.
+func responseCacheScope(keyID int64, routeGroup string, allowed, denied []string) string {
+	var b strings.Builder
+	b.WriteString("k=")
+	b.WriteString(strconv.FormatInt(keyID, 10))
+	b.WriteString("\x00g=")
+	b.WriteString(routeGroup)
+	b.WriteString("\x00a=")
+	b.WriteString(strings.Join(allowed, "\x00"))
+	b.WriteString("\x00d=")
+	b.WriteString(strings.Join(denied, "\x00"))
+	return b.String()
 }
 
 // responseCacheTTL decides whether this request may use the cache and for how

@@ -4,6 +4,14 @@ All notable changes to Meta Gateway are documented here. Versions follow
 [SemVer](https://semver.org/); each entry lands together with its git tag and
 Docker image (`ghcr.io/pz-forge/meta-gateway:<version>` in this fork).
 
+## [v4.64.0] - 2026-12-19
+
+### Fixed
+
+- **响应缓存跨下游 key 串号（授权绕过）**：精确响应缓存（生产 `RELAY_RESPONSE_CACHE_SECONDS=300` 已开启）原来只用 `sha256(openAIPath + body)` 做 key，不包含下游 key 的授权上下文（key id、route group、allowed/denied models）；而 `relay.go` 的缓存查找发生在 `proxy.ForwardWithMeta` 的模型白名单校验之前——于是受限 key B 只要发送一个与 key A 完全相同的 body，就能在 TTL 内命中 A 的缓存，拿到自己无权使用的模型答案（且 A 的 `AllowedModels/DeniedModels/RouteGroup` 与响应内容相关）。
+- 修复：`responseCacheKey` 新增 `scope` 参数，并由 `responseCacheScope(keyID, routeGroup, allowed, denied)` 生成——key 之间不共享缓存，修改某 key 的模型策略也会让其旧条目立即失效；同 key 内缓存命中不变。缓存查找仍然在鉴权前，但已命中不到越权条目（未命中即走正常校验）。
+- 测试：`response_cache_unit_test.go` 新增 `TestResponseCacheKeyDependsOnAuthorizationScope`（不同 key / allowlist / route group 必须异 key），`response_cache_test.go` 新增 `TestResponseCacheIsScopedToDownstreamKey`（双 key 集成：B 必回源、A 二次仍 HIT）。
+
 ## [v4.63.0] - 2026-12-19
 
 ### Fixed

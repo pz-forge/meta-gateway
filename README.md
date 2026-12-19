@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 134 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 135 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.64.0 | **响应缓存不再跨下游 key 串号（授权绕过）**：精确响应缓存（生产 `RELAY_RESPONSE_CACHE_SECONDS=300` 已开启）原来只用 `sha256(path + body)` 做 key，完全不含下游 key 的授权上下文（key id、route group、allowed/denied models），而缓存查找发生在 `proxy.ForwardWithMeta` 的模型白名单校验**之前**——于是受限 key B 只要发一个与 key A 相同的 body，就能在 TTL 内拿到 A 才被允许的模型答案。现在 `responseCacheKey` 额外折入 `responseCacheScope(keyID, routeGroup, allowed, denied)`；同 key 内缓存仍命中，跨 key/改策略即失效。测试：`response_cache_unit_test.go` 新增 scope 敏感性用例，`response_cache_test.go` 新增双 key 集成测试（B 必回源、A 二次 HIT） |
 | v4.63.0 | **渠道删除后 GC 不再让故障转移请求凭空消失**：GC 按 `channel_id NOT IN (SELECT id FROM channels)` 清 `proxy_logs`，而一次请求的「存活行」（最后一次尝试）若正好落在被删渠道上就被删掉——同一请求其余尝试行都带 `merged_into` 指向它，于是控制台（只列存活行 `merged_into IS NULL`）把整条请求隐藏，且 `merged_into` 悬空。生产实测 8 个请求因此消失、11 条指针悬空。修复：GC 删完孤儿日志后运行 `proxy_log_merge_repairs`，把每条故障转移链里 id 最大的剩余尝试提升回存活行、其余改指向它（幂等；生产库 ~184ms）；`/admin/jobs` 的 db_gc 摘要显示「修复 N 条故障转移链路」 |
 | v4.62.0 | **会话「错误数」不再把故障转移当成多次错误**：`/admin/sessions` 的「错误数」原来对 `proxy_logs` 所有行 `SUM(status>=400)`，而一次请求换渠道重试会留下多行（被跳过的行带 `merged_into`），于是出现「错误数 > 请求数」的荒谬结果——生产实测 6 个会话如此（如某会话 `1 请求 / 3 错误`，某会话 536 请求却报 26 错，全是成功前的换渠道）；现在只按存活行（`merged_into IS NULL`）判定请求最终成败，并沿用控制台统一的失败口径（排除客户端 400/422 与 canceled/pending 的取消/进行中）。修完生产 6 个「错误>请求」会话全部归零 |
 | v4.61.1 | **离开未保存页面不再误弹确认 + CI 去抖动**：未保存改动注册表原先在 passive effect 里增删，刚点保存（dirty true→false）或刚输入（false→true）就导航时，守卫仍看到旧状态——刚保存完也会弹「有未保存修改」，CI 较慢的机器上让 `OAuthPanel` 测试间歇性失败（本轮 v4.61.0 的 CI/Release 就因此挂掉）；改为 `useLayoutEffect` 在提交阶段同步增删，并新增回归测试用兄弟组件的 layout effect 断言注册表已更新 |

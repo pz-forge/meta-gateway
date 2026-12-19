@@ -75,10 +75,10 @@ func TestResponseCacheExpiresAndEvicts(t *testing.T) {
 }
 
 func TestResponseCacheKeyDependsOnBodyAndPath(t *testing.T) {
-	k1 := responseCacheKey("chat/completions", []byte(`{"model":"a"}`))
-	k2 := responseCacheKey("chat/completions", []byte(`{"model":"a"}`))
-	k3 := responseCacheKey("chat/completions", []byte(`{"model":"b"}`))
-	k4 := responseCacheKey("responses", []byte(`{"model":"a"}`))
+	k1 := responseCacheKey("chat/completions", []byte(`{"model":"a"}`), "")
+	k2 := responseCacheKey("chat/completions", []byte(`{"model":"a"}`), "")
+	k3 := responseCacheKey("chat/completions", []byte(`{"model":"b"}`), "")
+	k4 := responseCacheKey("responses", []byte(`{"model":"a"}`), "")
 	if k1 != k2 {
 		t.Fatal("identical requests must hash to the same key")
 	}
@@ -87,6 +87,29 @@ func TestResponseCacheKeyDependsOnBodyAndPath(t *testing.T) {
 	}
 	if k1 == k4 {
 		t.Fatal("different surfaces must hash differently")
+	}
+}
+
+func TestResponseCacheKeyDependsOnAuthorizationScope(t *testing.T) {
+	body := []byte(`{"model":"m","messages":[]}`)
+	scoped := responseCacheKey("chat/completions", body, responseCacheScope(1, "", nil, nil))
+	otherKey := responseCacheKey("chat/completions", body, responseCacheScope(2, "", nil, nil))
+	if scoped == otherKey {
+		t.Fatal("different downstream keys must not share a cache entry")
+	}
+	allowed := responseCacheKey("chat/completions", body, responseCacheScope(1, "", []string{"m"}, nil))
+	if allowed == scoped {
+		t.Fatal("a key with a model allowlist must not share the unrestricted entry")
+	}
+	grouped := responseCacheKey("chat/completions", body, responseCacheScope(1, "team", nil, nil))
+	if grouped == scoped {
+		t.Fatal("different route groups must not share a cache entry")
+	}
+	// Same policy renders the same scope regardless of how it is rebuilt.
+	s1 := responseCacheScope(1, "", []string{"a", "b"}, []string{"z"})
+	s2 := responseCacheScope(1, "", []string{"a", "b"}, []string{"z"})
+	if s1 != s2 {
+		t.Fatal("identical scopes must be stable")
 	}
 }
 

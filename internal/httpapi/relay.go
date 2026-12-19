@@ -988,7 +988,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 			h.responseCache.recordSkip(skipReason)
 		}
 		if ttl > 0 {
-			key := responseCacheKey(openAIPath, body)
+			key := responseCacheKey(openAIPath, body, responseCacheScope(proxyReq.DownstreamKeyID, proxyReq.RouteGroup, proxyReq.AllowedModels, proxyReq.DeniedModels))
 			if entry, ok := h.responseCache.get(key); ok {
 				h.replayCachedResponse(w, proxyReq, entry, false)
 				return
