@@ -4,6 +4,7 @@ import type { DBGCResult, JobRun } from "../api/types";
 const GC_DELETION_FIELDS = [
   "route_members",
   "proxy_logs",
+  "proxy_log_bodies",
   "discovered_models",
   "checkin_logs",
   "usage_records",

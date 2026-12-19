@@ -110,6 +110,78 @@ func itoa(v int) string {
 	return string(digits)
 }
 
+// TestGCDeletesOrphanedProxyLogBodies verifies captured bodies do not outlive
+// their proxy_logs row: deleting a channel makes GC drop its logs, and the
+// bodies attached to those logs must go with them. A body with log_id = 0 is a
+// pre-routing capture (no log row by design) and must survive until the
+// time-based retention prune, as must a body whose log row still exists.
+func TestGCDeletesOrphanedProxyLogBodies(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "gc-body", BaseURL: "http://body.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{SiteID: ptr(site), Name: "gc-body-ch", BaseURL: "http://body.example.com", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, route_id, model, status, created_at) VALUES ('keep-log', ?, 0, 'm', 200, datetime('now'))`, ch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, route_id, model, status, created_at) VALUES ('orphan-log', 9999, 0, 'm', 200, datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	var keepLogID, orphanLogID int64
+	if err := db.QueryRow(`SELECT id FROM proxy_logs WHERE request_id='keep-log'`).Scan(&keepLogID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT id FROM proxy_logs WHERE request_id='orphan-log'`).Scan(&orphanLogID); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []*store.ProxyLogBody{
+		{LogID: keepLogID, RequestID: "keep-log", RequestBody: "keep-req", ResponseBody: "keep-resp"},
+		{LogID: orphanLogID, RequestID: "orphan-log", RequestBody: "orphan-req", ResponseBody: "orphan-resp"},
+		{LogID: 0, RequestID: "", RequestBody: "pre-routing-req", ResponseBody: "pre-routing-resp"},
+	} {
+		if _, err := db.ProxyLog.InsertBody(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := db.GC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ProxyLogs != 1 {
+		t.Fatalf("proxy_logs deleted = %d, want 1", res.ProxyLogs)
+	}
+	if res.ProxyLogBodies != 1 {
+		t.Fatalf("proxy_log_bodies deleted = %d, want 1 (the orphaned body)", res.ProxyLogBodies)
+	}
+	var remaining int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM proxy_log_bodies`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 2 {
+		t.Fatalf("proxy_log_bodies remaining = %d, want 2 (kept + pre-routing)", remaining)
+	}
+	if b, err := db.ProxyLog.GetBodyByLogID(keepLogID); err != nil || b == nil {
+		t.Fatalf("kept body lost: %v %v", b, err)
+	}
+	if b, err := db.ProxyLog.GetBodyByLogID(orphanLogID); err != nil || b != nil {
+		t.Fatalf("orphan body still present: %v %v", b, err)
+	}
+	// Second pass is a no-op.
+	if res2, err := db.GC(); err != nil {
+		t.Fatal(err)
+	} else if res2.ProxyLogBodies != 0 {
+		t.Fatalf("second GC deleted %d bodies, want 0", res2.ProxyLogBodies)
+	}
+}
+
 // TestGCRepairsFailoverChainAfterChannelDelete covers a data-integrity hole:
 // when a request failed over onto a channel that was later deleted, GC removed
 // that channel's surviving proxy_logs row, leaving every earlier attempt marked

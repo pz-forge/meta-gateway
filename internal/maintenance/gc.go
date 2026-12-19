@@ -178,8 +178,8 @@ func (s *GCService) run() {
 		log.Printf("maintenance: gc pass failed: %v", err)
 		return
 	}
-	log.Printf("maintenance: gc pass deleted route_members=%d proxy_logs=%d proxy_log_merge_repairs=%d discovered=%d checkin_logs=%d usage=%d balance=%d decision=%d compressed_decision=%d slimmed_decision=%d flapping_ignored=%d expired_quotes=%d stale_announcements=%d health=%d health_false_failures=%d blocks=%d redemptions=%d error_rules=%d site_probe_runs=%d site_probe_samples=%d vacuumed=%v freed_bytes=%d",
-		res.RouteMembers, res.ProxyLogs, res.ProxyLogMergeRepairs, res.Discovered, res.CheckinLogs, res.UsageRecords,
+	log.Printf("maintenance: gc pass deleted route_members=%d proxy_logs=%d proxy_log_bodies=%d proxy_log_merge_repairs=%d discovered=%d checkin_logs=%d usage=%d balance=%d decision=%d compressed_decision=%d slimmed_decision=%d flapping_ignored=%d expired_quotes=%d stale_announcements=%d health=%d health_false_failures=%d blocks=%d redemptions=%d error_rules=%d site_probe_runs=%d site_probe_samples=%d vacuumed=%v freed_bytes=%d",
+		res.RouteMembers, res.ProxyLogs, res.ProxyLogBodies, res.ProxyLogMergeRepairs, res.Discovered, res.CheckinLogs, res.UsageRecords,
 		res.BalanceHistory, res.DecisionSnaps, res.DecisionSnapsCompressed, res.DecisionSnapsSlimmed, res.ModelChangesIgnored, res.ExpiredPriceQuotes, res.StaleSiteAnnouncements, res.HealthHistory, res.HealthFalseFailures,
 		res.ModelBlocks, res.Redemptions, res.ErrorRules, res.SiteProbeRuns, res.SiteProbeSamples,
 		res.Vacuumed, res.VacuumFreedBytes)

@@ -9,6 +9,7 @@ import (
 type GCResult struct {
 	RouteMembers            int64 `json:"route_members"`
 	ProxyLogs               int64 `json:"proxy_logs"`
+	ProxyLogBodies          int64 `json:"proxy_log_bodies"`
 	ProxyLogMergeRepairs    int64 `json:"proxy_log_merge_repairs"`
 	Discovered              int64 `json:"discovered_models"`
 	CheckinLogs             int64 `json:"checkin_logs"`
@@ -82,6 +83,13 @@ func (db *DB) GC() (*GCResult, error) {
 				WHERE a.request_id <> '' AND a.merged_into IS NOT NULL
 				  AND NOT EXISTS (SELECT 1 FROM proxy_logs t WHERE t.id = a.merged_into)
 			  )`, &res.ProxyLogMergeRepairs},
+		// Captured bodies are keyed by log_id. When a channel is deleted GC
+		// drops that channel's proxy_logs rows (just above), but the bodies
+		// stayed until their own retention cutoff — invisible to every
+		// console view yet still holding request/response payloads. Drop
+		// bodies whose log row is gone; log_id = 0 is a pre-routing capture
+		// that never had a log row and is left to the time-based prune.
+		{"proxy_log_bodies", `DELETE FROM proxy_log_bodies WHERE log_id <> 0 AND log_id NOT IN (SELECT id FROM proxy_logs)`, &res.ProxyLogBodies},
 		{"discovered_models", `DELETE FROM discovered_models WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.Discovered},
 		{"checkin_logs", `DELETE FROM checkin_logs WHERE credential_id NOT IN (SELECT id FROM credentials)`, &res.CheckinLogs},
 		{"usage_records", `DELETE FROM usage_records WHERE channel_id NOT IN (SELECT id FROM channels) OR downstream_key_id NOT IN (SELECT id FROM downstream_keys)`, &res.UsageRecords},

@@ -7,6 +7,7 @@ describe("gcDeletedTotal", () => {
     const result = {
       route_members: 1,
       proxy_logs: 2,
+      proxy_log_bodies: 7,
       expired_price_quotes: 3,
       stale_site_announcements: 4,
       decision_snapshots_slimmed: 5,
@@ -17,7 +18,7 @@ describe("gcDeletedTotal", () => {
       vacuum_freed_bytes: 1000,
       vacuumed: true,
     } as unknown as DBGCResult;
-    expect(gcDeletedTotal(result)).toBe(21);
+    expect(gcDeletedTotal(result)).toBe(28);
   });
 
   it("ignores missing or non-numeric fields", () => {
