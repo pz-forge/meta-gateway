@@ -116,6 +116,53 @@ func TestAdminUpdateMissingSiteAndRouteReturn404(t *testing.T) {
 	}
 }
 
+// TestAdminUpdateMissingAlertRuleAndPromptGuardReturn404 verifies PUT on a
+// non-existent alert rule or prompt guard answers 404 instead of a fake 200
+// (the UPDATE affected zero rows and was silently dropped before).
+func TestAdminUpdateMissingAlertRuleAndPromptGuardReturn404(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer upstream.Close()
+	serverURL, _, _ := setupRelay(t, upstream.URL, "openai")
+
+	code, body := adminDo(t, http.MethodPut, serverURL+"/admin/alert-rules/999999", map[string]any{
+		"name": "ghost-alert", "metric": "request_fail_rate", "operator": "gt",
+		"threshold": 0.5, "window_seconds": 3600, "enabled": true,
+	})
+	if code != http.StatusNotFound || !strings.Contains(string(body), "alert rule not found") {
+		t.Fatalf("PUT missing alert rule = %d %s", code, body)
+	}
+
+	code, body = adminDo(t, http.MethodPut, serverURL+"/admin/prompt-guards/999999", map[string]any{
+		"name": "ghost-guard", "pattern": "secret-[0-9]+", "action": "mask", "enabled": true,
+	})
+	if code != http.StatusNotFound || !strings.Contains(string(body), "prompt guard not found") {
+		t.Fatalf("PUT missing prompt guard = %d %s", code, body)
+	}
+
+	// A real rule can still be created and updated normally.
+	code, body = adminDo(t, http.MethodPost, serverURL+"/admin/prompt-guards", map[string]any{
+		"name": "real-guard", "pattern": "secret-[0-9]+", "action": "mask", "enabled": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST prompt guard = %d %s", code, body)
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.ID == 0 {
+		t.Fatalf("created prompt guard = %s", body)
+	}
+	code, body = adminDo(t, http.MethodPut, fmt.Sprintf("%s/admin/prompt-guards/%d", serverURL, created.ID), map[string]any{
+		"name": "real-guard-updated", "pattern": "secret-[0-9]+", "action": "reject", "enabled": true,
+	})
+	if code != http.StatusOK || !strings.Contains(string(body), "real-guard-updated") {
+		t.Fatalf("PUT existing prompt guard = %d %s", code, body)
+	}
+}
+
 // TestAdminCreateChildOfMissingParentReturns404 verifies creating a route
 // member or a credential under a non-existent parent answers 404 instead of
 // hitting the foreign key and returning an opaque 500.

@@ -103,6 +103,10 @@ func (h *AdminHandler) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 	}
 	rule.ID = id
 	if err := h.db.AlertRule.Upsert(rule); err != nil {
+		if errors.Is(err, store.ErrAlertRuleNotFound) {
+			writeError(w, http.StatusNotFound, "alert rule not found")
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}
@@ -186,6 +190,10 @@ func (h *AdminHandler) updatePromptGuard(w http.ResponseWriter, r *http.Request)
 	}
 	rule.ID = id
 	if err := h.db.PromptGuard.Upsert(rule); err != nil {
+		if errors.Is(err, store.ErrPromptGuardNotFound) {
+			writeError(w, http.StatusNotFound, "prompt guard not found")
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}

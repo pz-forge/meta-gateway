@@ -2,10 +2,15 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrAlertRuleNotFound marks an update against an alert rule id that does
+// not exist, so HTTP handlers can answer 404 instead of a fake 200.
+var ErrAlertRuleNotFound = errors.New("alert rule not found")
 
 // AlertRule is one configurable metric→webhook alert rule.
 type AlertRule struct {
@@ -125,11 +130,17 @@ func (s *AlertRuleStore) Upsert(r *AlertRule) error {
 		r.ID = id
 		return nil
 	}
-	if _, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`UPDATE alert_rules SET name=?, metric=?, operator=?, threshold=?, window_seconds=?, sustained_seconds=?, cooldown_seconds=?, repeat_after_seconds=?, level=?, enabled=?, updated_at=? WHERE id=?`,
 		r.Name, r.Metric, r.Operator, r.Threshold, r.WindowSeconds, r.SustainedSeconds, r.CooldownSeconds, r.RepeatAfterSeconds, r.Level, boolInt(r.Enabled), now, r.ID,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("alert rule update: %w", err)
+	}
+	if affected, err := res.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrAlertRuleNotFound
 	}
 	return nil
 }

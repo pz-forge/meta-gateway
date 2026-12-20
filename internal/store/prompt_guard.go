@@ -2,10 +2,15 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrPromptGuardNotFound marks an update against a prompt guard rule id
+// that does not exist, so HTTP handlers can answer 404 instead of a fake 200.
+var ErrPromptGuardNotFound = errors.New("prompt guard not found")
 
 // PromptGuardRule is one sensitive-content regex rule applied to request
 // bodies before forwarding.
@@ -117,11 +122,17 @@ func (s *PromptGuardStore) Upsert(r *PromptGuardRule) error {
 		r.ID = id
 		return nil
 	}
-	if _, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`UPDATE prompt_guard_rules SET name=?, pattern=?, action=?, replacement=?, exclude_channels=?, channel_scope=?, enabled=?, updated_at=? WHERE id=?`,
 		r.Name, r.Pattern, r.Action, r.Replacement, r.ExcludeChannels, r.ChannelScope, boolInt(r.Enabled), now, r.ID,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("prompt guard update: %w", err)
+	}
+	if affected, err := res.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrPromptGuardNotFound
 	}
 	return nil
 }

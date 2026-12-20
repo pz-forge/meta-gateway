@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 164 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 165 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.92.0 | **更新缺失的告警规则 / Prompt 防护规则返回 404 而非假 200**（续 v4.87.0–v4.88.0 的缺失资源语义）：`PUT /admin/alert-rules/{id}` 与 `PUT /admin/prompt-guards/{id}` 对不存在的 id 走 `Upsert` 的 UPDATE 分支，`Exec` 影响 0 行但错误为 nil，handler 直接 200 回显请求体（生产实测 `PUT /admin/alert-rules/999999` → 200，但 `SELECT COUNT(*) FROM alert_rules WHERE id=999999` = 0，规则实际没有保存，调用方却以为更新成功）。修复：`AlertRuleStore.Upsert` / `PromptGuardStore.Upsert` 在 UPDATE 分支检查 `RowsAffected()==0`，返回 `ErrAlertRuleNotFound` / `ErrPromptGuardNotFound`；两个 handler 用 `errors.Is` 映射为 404 `alert rule not found` / `prompt guard not found`（与 `updateErrorRule` 的 404 语义一致）。测试：`internal/httpapi/admin_missing_resource_test.go` 新增 `TestAdminUpdateMissingAlertRuleAndPromptGuardReturn404`（两个缺失 id 均 404，且真实创建/更新 prompt guard 仍 200） |
 | v4.91.1 | **修复 v4.91.0 的 HEAD 中间件在生产被插件兜底路由架空**（v4.91.0 发布后生产实测 `HEAD /landing`、`HEAD /`、`HEAD /admin-ui`、`HEAD /metrics` 仍是 404，只有显式 `r.Head` 的 `/healthz`、`/readyz`、`/console/` 生效）：原因是启用插件时 `pluginHandler.RegisterPublic(r)` 注册了 `r.Handle("/*", forwardAPIPrefix)`（mALL 全方法通配路由），chi 的 `middleware.GetHead` 先用 `rctx.Routes.Match(HEAD, path)` 预判"是否已有显式 HEAD 路由"，全方法兜底路由让任意路径都匹配 HEAD，于是 GetHead 永远跳过改写、HEAD 直接落进兜底 handler 返回 404（本地测试未开插件所以没暴露）。修复：去掉 `chimw.GetHead`，改用自制 `headAsGet` 中间件——HEAD 请求无条件把 `rctx.RouteMethod` 设为 `GET`，路由与鉴权完全走 GET 路径（`net/http` 自动丢弃 HEAD 响应体，审计中间件已把 HEAD 视同 GET 跳过成功读请求），显式 `r.Head` 路由保留。新增 `internal/httpapi/head_as_get_test.go` 的 `TestHeadAsGetRoutesThroughCatchAll`：带 `r.Handle("/*", ...)` 兜底路由 + 挂载子路由（需鉴权）的回归测试，断言 `HEAD /landing`→200、`HEAD /console/`→307、`HEAD /admin/sites` 无 token 401 / 带 token 200、未知路径 404 且响应体为空 |
 | v4.91.0 | **所有 GET 路由统一支持 HEAD**：v4.90.1 只给 `/healthz`、`/readyz` 补了 HEAD，但根路径 `/`、`/console/`、`/admin-ui`、`/landing`、`/metrics`、`/v1/*`、`/admin/*` 的 HEAD 仍然 404（生产实测 `HEAD /` → 404 而 `GET /` → 307 `/console`；`HEAD /metrics` → 404 而 `GET /metrics` → 401）；很多拨测/监控默认用 HEAD 探站点根路径，仍会把健康实例误判为宕机。修复：根路由中间件加 `chimw.GetHead`（HEAD 无专属路由时转发到匹配的 GET handler，各路由自己的鉴权/中间件照常执行，`net/http` 自动丢弃 HEAD 响应体；`/console/` 因有 `/console/*` 全方法兜底路由会抢在 GetHead 之前返回 SPA 200，单独注册 `r.Head("/console/", redirectConsole)` 让 HEAD 与 GET 一致 307）；审计中间件把 HEAD 视同 GET，成功的 HEAD 读请求不再记审计事件。测试：`TestOperationsEndpointsAndAdminAudit` 断言 `HEAD /`→307、`HEAD /console/`→307、`HEAD /admin-ui`→308、`HEAD /landing`→200、`HEAD /metrics` 无 token 401 / 带 token 200、`HEAD /admin/sites` 无 token 401 / 带 token 200 且不产生审计事件，所有响应体为空 |
 | v4.90.1 | **健康探针支持 HEAD 请求**（v4.90.0 因 CI「Verify generated docs are current」失败重发：把匿名探针 handler 抽成具名 `healthz`/`readyz` 后，`docs/reference/admin-api.md` 里两处 handler 名从 `—` 变成具名，已同步生成文件）：`/healthz` 与 `/readyz` 只注册了 GET，chi 不做 HEAD→GET 的自动映射，负载均衡/监控用 `HEAD /healthz` 探活会拿到 404，把健康的网关误判为宕机（生产实测 `HEAD /healthz` → 404，`GET /healthz` → 200）。现已为两个探针同时注册 `r.Head`（与 GET 共用同一 handler，`net/http` 自动丢弃 HEAD 响应体；日志降噪逻辑仍按路由 `/healthz`、`/readyz` 命中）。测试：`internal/httpapi/operations_integration_test.go` 断言 `HEAD /healthz`、`HEAD /readyz` 返回 200 且响应体为空 |
