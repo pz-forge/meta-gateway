@@ -120,18 +120,32 @@ func ApplyPromptCache(body []byte, policy PromptCachePolicy) ([]byte, bool) {
 	if err := dec.Decode(&doc); err != nil {
 		return body, false
 	}
-	if countCacheBreakpoints(doc) >= maxPromptCacheBreakpoints {
+	// Anthropic rejects a request with more than maxPromptCacheBreakpoints
+	// cache_control blocks, so the budget is shared with whatever the client
+	// already set. Checking the count only once and then adding up to three
+	// more would overflow the limit whenever the client sent two breakpoints.
+	remaining := maxPromptCacheBreakpoints - countCacheBreakpoints(doc)
+	if remaining <= 0 {
 		return body, false
 	}
 	changed := false
-	if policy.Targets[promptCacheTargetSystem] {
-		changed = applyCacheBreakpointToSystem(doc) || changed
+	if remaining > 0 && policy.Targets[promptCacheTargetSystem] {
+		if applyCacheBreakpointToSystem(doc) {
+			changed = true
+			remaining--
+		}
 	}
-	if policy.Targets[promptCacheTargetTools] {
-		changed = applyCacheBreakpointToTools(doc) || changed
+	if remaining > 0 && policy.Targets[promptCacheTargetTools] {
+		if applyCacheBreakpointToTools(doc) {
+			changed = true
+			remaining--
+		}
 	}
-	if policy.Targets[promptCacheTargetMessage] {
-		changed = applyCacheBreakpointToMessage(doc) || changed
+	if remaining > 0 && policy.Targets[promptCacheTargetMessage] {
+		if applyCacheBreakpointToMessage(doc) {
+			changed = true
+			remaining--
+		}
 	}
 	if !changed {
 		return body, false

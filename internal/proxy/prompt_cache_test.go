@@ -110,6 +110,65 @@ func TestApplyPromptCacheRespectsFloorAndNonAnthropicBodies(t *testing.T) {
 	}
 }
 
+// TestApplyPromptCacheSharesBreakpointBudgetWithClient pins Anthropic's hard
+// limit of four cache_control blocks per request: when the client already
+// placed breakpoints, the injected targets must stop instead of pushing the
+// request to 5+ breakpoints (which Anthropic rejects with a 400).
+func TestApplyPromptCacheSharesBreakpointBudgetWithClient(t *testing.T) {
+	policy, _ := parsePromptCachePolicy(`{"enabled":true,"min_bytes":0}`)
+	body := []byte(`{
+		"model":"claude-sonnet-4",
+		"system":"you are a helpful agent",
+		"tools":[{"name":"read","input_schema":{"type":"object"}}],
+		"messages":[
+			{"role":"user","content":[
+				{"type":"text","text":"a","cache_control":{"type":"ephemeral","ttl":"1h"}},
+				{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}
+			]},
+			{"role":"assistant","content":"ok"},
+			{"role":"user","content":"second"}
+		]
+	}`)
+	out, changed := ApplyPromptCache(body, policy)
+	if !changed {
+		t.Fatal("expected system/tools breakpoints to be injected")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if got := countCacheBreakpoints(doc); got != maxPromptCacheBreakpoints {
+		t.Fatalf("breakpoints = %d, want exactly %d", got, maxPromptCacheBreakpoints)
+	}
+	// The client's own blocks and their ttl survive untouched.
+	msgs := doc["messages"].([]any)
+	blocks := msgs[0].(map[string]any)["content"].([]any)
+	ctrl := blocks[0].(map[string]any)["cache_control"].(map[string]any)
+	if ctrl["ttl"] != "1h" {
+		t.Fatalf("client cache_control rewritten: %#v", ctrl)
+	}
+	// The budget was spent before the message target, so the last user turn
+	// stays a plain string instead of gaining a fifth breakpoint.
+	last := msgs[2].(map[string]any)
+	if content, ok := last["content"].(string); !ok || content != "second" {
+		t.Fatalf("last user turn should be untouched once the budget is spent: %#v", last["content"])
+	}
+
+	// A client that already used all four breakpoints gets the body untouched.
+	full := []byte(`{
+		"model":"claude-sonnet-4",
+		"system":"s","tools":[{"name":"t","input_schema":{}}],
+		"messages":[
+			{"role":"user","content":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}},{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}]},
+			{"role":"assistant","content":[{"type":"text","text":"c","cache_control":{"type":"ephemeral"}}]},
+			{"role":"user","content":[{"type":"text","text":"d","cache_control":{"type":"ephemeral"}}]}
+		]
+	}`)
+	if _, changed := ApplyPromptCache(full, policy); changed {
+		t.Fatal("a body with four client breakpoints must not be touched")
+	}
+}
+
 const anthropicReply = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"model":"claude-sonnet-4","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 
 func TestAutoPromptCacheEndToEndOnAnthropicChannel(t *testing.T) {
