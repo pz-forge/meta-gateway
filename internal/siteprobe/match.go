@@ -84,6 +84,10 @@ func BuildResolver(db *store.DB) (*Resolver, error) {
 		byMemberNormalized: make(map[string][]string),
 		byMemberCore:       make(map[string][]string),
 	}
+	pricing, err := db.LoadBillingSnapshot()
+	if err != nil {
+		return nil, err
+	}
 	seenRoute := make(map[string]bool)
 	for _, overview := range overviews {
 		pattern := strings.TrimSpace(overview.Route.ModelPattern)
@@ -101,7 +105,7 @@ func BuildResolver(db *store.DB) (*Resolver, error) {
 			if candidate.Channel.SiteID != nil {
 				siteID = *candidate.Channel.SiteID
 			}
-			pricing, _, priceErr := db.ResolveBillingLayer(pattern, real, member.ID)
+			pricingLayer, _, priceErr := pricing.Resolve(pattern, real, member.ID)
 			if priceErr != nil {
 				return nil, priceErr
 			}
@@ -118,7 +122,7 @@ func BuildResolver(db *store.DB) (*Resolver, error) {
 				AutoDisabled:   member.AutoDisabled,
 				RealName:       real,
 				ManualOverride: member.ManualOverride,
-				HasPrice:       pricing.Priced(),
+				HasPrice:       pricingLayer.Priced(),
 				SingleMember:   singleMember,
 			}
 			resolver.members = append(resolver.members, ref)
