@@ -32,6 +32,11 @@ type channelDiagnosticsAcc struct {
 // ChannelModelDiagnostics scans recent proxy logs for one channel and groups
 // header timeouts, first-byte timeouts, stream interruptions, empty responses
 // and latency percentiles by upstream model.
+// channelDiagnosticsRowLimit caps how many recent rows per channel a single
+// diagnostics call samples. A var (not a const) so tests can exercise the cap
+// with a handful of rows instead of inserting 200k.
+var channelDiagnosticsRowLimit = 200000
+
 func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModelDiagnostics, error) {
 	if days <= 0 {
 		days = 7
@@ -39,11 +44,11 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 	if days > 90 {
 		days = 90
 	}
-	rows, err := db.Query(`SELECT model, stream, status, COALESCE(error_brief,''), COALESCE(error_detail,''),
+	rows, err := db.Query(fmt.Sprintf(`SELECT model, stream, status, COALESCE(error_brief,''), COALESCE(error_detail,''),
 		COALESCE(completion_outcome,''), first_byte_ms, total_ms, latency_ms
 		FROM proxy_logs
 		WHERE channel_id = ? AND created_at >= datetime('now', ?) AND model <> ''
-		ORDER BY id DESC LIMIT 200000`, channelID, fmt.Sprintf("-%d days", days))
+		ORDER BY id DESC LIMIT %d`, channelDiagnosticsRowLimit), channelID, fmt.Sprintf("-%d days", days))
 	if err != nil {
 		return nil, err
 	}
@@ -71,16 +76,20 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 			if brief != "" && acc.item.LastErrorBrief == "" {
 				acc.item.LastErrorBrief = brief
 			}
-		}
-		switch {
-		case brief == "transport" && isHeaderTimeoutDetail(detail):
-			acc.item.HeaderTimeouts++
-		case brief == "stream_interrupted" && strings.Contains(strings.ToLower(detail), "first byte timeout"):
-			acc.item.FirstByteTimeouts++
-		case brief == "stream_interrupted":
-			acc.item.StreamInterruptions++
-		case brief == "empty_response":
-			acc.item.EmptyResponses++
+			// Classification counters are channel-fault buckets too: a
+			// client-canceled request often surfaces as
+			// "stream_interrupted / context canceled" and must not be
+			// reported as an upstream interruption.
+			switch {
+			case brief == "transport" && isHeaderTimeoutDetail(detail):
+				acc.item.HeaderTimeouts++
+			case brief == "stream_interrupted" && strings.Contains(strings.ToLower(detail), "first byte timeout"):
+				acc.item.FirstByteTimeouts++
+			case brief == "stream_interrupted":
+				acc.item.StreamInterruptions++
+			case brief == "empty_response":
+				acc.item.EmptyResponses++
+			}
 		}
 		if stream != 0 {
 			if firstByte > 0 {

@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 143 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 144 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.73.0 | **诊断卡分类计数同样排除客户端噪声 + 行数上限测试化（CI 提速）**：v4.72.0 只让 `errors` 与 `last_error_brief` 排除客户端取消/400/422，但 `header_timeouts` / `first_byte_timeouts` / `stream_interruptions` / `empty_responses` 四个分类计数没走同一门槛——生产上渠道 27 有 3 条 `completion_outcome=canceled`、`error_brief=stream_interrupted`、`error_detail=proxy: stream closed before first byte: context canceled`（客户端主动断开），却被算成上游流中断；现改为只有 `diagnosticCountsAsError` 为真的行才进入分类计数（`offline_disconnects` 与完成态无关，保持原样）。另把诊断采样上限 `channelDiagnosticsRowLimit`（默认 200000）改成包级 var，测试里降到 3 行使 `TestChannelDiagnosticsReadsNewestRows` 从造 20 万行（CI `-race` 下多耗约 10 分钟）变为 0.02s。测试：`TestChannelDiagnosticsIgnoresClientNoise` 增加客户端取消的 `stream_interrupted` 用例并断言 `StreamInterruptions==0` |
 | v4.72.0 | **渠道诊断卡只看真实渠道故障、并保留最新 20 万行**：`ChannelModelDiagnostics` 原先把「客户端取消（outcome=canceled/pending）」和「客户端请求错（400/422）」也算进 `errors`，生产上渠道 3 最近 7 天 22 个错误里混着 499 `client_canceled`、400 `invalid_request`，真实的 524/429 被噪声淹没，`last_error_brief` 也可能显示成 `client_canceled`；改为与渠道失败率/告警一致的口径（排除 canceled/pending 与 400/422，仍保留 502/524/429 等真实上游错误），并在行序翻转后取「最新一条非空错误」作 `last_error_brief`。另外原先 SQL 是 `ORDER BY id ASC LIMIT 200000`——单渠道窗口内超过 20 万行时统计的是**最旧**的 20 万行，最近新爆的故障完全不会出现；改为 `ORDER BY id DESC LIMIT 200000`（p50/p95 与计数不受顺序影响）。测试：`internal/store/channel_diagnostics_test.go` 新增 `TestChannelDiagnosticsIgnoresClientNoise` 与 `TestChannelDiagnosticsReadsNewestRows`（20 万旧成功 + 1 条新失败，断言仍能看到该失败） |
 | v4.71.0 | **GC 清理「没有日志行的请求正文」**：`proxy_log_bodies` 存着请求/响应原文（`RELAY_BODY_CAPTURE_MODE=failures_only` 时尤其多），一直只按 `created_at` 到期清理（`DeleteBodiesBefore`）；而 GC 按 `channel_id NOT IN (SELECT id FROM channels)` 删掉被删渠道的 `proxy_logs` 后，挂在这些日志上的正文既查不到（控制台按日志查正文）也不会被删——生产实测 **34 条正文里有 15 条是这种孤儿（另 5 条 `log_id=0` 的路由前截获，属正常）**，占正文存储 720KB 中的 **643KB（89%）**，最长还要滞留到 90 天保留期结束。新增 GC job `proxy_log_bodies`：`DELETE FROM proxy_log_bodies WHERE log_id <> 0 AND log_id NOT IN (SELECT id FROM proxy_logs)`（保留 `log_id=0` 的合法无主行；排在 `proxy_logs` 删除之后、同一次事务内；幂等）。`/admin/jobs` 的 db_gc 摘要与 `GCResult.ProxyLogBodies`、维护日志同步显示。测试：`gc_test.go` 新增 `TestGCDeletesOrphanedProxyLogBodies`（保留行 / 孤儿行 / 路由前行三种，断言只删孤儿且二次 GC 为 0），`jobs.test.ts` 的删除合计断言补上该字段 |
 | v4.70.0 | **启动时修复历史日志的 total_ms / tok/s 脏数据（幂等）**：v4.68.0 之前的流式行里 `total_ms` 漏算「响应头→首字节」等待，生产有 **201 条 `first_byte_ms > total_ms`**（物理上不可能，日志页直接展示）；另有 **1,180 条** `completion_outcome` 为 `canceled` 的行仍挂着 tok/s，以及 v4.68.0 期间约 1,600 条突发流被撑到 77k 级 tok/s，90 天内共 **2,139 行** 的 tok/s 与统一口径偏差超过 5%。新增 `ProxyLogStore.NormalizeTimings()`，在 `cmd/server/main.go` 启动时（stale pending 清理之后）执行：① 对 `stream=1 且 first_byte_ms > total_ms` 的行补回被丢掉的等待（`total_ms + (first_byte_ms - latency_ms)`，下限 `first_byte_ms`）；② 按统一规则（`tpsWindowSQL` + 非 `ok` 归零）重算偏差 >5% 或 >0.5 tok/s 的行，其余行不动；重复执行无副作用。测试：`store_test.go` 新增 `TestNormalizeTimingsRepairsLegacyRows`（三类脏行 + 二次执行返回 0/0 验证幂等） |
