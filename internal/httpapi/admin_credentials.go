@@ -98,6 +98,17 @@ func (h *AdminHandler) createCredential(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	site, err := h.db.Site.GetByID(siteID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if site == nil {
+		// Check before encrypting or inserting: otherwise the FK violation
+		// turns a stale site id into an opaque 500 database error.
+		writeError(w, http.StatusNotFound, "site not found")
+		return
+	}
 	var req createCredentialRequest
 	if err := decodeJSON(w, r, &req, 0, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -109,7 +120,6 @@ func (h *AdminHandler) createCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var encSecret, encCookie string
-	var err error
 	if req.Secret != "" {
 		encSecret, err = h.enc.Encrypt([]byte(req.Secret))
 		if err != nil {

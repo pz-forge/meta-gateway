@@ -259,6 +259,17 @@ func (h *AdminHandler) createRouteMember(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	route, err := h.db.Route.GetByID(routeID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if route == nil {
+		// Without this the insert hits the route foreign key and surfaces as
+		// an opaque 500 instead of a missing route id.
+		writeError(w, http.StatusNotFound, "route not found")
+		return
+	}
 	var rm domain.RouteMember
 	if err := decodeJSON(w, r, &rm, 0, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")

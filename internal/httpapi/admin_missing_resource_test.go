@@ -115,3 +115,28 @@ func TestAdminUpdateMissingSiteAndRouteReturn404(t *testing.T) {
 		t.Fatalf("PUT missing route = %d %s", code, body)
 	}
 }
+
+// TestAdminCreateChildOfMissingParentReturns404 verifies creating a route
+// member or a credential under a non-existent parent answers 404 instead of
+// hitting the foreign key and returning an opaque 500.
+func TestAdminCreateChildOfMissingParentReturns404(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer upstream.Close()
+	serverURL, _, _ := setupRelay(t, upstream.URL, "openai")
+
+	code, body := adminDo(t, http.MethodPost, serverURL+"/admin/routes/999999/members", map[string]any{
+		"channel_id": 999999,
+	})
+	if code != http.StatusNotFound || !strings.Contains(string(body), "route not found") {
+		t.Fatalf("POST member under missing route = %d %s", code, body)
+	}
+	code, body = adminDo(t, http.MethodPost, serverURL+"/admin/sites/999999/credentials", map[string]any{
+		"secret": "sk-test",
+	})
+	if code != http.StatusNotFound || !strings.Contains(string(body), "site not found") {
+		t.Fatalf("POST credential under missing site = %d %s", code, body)
+	}
+}
