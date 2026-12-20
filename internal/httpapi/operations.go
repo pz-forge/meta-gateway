@@ -98,7 +98,7 @@ func auditAdmin(logger *slog.Logger, events *store.AuditEventStore, failureLimit
 			if status == 0 {
 				status = http.StatusOK
 			}
-			if r.Method == http.MethodGet && status != http.StatusUnauthorized && status != http.StatusForbidden {
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && status != http.StatusUnauthorized && status != http.StatusForbidden {
 				return
 			}
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {

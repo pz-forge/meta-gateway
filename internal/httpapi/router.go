@@ -211,6 +211,13 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	// group-level middleware never sees an OPTIONS for a route that only
 	// registers POST.
 	r.Use(corsMiddleware("/v1", cfg.CORSAllowedOrigins))
+	// chi matches the exact method a route was registered for, so HEAD requests
+	// (common for uptime monitors probing "/" or /console, and for HTTP clients
+	// that only want headers) would 404 on every GET-only route. GetHead
+	// re-dispatches HEAD to the matching GET handler; the handler's middleware
+	// still runs, so auth on /metrics, /admin and /v1 is unchanged and net/http
+	// discards the response body for HEAD.
+	r.Use(chimw.GetHead)
 
 	healthz := func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
@@ -250,9 +257,13 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	// app directly and "/console/" is normalized down to it. A bare
 	// trailing-slash URL would otherwise be treated as a directory by the
 	// browser, breaking relative-path resolution.
-	r.Get("/console/", func(w http.ResponseWriter, request *http.Request) {
+	redirectConsole := func(w http.ResponseWriter, request *http.Request) {
 		http.Redirect(w, request, "/console", http.StatusTemporaryRedirect)
-	})
+	}
+	r.Get("/console/", redirectConsole)
+	// HEAD must normalize like GET; without an explicit HEAD route the catch-all
+	// /console/* handler would match first and answer 200 with the SPA shell.
+	r.Head("/console/", redirectConsole)
 	r.Group(func(console chi.Router) {
 		console.Use(securityHeaders)
 		console.Handle("/console", webui.Handler())

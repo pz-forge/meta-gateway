@@ -38,6 +38,43 @@ func TestOperationsEndpointsAndAdminAudit(t *testing.T) {
 			t.Fatalf("HEAD %s body=%q", probe, body)
 		}
 	}
+	// HEAD falls through to the matching GET handler on every GET route
+	// (monitors probe "/" with HEAD), while per-route auth still applies.
+	for _, tc := range []struct {
+		path     string
+		token    string
+		status   int
+		location string
+	}{
+		{"/", "", http.StatusTemporaryRedirect, "/console"},
+		{"/console/", "", http.StatusTemporaryRedirect, "/console"},
+		{"/admin-ui", "", http.StatusPermanentRedirect, "/console"},
+		{"/landing", "", http.StatusOK, ""},
+		{"/metrics", "", http.StatusUnauthorized, ""},
+		{"/metrics", "metrics-test", http.StatusOK, ""},
+	} {
+		req, err := http.NewRequest(http.MethodHead, server.URL+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		// Never follow redirects: the redirect itself is what is asserted.
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != tc.status || len(body) != 0 {
+			t.Fatalf("HEAD %s token=%q status=%d body=%q", tc.path, tc.token, resp.StatusCode, body)
+		}
+		if tc.location != "" && resp.Header.Get("Location") != tc.location {
+			t.Fatalf("HEAD %s Location=%q", tc.path, resp.Header.Get("Location"))
+		}
+	}
 	adminShell := assertStatus(t, http.MethodGet, server.URL+"/console/", "", nil, http.StatusOK)
 	if !bytes.Contains(adminShell, []byte(`<div id="root"></div>`)) {
 		t.Fatalf("admin shell=%s", adminShell)
@@ -53,6 +90,12 @@ func TestOperationsEndpointsAndAdminAudit(t *testing.T) {
 	assertStatus(t, http.MethodGet, server.URL+"/admin/sites", "wrong", nil, http.StatusUnauthorized)
 	site := []byte(`{"name":"audited","base_url":"https://example.com","platform":"openai-compatible","status":"enabled"}`)
 	assertStatus(t, http.MethodPost, server.URL+"/admin/sites", "admin-test", site, http.StatusCreated)
+	// HEAD on an admin read route is served like GET and, like GET, is not an
+	// audit event; auth is still required.
+	assertStatus(t, http.MethodHead, server.URL+"/admin/sites", "", nil, http.StatusUnauthorized)
+	if body := assertStatus(t, http.MethodHead, server.URL+"/admin/sites", "admin-test", nil, http.StatusOK); len(body) != 0 {
+		t.Fatalf("HEAD /admin/sites body=%q", body)
+	}
 	auditRaw := assertStatus(t, http.MethodGet, server.URL+"/admin/audit-events?limit=20", "admin-test", nil, http.StatusOK)
 	var events []store.AuditEvent
 	if err := json.Unmarshal(auditRaw, &events); err != nil {
@@ -65,6 +108,9 @@ func TestOperationsEndpointsAndAdminAudit(t *testing.T) {
 		}
 		if event.Action == "admin.auth" && event.Category == "unauthorized" {
 			foundAuth = true
+		}
+		if event.Action == "admin.site.request" {
+			t.Fatalf("HEAD admin read should not be audited: %+v", event)
 		}
 	}
 	if !foundSuccess || !foundAuth {

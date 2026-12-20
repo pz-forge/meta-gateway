@@ -129,7 +129,7 @@
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
-| `Get` | `/admin/console/` | — |
+| `Get` | `/admin/console/` | redirectConsole |
 
 ## /admin/console-pins · 2 条
 
