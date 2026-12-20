@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 160 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 161 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.90.0 | **健康探针支持 HEAD 请求**：`/healthz` 与 `/readyz` 只注册了 GET，chi 不做 HEAD→GET 的自动映射，负载均衡/监控用 `HEAD /healthz` 探活会拿到 404，把健康的网关误判为宕机（生产实测 `HEAD /healthz` → 404，`GET /healthz` → 200）。现已为两个探针同时注册 `r.Head`（与 GET 共用同一 handler，`net/http` 自动丢弃 HEAD 响应体；日志降噪逻辑仍按路由 `/healthz`、`/readyz` 命中）。测试：`internal/httpapi/operations_integration_test.go` 断言 `HEAD /healthz`、`HEAD /readyz` 返回 200 且响应体为空 |
 | v4.89.0 | **凭据明文读取校验路径里的 siteId**：`POST /admin/sites/{siteId}/credentials/{id}/reveal` 原来只用 `{id}` 查凭据、完全忽略路径中的 `{siteId}`——把 A 站点的凭据 id 配到 B 站点的路径下，仍会返回 A 站点的明文 secret；现已要求 `cred.SiteID == siteId`，不匹配返回 404 `credential not found`（与创建/更新接口的父资源语义一致，避免错误父 id 静默拿到别的站点密钥）。测试：`internal/httpapi/key_reveal_test.go` 新增 `TestRevealCredentialSecretScopesToSite`（两站点 + 凭据：错站点 404，正确站点 200 且 secret 一致） |
 | v4.88.0 | **在缺失父资源下创建子资源返回 404 而非 500**（续 v4.87.0 的缺失资源语义）：`POST /admin/routes/{routeId}/members` 在 route 不存在时直接插 `route_members` 触发外键约束，返回 500 `database operation failed`；`POST /admin/sites/{siteId}/credentials` 在 site 不存在时先加密 secret 再插库，同样 500。修复：两个 handler 在解码前先 `GetByID` 父资源，缺失返回 404 `route not found` / `site not found`（顺带避免无谓的密钥加密）。测试：`internal/httpapi/admin_missing_resource_test.go` 新增 `TestAdminCreateChildOfMissingParentReturns404` |
 | v4.87.0 | **管理接口更新缺失资源返回 404 而非 500**：`PUT /admin/sites/{id}` 与 `PUT /admin/routes/{id}` 在 id 不存在时先执行空 UPDATE，再回查 `GetByID` 得到 nil，最终返回 500 `site vanished after update` / `route vanished after update`（生产实测确认）。改为在解码前先 `GetByID` 预检，缺失直接 404 `site not found` / `route not found`，与 `updateChannel`/`updateRouteMember` 及 v4.81 的 404/409 语义保持一致。测试：`internal/httpapi/admin_missing_resource_test.go` 新增 `TestAdminUpdateMissingSiteAndRouteReturn404` |

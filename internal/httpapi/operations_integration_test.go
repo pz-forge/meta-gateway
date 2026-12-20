@@ -33,6 +33,11 @@ func TestOperationsEndpointsAndAdminAudit(t *testing.T) {
 
 	assertStatus(t, http.MethodGet, server.URL+"/healthz", "", nil, http.StatusOK)
 	assertStatus(t, http.MethodGet, server.URL+"/readyz", "", nil, http.StatusOK)
+	for _, probe := range []string{"/healthz", "/readyz"} {
+		if body := assertStatus(t, http.MethodHead, server.URL+probe, "", nil, http.StatusOK); len(body) != 0 {
+			t.Fatalf("HEAD %s body=%q", probe, body)
+		}
+	}
 	adminShell := assertStatus(t, http.MethodGet, server.URL+"/console/", "", nil, http.StatusOK)
 	if !bytes.Contains(adminShell, []byte(`<div id="root"></div>`)) {
 		t.Fatalf("admin shell=%s", adminShell)

@@ -212,20 +212,28 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	// registers POST.
 	r.Use(corsMiddleware("/v1", cfg.CORSAllowedOrigins))
 
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	healthz := func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "ok",
 			"version": buildinfo.Version,
 			"commit":  buildinfo.Commit,
 		})
-	})
-	r.Get("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+	}
+	readyz := func(w http.ResponseWriter, _ *http.Request) {
 		if !state.Load() || !pingReady(db, cfg.ReadinessTimeout) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+	}
+	// chi matches the exact method a route was registered for, so HEAD probes
+	// from load balancers and uptime monitors got a 404 and reported a healthy
+	// gateway as down. Register HEAD next to GET for both probe endpoints;
+	// net/http discards the body on HEAD responses automatically.
+	r.Get("/healthz", healthz)
+	r.Head("/healthz", healthz)
+	r.Get("/readyz", readyz)
+	r.Head("/readyz", readyz)
 	trustedScrapers := parsePrefixes(cfg.TrustedScraperCIDRs)
 	r.Get("/metrics", func(w http.ResponseWriter, request *http.Request) {
 		if !metricsAuthorized(cfg.MetricsToken, trustedScrapers, request) {
