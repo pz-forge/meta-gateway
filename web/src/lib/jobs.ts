@@ -7,7 +7,6 @@ const GC_DELETION_FIELDS = [
   "proxy_log_bodies",
   "discovered_models",
   "checkin_logs",
-  "usage_records",
   "balance_history",
   "decision_snapshots",
   "decision_snapshots_compressed",

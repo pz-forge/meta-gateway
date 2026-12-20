@@ -251,3 +251,31 @@ func TestGCRepairsFailoverChainAfterChannelDelete(t *testing.T) {
 		t.Fatalf("dangling merge pointers = %d, want 0", dangling)
 	}
 }
+
+// TestGCKeepsUsageLedgerAfterKeyAndChannelDeletion verifies GC never prunes
+// usage_records. The billing ledger has to survive deletion of the downstream
+// key or channel it points at; otherwise a key rotation silently rewrites the
+// past spend shown in the billing summary while its proxy_logs rows stay put.
+func TestGCKeepsUsageLedgerAfterKeyAndChannelDeletion(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	// Orphans: one points at a vanished downstream key, one at a vanished channel.
+	if _, err := db.Exec(`INSERT INTO usage_records (request_id, downstream_key_id, channel_id, model, prompt_tokens, completion_tokens, total_tokens, cost, billing_status, created_at) VALUES ('orphan-usage-key', 9999, 1, 'gc-model', 10, 5, 15, 0.0123, 'estimated', datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO usage_records (request_id, downstream_key_id, channel_id, model, prompt_tokens, completion_tokens, total_tokens, cost, billing_status, created_at) VALUES ('orphan-usage-ch', 1, 9999, 'gc-model', 10, 5, 15, 0.0456, 'estimated', datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GC(); err != nil {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM usage_records WHERE request_id IN ('orphan-usage-key','orphan-usage-ch')`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 2 {
+		t.Fatalf("usage_records kept = %d, want 2 (GC must not prune the billing ledger)", kept)
+	}
+}

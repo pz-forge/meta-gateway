@@ -1351,7 +1351,6 @@ export interface DBGCResult {
   proxy_log_merge_repairs: number;
   discovered_models: number;
   checkin_logs: number;
-  usage_records: number;
   balance_history: number;
   decision_snapshots: number;
   decision_snapshots_compressed: number;

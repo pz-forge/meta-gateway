@@ -13,7 +13,6 @@ type GCResult struct {
 	ProxyLogMergeRepairs    int64 `json:"proxy_log_merge_repairs"`
 	Discovered              int64 `json:"discovered_models"`
 	CheckinLogs             int64 `json:"checkin_logs"`
-	UsageRecords            int64 `json:"usage_records"`
 	BalanceHistory          int64 `json:"balance_history"`
 	DecisionSnaps           int64 `json:"decision_snapshots"`
 	DecisionSnapsCompressed int64 `json:"decision_snapshots_compressed"`
@@ -44,6 +43,8 @@ const vacuumFreeListPages = 256
 // GC deletes orphaned rows (children whose parent channel/route/credential/
 // key was deleted) and, when the database has accumulated enough free pages,
 // runs VACUUM to reclaim the space. It returns per-table deletion counts.
+// usage_records is excluded on purpose: it is the billing ledger, so a deleted
+// key or channel must not erase its cost history.
 func (db *DB) GC() (*GCResult, error) {
 	res := &GCResult{}
 	tx, err := db.Begin()
@@ -92,7 +93,13 @@ func (db *DB) GC() (*GCResult, error) {
 		{"proxy_log_bodies", `DELETE FROM proxy_log_bodies WHERE log_id <> 0 AND log_id NOT IN (SELECT id FROM proxy_logs)`, &res.ProxyLogBodies},
 		{"discovered_models", `DELETE FROM discovered_models WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.Discovered},
 		{"checkin_logs", `DELETE FROM checkin_logs WHERE credential_id NOT IN (SELECT id FROM credentials)`, &res.CheckinLogs},
-		{"usage_records", `DELETE FROM usage_records WHERE channel_id NOT IN (SELECT id FROM channels) OR downstream_key_id NOT IN (SELECT id FROM downstream_keys)`, &res.UsageRecords},
+		// usage_records is the billing ledger and is deliberately NOT pruned
+		// here. Deleting a channel or a downstream key must not rewrite
+		// history: cost totals and spend reports stay accurate after a key is
+		// rotated out, while per-key views simply ignore ids that no longer
+		// resolve (they never JOIN the key table). Dropping these rows used to
+		// make a deleted key's past spend vanish from the billing summary even
+		// though its proxy_logs rows survived.
 		{"balance_history", `DELETE FROM balance_history WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.BalanceHistory},
 		{"decision_snapshots", `DELETE FROM decision_snapshots WHERE route_id NOT IN (SELECT id FROM routes)`, &res.DecisionSnaps},
 		{"channel_health_history", `DELETE FROM channel_health_history WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.HealthHistory},
