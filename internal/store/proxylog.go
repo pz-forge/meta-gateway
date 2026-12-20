@@ -160,6 +160,47 @@ func (s *ProxyLogStore) MarkSuperseded(requestID string, keepID int64) error {
 	return nil
 }
 
+// PromoteAttempt re-points a request's attempt chain at an earlier row so the
+// console, the delivery bookkeeping and the client all agree on which attempt
+// produced the returned response. The candidate walk normally keeps the newest
+// attempt, but when it ends in a 5xx/transport failure and an earlier
+// request-shaped 4xx is the more actionable answer, that earlier row becomes
+// the surviving one and the rest fold into it. No-op if keepID does not belong
+// to requestID.
+func (s *ProxyLogStore) PromoteAttempt(requestID string, keepID int64) error {
+	if strings.TrimSpace(requestID) == "" || keepID <= 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("proxylog promote attempt: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var found int
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM proxy_logs WHERE id = ? AND request_id = ?`, keepID, requestID,
+	).Scan(&found); err != nil {
+		return fmt.Errorf("proxylog promote attempt: %w", err)
+	}
+	if found == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(
+		`UPDATE proxy_logs SET merged_into = NULL WHERE id = ? AND request_id = ?`, keepID, requestID,
+	); err != nil {
+		return fmt.Errorf("proxylog promote attempt: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE proxy_logs SET merged_into = ? WHERE request_id = ? AND id <> ?`, keepID, requestID, keepID,
+	); err != nil {
+		return fmt.Errorf("proxylog promote attempt: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("proxylog promote attempt: %w", err)
+	}
+	return nil
+}
+
 // LatencyBucketBounds are the histogram upper bounds in milliseconds (AAH
 // USAGE_HISTORY_LATENCY_BUCKET_UPPER_BOUNDS_SECONDS, x1000). The final bucket
 // is open-ended (>= 34s).
@@ -670,7 +711,20 @@ func (s *ProxyLogStore) attachAttempts(rows []domain.ProxyLog) error {
 			rows[i].AttemptsTruncated = true
 		}
 		if len(chain) > 0 {
-			chain[len(chain)-1].Final = true
+			// "Final" marks the hop that supplied the returned response, which
+			// is the surviving row itself. Normally that is the newest attempt;
+			// after PromoteAttempt it can be an earlier request-shaped 4xx.
+			marked := false
+			for idx := range chain {
+				if chain[idx].LogID == rows[i].ID {
+					chain[idx].Final = true
+					marked = true
+					break
+				}
+			}
+			if !marked {
+				chain[len(chain)-1].Final = true
+			}
 		}
 		rows[i].Attempts = chain
 	}

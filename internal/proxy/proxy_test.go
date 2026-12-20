@@ -607,6 +607,72 @@ func TestClientErrorAllChannelsExhausted(t *testing.T) {
 	}
 }
 
+func TestRequestShapedClientErrorWinsOverTrailing5xx(t *testing.T) {
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusBadRequest, `{"error":{"message":"invalid_request field messages is required"}}`),
+		response(http.StatusServiceUnavailable, `{"error":{"message":"No available channel for model"}}`),
+		response(http.StatusServiceUnavailable, `{"error":{"message":"No available channel for model"}}`),
+	}}
+	service, db, _, _ := setupProxy(t, upstream)
+	result := service.ChatCompletions(context.Background(), Request{RequestID: "req-4xx-beats-5xx", Model: "model", Body: []byte(`{}`)})
+	defer result.Body.Close()
+	// Both candidates tried, including the low channel's same-key retry.
+	if len(upstream.calls) != 3 {
+		t.Fatalf("expected 3 calls, got %#v", upstream.calls)
+	}
+	// The client must see the actionable 400, not the last candidate's 503.
+	if result.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400", result.StatusCode)
+	}
+	body, _ := io.ReadAll(result.Body)
+	if !strings.Contains(string(body), "messages is required") {
+		t.Fatalf("body=%q", body)
+	}
+	// The promoted 400 row is the surviving one; the 503 attempts fold under it
+	// so the console, delivery bookkeeping and the client agree.
+	logs, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Model: "model", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("want 1 merged log row, got %d", len(logs))
+	}
+	if logs[0].Status != http.StatusBadRequest {
+		t.Fatalf("surviving log status=%d, want 400", logs[0].Status)
+	}
+	if len(logs[0].Attempts) != 2 {
+		t.Fatalf("attempts=%d, want 2", len(logs[0].Attempts))
+	}
+}
+
+func TestRequestShapedClientErrorWinsOverTrailingTransportError(t *testing.T) {
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusBadRequest, `{"error":{"message":"messages is required"}}`),
+		{Err: errors.New("dial tcp: connection refused")},
+		{Err: errors.New("dial tcp: connection refused")},
+	}}
+	service, db, _, _ := setupProxy(t, upstream)
+	result := service.ChatCompletions(context.Background(), Request{RequestID: "req-4xx-beats-transport", Model: "model", Body: []byte(`{}`)})
+	defer result.Body.Close()
+	if len(upstream.calls) != 3 {
+		t.Fatalf("expected 3 calls, got %#v", upstream.calls)
+	}
+	if result.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400", result.StatusCode)
+	}
+	body, _ := io.ReadAll(result.Body)
+	if !strings.Contains(string(body), "messages is required") {
+		t.Fatalf("body=%q", body)
+	}
+	logs, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Model: "model", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].Status != http.StatusBadRequest || len(logs[0].Attempts) != 2 {
+		t.Fatalf("logs=%+v", logs)
+	}
+}
+
 func TestChannelRetryConfigAddsCustomStatusCodes(t *testing.T) {
 	// Each channel tries its key twice (initial + same-key retry) before
 	// failing over.

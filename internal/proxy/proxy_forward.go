@@ -182,6 +182,46 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	stickyStore := s.sticky.Load()
 	var last *relay.Result
 	var lastMeta *AttemptMeta
+	// Last request-shaped 4xx seen during the walk (400/413/415/422). Its body
+	// is the one response that tells the caller how to fix the request, so it
+	// wins over a trailing 5xx/transport failure instead of being buried by the
+	// last candidate's generic error (production case: a malformed body got 400
+	// from a dozen channels, then the last candidate answered 503 so the client
+	// was told "no available channel").
+	type clientErrorSnapshot struct {
+		attemptLogID int64
+		status       int
+		header       http.Header
+		latencyMs    int
+		body         []byte
+	}
+	var clientErr *clientErrorSnapshot
+	var clientErrMeta *AttemptMeta
+	// finishAfterWalk picks the response once the walk has no more candidates
+	// to try: a request-shaped 4xx outweighs a trailing 5xx/transport failure,
+	// and its attempt row is promoted so the console, delivery bookkeeping and
+	// the client all agree on which attempt produced the returned status.
+	finishAfterWalk := func(last *relay.Result, lastMeta *AttemptMeta) (*relay.Result, *AttemptMeta) {
+		if clientErr == nil || last == nil || (last.Err == nil && last.StatusCode < http.StatusInternalServerError) {
+			return last, lastMeta
+		}
+		if err := s.db.ProxyLog.PromoteAttempt(req.RequestID, clientErr.attemptLogID); err != nil {
+			log.Printf("proxy: promote attempt request=%s log=%d: %v", req.RequestID, clientErr.attemptLogID, err)
+		}
+		if last.Body != nil {
+			_ = last.Body.Close()
+		}
+		res := &relay.Result{
+			AttemptLogID: clientErr.attemptLogID,
+			StatusCode:   clientErr.status,
+			Header:       clientErr.header.Clone(),
+			LatencyMs:    clientErr.latencyMs,
+		}
+		if clientErr.body != nil {
+			res.Body = io.NopCloser(bytes.NewReader(clientErr.body))
+		}
+		return res, clientErrMeta
+	}
 	// responsesRefusal records why the Responses→chat fallback could not be
 	// built. It is only used at the very end: when every channel answered 404 to
 	// a native /v1/responses, the client needs this reason instead of the
@@ -343,7 +383,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				return res, meta
 			}
 			if last != nil {
-				return last, lastMeta
+				return finishAfterWalk(last, lastMeta)
 			}
 			return &relay.Result{Err: err}, nil
 		}
@@ -1371,6 +1411,24 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			excludedChannels[candidate.Channel.ID] = struct{}{}
 			constraint.PreferChannel = 0
 		}
+		if result != nil && result.Err == nil && isRequestShapedClientError(result.StatusCode) {
+			// Read the bounded error body once and hand preserve a fresh reader
+			// below, so the attempt's normal replay bookkeeping still works.
+			var body []byte
+			if result.Body != nil {
+				body, _ = io.ReadAll(io.LimitReader(result.Body, preserveErrorReadLimit))
+				_ = result.Body.Close()
+				result.Body = io.NopCloser(bytes.NewReader(body))
+			}
+			clientErr = &clientErrorSnapshot{
+				attemptLogID: result.AttemptLogID,
+				status:       result.StatusCode,
+				header:       result.Header.Clone(),
+				latencyMs:    result.LatencyMs,
+				body:         body,
+			}
+			clientErrMeta = meta
+		}
 		if last != nil && last.Body != nil {
 			_ = last.Body.Close()
 		}
@@ -1405,7 +1463,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				Err:        responsesRefusal,
 			}), lastMeta
 		}
-		return last, lastMeta
+		return finishAfterWalk(last, lastMeta)
 	}
 	return &relay.Result{Err: routing.ErrNoEligible}, lastMeta
 }

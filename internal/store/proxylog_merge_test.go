@@ -319,3 +319,50 @@ func TestListFilterHonorsPageSizeOfThousand(t *testing.T) {
 		t.Fatalf("rows = %d, want 650 (limit 1000 must not clamp to 500)", len(rows))
 	}
 }
+
+// TestPromoteAttemptRepointsSurvivingRow: when the proxy hands back an earlier
+// request-shaped 4xx instead of a trailing 5xx, PromoteAttempt makes that
+// earlier row the surviving one and folds the rest under it.
+func TestPromoteAttemptRepointsSurvivingRow(t *testing.T) {
+	db := openTestDB(t)
+	requestID := "req-promote-001"
+	first := &domain.ProxyLog{
+		RequestID: requestID, ChannelID: 11, Model: "gpt-4o", Status: 400,
+		ErrorBrief: "invalid_request", Attempt: 1,
+	}
+	recordAttempt(t, db, first)
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: requestID, ChannelID: 12, Model: "gpt-4o", Status: 503, Attempt: 2,
+	})
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: requestID, ChannelID: 13, Model: "gpt-4o", Status: 503, Attempt: 3,
+	})
+
+	// A row from another request must be ignored.
+	if err := db.ProxyLog.PromoteAttempt(requestID, 999999); err != nil {
+		t.Fatalf("promote bogus: %v", err)
+	}
+	if err := db.ProxyLog.PromoteAttempt("", first.ID); err != nil {
+		t.Fatalf("promote empty request: %v", err)
+	}
+	if err := db.ProxyLog.PromoteAttempt(requestID, first.ID); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	rows, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	row := rows[0]
+	if row.ID != first.ID || row.Status != 400 {
+		t.Fatalf("surviving row = id %d status %d, want id %d status 400", row.ID, row.Status, first.ID)
+	}
+	if len(row.Attempts) != 3 {
+		t.Fatalf("attempts = %d, want 3", len(row.Attempts))
+	}
+	if !row.Attempts[0].Final || row.Attempts[1].Final || row.Attempts[2].Final {
+		t.Fatalf("final flags = %v/%v/%v, want only first", row.Attempts[0].Final, row.Attempts[1].Final, row.Attempts[2].Final)
+	}
+}
