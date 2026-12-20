@@ -443,6 +443,11 @@ func (db *DB) UnifyBatchOps(batchID int64) ([]domain.UnifyOp, error) {
 	return listUnifyOps(db.DB, batchID)
 }
 
+// GetUnifyBatch returns one batch, or nil when the id does not exist.
+func (db *DB) GetUnifyBatch(id int64) (*domain.UnifyBatch, error) {
+	return getUnifyBatch(db.DB, id)
+}
+
 // UnifyDeletedRoutes lists every removal operation belonging to an active (not
 // undone) batch, newest first. Entries with Rebuilt set have been brought back
 // by a single rebuild — they stay listed so the history shows what happened to
@@ -584,7 +589,7 @@ func listUnifyOps(ex sqlExecutor, batchID int64) ([]domain.UnifyOp, error) {
 		return nil, fmt.Errorf("unify op list: %w", err)
 	}
 	defer rows.Close()
-	var result []domain.UnifyOp
+	result := make([]domain.UnifyOp, 0)
 	for rows.Next() {
 		var op domain.UnifyOp
 		var memberID, prev sql.NullInt64

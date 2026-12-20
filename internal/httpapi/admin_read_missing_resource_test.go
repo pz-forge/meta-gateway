@@ -28,6 +28,14 @@ func TestAdminReadMissingParentResourceReturn404(t *testing.T) {
 	if code != http.StatusNotFound || !strings.Contains(string(body), "route not found") {
 		t.Fatalf("GET missing route members = %d %s", code, body)
 	}
+	code, body = adminDo(t, http.MethodGet, serverURL+"/admin/models/unify/batches/999999/ops", nil)
+	if code != http.StatusNotFound || !strings.Contains(string(body), "unify batch not found") {
+		t.Fatalf("GET missing unify batch ops = %d %s", code, body)
+	}
+	code, body = adminDo(t, http.MethodGet, serverURL+"/admin/proxy-logs/999999/body", nil)
+	if code != http.StatusNotFound || !strings.Contains(string(body), "proxy log not found") {
+		t.Fatalf("GET missing proxy log body = %d %s", code, body)
+	}
 
 	// A real route still lists its (empty) member set with 200.
 	code, body = adminDo(t, http.MethodPost, serverURL+"/admin/routes", map[string]any{

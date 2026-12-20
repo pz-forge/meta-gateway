@@ -46,8 +46,17 @@ func (h *AdminHandler) getProxyLogBody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body == nil {
-		// The log id may point at a retried attempt; fall back to request_id
-		// lookup is not possible without the log row, so surface "not captured".
+		// Distinguish a log that never existed (or was pruned) from one whose
+		// body simply was not captured.
+		exists, err := h.db.ProxyLog.Exists(id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !exists {
+			writeError(w, http.StatusNotFound, "proxy log not found")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "log_id": id})
 		return
 	}

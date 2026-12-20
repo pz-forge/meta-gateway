@@ -134,6 +134,15 @@ func (s *ProxyLogStore) List(limit int) ([]domain.ProxyLog, error) {
 	return s.ListFilter(ProxyLogFilter{Limit: limit})
 }
 
+// Exists reports whether a proxy log row with this id still exists.
+func (s *ProxyLogStore) Exists(id int64) (bool, error) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM proxy_logs WHERE id = ?`, id).Scan(&n); err != nil {
+		return false, fmt.Errorf("proxy log exists: %w", err)
+	}
+	return n > 0, nil
+}
+
 // MarkSuperseded folds every earlier attempt of this request into keepID.
 //
 // One request produces one upstream attempt row per channel (and per key

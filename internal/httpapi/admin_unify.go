@@ -805,6 +805,15 @@ func (h *AdminHandler) unifyBatchOps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	batch, err := h.db.GetUnifyBatch(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if batch == nil {
+		writeError(w, http.StatusNotFound, "unify batch not found")
+		return
+	}
 	ops, err := h.db.UnifyBatchOps(id)
 	if err != nil {
 		writeStoreError(w, err)

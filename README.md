@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 166 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 167 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.94.0 | **继续补齐只读子资源缺失父资源的 404 语义**：`GET /admin/models/unify/batches/{id}/ops` 对不存在的批次原先返回 `200 null`（`var result []domain.UnifyOp` 未初始化），同时存在批次无操作时也是 `null` 而非 `[]`，现改为缺失批次 404 `unify batch not found`、存在批次空结果返回 `[]`（`store.GetUnifyBatch` 复用 `getUnifyBatch`）；`GET /admin/proxy-logs/{id}/body` 对不存在的日志原先返回 200 `{"available":false}`，与“日志存在但未采集正文”无法区分，现先查 `ProxyLogStore.Exists(id)`，缺失返回 404 `proxy log not found`、存在但未采集仍 200 `available:false`。测试：`TestAdminReadMissingParentResourceReturn404` 增补两个新断言 |
 | v4.93.0 | **管理端只读子资源补齐缺失父资源的 404 语义，并去掉重复注册的 auto-match 路由**：`GET /admin/channels/{id}/diagnostics` 对不存在的 channel 返回 200 空诊断（调用方误以为“渠道存在但最近没数据”），现改为 404 `channel not found`；`GET /admin/routes/{routeId}/members` 对不存在的 route 返回 200 空列表，现改为 404 `route not found`；同时删除 `POST /admin/routes/{id}/auto-match` 在 router 中的重复注册（docsgen 注册数 269→268，行为不变）。测试：新增 `TestAdminReadMissingParentResourceReturn404`（两个缺失 id 均 404，真实 route 成员列表仍 200）；原 `TestChannelDiagnosticsEndpoint` 改为先真实创建渠道再写诊断日志 |
 | v4.92.0 | **更新缺失的告警规则 / Prompt 防护规则返回 404 而非假 200**（续 v4.87.0–v4.88.0 的缺失资源语义）：`PUT /admin/alert-rules/{id}` 与 `PUT /admin/prompt-guards/{id}` 对不存在的 id 走 `Upsert` 的 UPDATE 分支，`Exec` 影响 0 行但错误为 nil，handler 直接 200 回显请求体（生产实测 `PUT /admin/alert-rules/999999` → 200，但 `SELECT COUNT(*) FROM alert_rules WHERE id=999999` = 0，规则实际没有保存，调用方却以为更新成功）。修复：`AlertRuleStore.Upsert` / `PromptGuardStore.Upsert` 在 UPDATE 分支检查 `RowsAffected()==0`，返回 `ErrAlertRuleNotFound` / `ErrPromptGuardNotFound`；两个 handler 用 `errors.Is` 映射为 404 `alert rule not found` / `prompt guard not found`（与 `updateErrorRule` 的 404 语义一致）。测试：`internal/httpapi/admin_missing_resource_test.go` 新增 `TestAdminUpdateMissingAlertRuleAndPromptGuardReturn404`（两个缺失 id 均 404，且真实创建/更新 prompt guard 仍 200） |
 | v4.91.1 | **修复 v4.91.0 的 HEAD 中间件在生产被插件兜底路由架空**（v4.91.0 发布后生产实测 `HEAD /landing`、`HEAD /`、`HEAD /admin-ui`、`HEAD /metrics` 仍是 404，只有显式 `r.Head` 的 `/healthz`、`/readyz`、`/console/` 生效）：原因是启用插件时 `pluginHandler.RegisterPublic(r)` 注册了 `r.Handle("/*", forwardAPIPrefix)`（mALL 全方法通配路由），chi 的 `middleware.GetHead` 先用 `rctx.Routes.Match(HEAD, path)` 预判"是否已有显式 HEAD 路由"，全方法兜底路由让任意路径都匹配 HEAD，于是 GetHead 永远跳过改写、HEAD 直接落进兜底 handler 返回 404（本地测试未开插件所以没暴露）。修复：去掉 `chimw.GetHead`，改用自制 `headAsGet` 中间件——HEAD 请求无条件把 `rctx.RouteMethod` 设为 `GET`，路由与鉴权完全走 GET 路径（`net/http` 自动丢弃 HEAD 响应体，审计中间件已把 HEAD 视同 GET 跳过成功读请求），显式 `r.Head` 路由保留。新增 `internal/httpapi/head_as_get_test.go` 的 `TestHeadAsGetRoutesThroughCatchAll`：带 `r.Handle("/*", ...)` 兜底路由 + 挂载子路由（需鉴权）的回归测试，断言 `HEAD /landing`→200、`HEAD /console/`→307、`HEAD /admin/sites` 无 token 401 / 带 token 200、未知路径 404 且响应体为空 |
