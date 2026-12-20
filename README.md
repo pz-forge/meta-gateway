@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 167 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 168 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.94.1 | **流式聚合忽略零值占位 usage 帧**：部分 OpenAI 兼容上游会在真实 usage 帧之后（或之前）再发一个 `usage: {prompt_tokens:0, completion_tokens:0, total_tokens:0}` 占位帧，`aggregateChatStream` 原先无条件 `usage = chunk.Usage`，后到的全零帧会把已收集的真实 token 数覆盖成 0，导致「强制流式上游 + 非流式客户端」拼出的 chat.completion 丢 usage；现仅在尚未有 usage 或新帧至少含一个正 token 计数（`usageHasAnyCount`：prompt/completion/total/input/output）时替换，真实计数不被占位帧冲掉。测试：新增 `TestAggregateChatStreamZeroPlaceholderUsage`（占位帧在前/在后两种顺序均保留真实计数）。来源：对标 Menci/Floway PR #943 的零占位 usage 问题 |
 | v4.94.0 | **继续补齐只读子资源缺失父资源的 404 语义**：`GET /admin/models/unify/batches/{id}/ops` 对不存在的批次原先返回 `200 null`（`var result []domain.UnifyOp` 未初始化），同时存在批次无操作时也是 `null` 而非 `[]`，现改为缺失批次 404 `unify batch not found`、存在批次空结果返回 `[]`（`store.GetUnifyBatch` 复用 `getUnifyBatch`）；`GET /admin/proxy-logs/{id}/body` 对不存在的日志原先返回 200 `{"available":false}`，与“日志存在但未采集正文”无法区分，现先查 `ProxyLogStore.Exists(id)`，缺失返回 404 `proxy log not found`、存在但未采集仍 200 `available:false`。测试：`TestAdminReadMissingParentResourceReturn404` 增补两个新断言 |
 | v4.93.0 | **管理端只读子资源补齐缺失父资源的 404 语义，并去掉重复注册的 auto-match 路由**：`GET /admin/channels/{id}/diagnostics` 对不存在的 channel 返回 200 空诊断（调用方误以为“渠道存在但最近没数据”），现改为 404 `channel not found`；`GET /admin/routes/{routeId}/members` 对不存在的 route 返回 200 空列表，现改为 404 `route not found`；同时删除 `POST /admin/routes/{id}/auto-match` 在 router 中的重复注册（docsgen 注册数 269→268，行为不变）。测试：新增 `TestAdminReadMissingParentResourceReturn404`（两个缺失 id 均 404，真实 route 成员列表仍 200）；原 `TestChannelDiagnosticsEndpoint` 改为先真实创建渠道再写诊断日志 |
 | v4.92.0 | **更新缺失的告警规则 / Prompt 防护规则返回 404 而非假 200**（续 v4.87.0–v4.88.0 的缺失资源语义）：`PUT /admin/alert-rules/{id}` 与 `PUT /admin/prompt-guards/{id}` 对不存在的 id 走 `Upsert` 的 UPDATE 分支，`Exec` 影响 0 行但错误为 nil，handler 直接 200 回显请求体（生产实测 `PUT /admin/alert-rules/999999` → 200，但 `SELECT COUNT(*) FROM alert_rules WHERE id=999999` = 0，规则实际没有保存，调用方却以为更新成功）。修复：`AlertRuleStore.Upsert` / `PromptGuardStore.Upsert` 在 UPDATE 分支检查 `RowsAffected()==0`，返回 `ErrAlertRuleNotFound` / `ErrPromptGuardNotFound`；两个 handler 用 `errors.Is` 映射为 404 `alert rule not found` / `prompt guard not found`（与 `updateErrorRule` 的 404 语义一致）。测试：`internal/httpapi/admin_missing_resource_test.go` 新增 `TestAdminUpdateMissingAlertRuleAndPromptGuardReturn404`（两个缺失 id 均 404，且真实创建/更新 prompt guard 仍 200） |

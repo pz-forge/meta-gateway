@@ -337,6 +337,18 @@ func rewriteStreamFlag(body []byte, stream bool) ([]byte, bool) {
 // order (content, reasoning, tool-call arguments by index), the last
 // non-null finish_reason and usage frame win. Used by channels whose policy
 // forces a streaming upstream for non-streaming clients.
+// usageHasAnyCount reports whether a decoded usage object carries at least one
+// positive OpenAI-style token count. Zero-only objects are placeholders sent by
+// some upstreams and must not clobber real counts in the same stream.
+func usageHasAnyCount(usage map[string]any) bool {
+	for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"} {
+		if v, ok := usage[key].(float64); ok && v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func aggregateChatStream(body io.Reader) ([]byte, error) {
 	// Bounded like every other replayed body in the relay: a forced upstream
 	// stream is buffered whole, so an endless one must not grow unbounded.
@@ -411,7 +423,12 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 				completion["model"] = chunk.Model
 			}
 			if chunk.Usage != nil {
-				usage = chunk.Usage
+				// Some OpenAI-compatible upstreams emit a zeroed placeholder
+				// usage frame (or an extra keepalive frame after the real one);
+				// never let it replace real token counts already collected.
+				if usage == nil || usageHasAnyCount(chunk.Usage) {
+					usage = chunk.Usage
+				}
 			}
 			for _, choice := range chunk.Choices {
 				if choice.Delta.Role != "" {
