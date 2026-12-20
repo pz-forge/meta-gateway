@@ -55,3 +55,72 @@ func TestFactoryResetWipesBusinessKeepsConfig(t *testing.T) {
 		t.Fatalf("settings not preserved: %+v", settings)
 	}
 }
+
+// TestFactoryResetWipesDerivedTablesAddedLater guards the tables that were
+// introduced after FactoryReset was first written (bodies, alert history,
+// model health, probe history, routing outcomes, ...). All of them describe
+// channels, models, routes or logs that the reset removes, so leaving rows
+// behind kept stale dashboards and captured request bodies alive.
+func TestFactoryResetWipesDerivedTablesAddedLater(t *testing.T) {
+	db := openTestDB(t)
+	site, err := db.Site.Create(&domain.Site{Name: "s", BaseURL: "http://x", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := db.Credential.Create(&domain.Credential{SiteID: site, Kind: "api_key", SecretEnc: []byte("enc"), Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := db.Channel.Create(&domain.Channel{SiteID: &site, Name: "ch", BaseURL: "http://x", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seeds := []struct {
+		table string
+		sql   string
+		args  []any
+	}{
+		{"proxy_log_bodies", `INSERT INTO proxy_log_bodies (log_id, request_id, request_body, response_body) VALUES (1, 'r1', '{}', '{}')`, nil},
+		{"alert_events", `INSERT INTO alert_events (rule_id, rule_name, metric, value, threshold, fired_at) VALUES (1, 'r', 'fail_rate', 1, 0.5, '2026-12-20T00:00:00Z')`, nil},
+		{"route_request_outcomes", `INSERT INTO route_request_outcomes (request_id, route_id, model, outcome, status) VALUES ('r1', 1, 'm', 'ok', 200)`, nil},
+		{"model_health", `INSERT INTO model_health (channel_id, model, ok, probed_at) VALUES (?, 'm', 1, '2026-12-20T00:00:00Z')`, []any{channel}},
+		{"model_capabilities", `INSERT INTO model_capabilities (model, updated_at) VALUES ('m', '2026-12-20T00:00:00Z')`, nil},
+		{"probe_tasks", `INSERT INTO probe_tasks (id, status, total, max_tokens, concurrency, started_at) VALUES (1, 'done', 1, 8, 1, '2026-12-20T00:00:00Z')`, nil},
+		{"probe_results", `INSERT INTO probe_results (id, task_id, channel_id, model, ok, probed_at) VALUES (1, 1, ?, 'm', 1, '2026-12-20T00:00:00Z')`, []any{channel}},
+		{"keepalive_events", `INSERT INTO keepalive_events (channel_id, model) VALUES (?, 'm')`, []any{channel}},
+		{"finance_snapshots", `INSERT INTO finance_snapshots (channel_id, observed_at, payload) VALUES (?, '2026-12-20T00:00:00Z', '{}')`, []any{channel}},
+		{"price_quotes", `INSERT INTO price_quotes (scope_key, source, purpose, model, observed_at, payload) VALUES ('s', 'site', 'billing', 'm', '2026-12-20T00:00:00Z', '{}')`, nil},
+		{"site_announcements", `INSERT INTO site_announcements (site_id, upstream_id, content, published_at, first_seen_at, fetched_at) VALUES (?, 'u1', 'hi', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')`, []any{site}},
+		{"site_probe_runs", `INSERT INTO site_probe_runs (id, site_id, started_at, status) VALUES (1, ?, '2026-12-20T00:00:00Z', 'ok')`, []any{site}},
+		{"site_probe_samples", `INSERT INTO site_probe_samples (id, run_id, site_id, monitor_name, raw_model, observed_at) VALUES (1, 1, ?, 'mon', 'm', '2026-12-20T00:00:00Z')`, []any{site}},
+		{"site_probe_external", `INSERT INTO site_probe_external (id, source, site_id, raw_model) VALUES (1, 'src', ?, 'm')`, []any{site}},
+		{"site_probe_external_history", `INSERT INTO site_probe_external_history (id, site_id, raw_model, bucket_at) VALUES (1, ?, 'm', '2026-12-20T00:00:00Z')`, []any{site}},
+		{"site_probe_heartbeats", `INSERT INTO site_probe_heartbeats (site_id, source_key, monitor_id, raw_model, probed_at, status) VALUES (?, 'k', 'mon', 'm', '2026-12-20T00:00:00Z', 1)`, []any{site}},
+		{"console_pins", `INSERT INTO console_pins (kind, ref) VALUES ('channels', '1')`, nil},
+		{"model_aggregates", `INSERT INTO model_aggregates (name) VALUES ('agg')`, nil},
+		{"model_unify_batches", `INSERT INTO model_unify_batches (canonical, route_id) VALUES ('c', 1)`, nil},
+		{"model_unify_ops", `INSERT INTO model_unify_ops (batch_id, seq, op, route_id) VALUES (1, 1, 'archive', 1)`, nil},
+		{"discovery_snapshots", `INSERT INTO discovery_snapshots (channel_id, revision) VALUES (?, 1)`, []any{channel}},
+		{"credential_models", `INSERT INTO credential_models (credential_id, model_name) VALUES (?, 'm')`, []any{cred}},
+		{"model_changes", `INSERT INTO model_changes (channel_id, model_name, kind, detected_at) VALUES (?, 'm', 'added', '2026-12-20T00:00:00Z')`, []any{channel}},
+	}
+	for _, seed := range seeds {
+		if _, err := db.Exec(seed.sql, seed.args...); err != nil {
+			t.Fatalf("seed %s: %v", seed.table, err)
+		}
+	}
+
+	if _, err := db.FactoryReset(); err != nil {
+		t.Fatal(err)
+	}
+	for _, seed := range seeds {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + seed.table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", seed.table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s still has %d rows after reset", seed.table, count)
+		}
+	}
+}

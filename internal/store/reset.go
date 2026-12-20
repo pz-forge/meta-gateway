@@ -10,14 +10,33 @@ import (
 // models, logs, quotas, histories or rules.
 var businessTables = []string{
 	"credentials",
+	"credential_models",
 	"channels",
+	// Per-channel discovery snapshots, per-model health and change history all
+	// describe credentials/channels that the reset removes.
+	"discovery_snapshots",
+	"model_changes",
 	"routes",
 	"route_members",
+	"model_change_remaps",
+	"aggregate_auto_skips",
+	"model_aggregates",
+	"model_unify_ops",
+	"model_unify_batches",
 	"downstream_keys",
 	"proxy_logs",
+	// Captured request/response bodies belong to the proxy logs wiped above;
+	// leaving them behind keeps sensitive payloads after a "clean slate" reset.
+	"proxy_log_bodies",
 	"discovered_models",
+	"model_health",
+	"model_capabilities",
+	"probe_tasks",
+	"probe_results",
 	"checkin_logs",
 	"checkin_batch_state",
+	"keepalive_events",
+	"finance_snapshots",
 	"usage_records",
 	"model_ratios",
 	"key_groups",
@@ -29,12 +48,25 @@ var businessTables = []string{
 	// The catalog sync board describes rows in the tables above, so it is
 	// derived state — a stale "12 prices filled" after a reset would be a lie.
 	"model_catalog_sync",
+	"price_quotes",
 	"error_passthrough_rules",
 	"channel_health_history",
 	"alert_rules",
+	// Alert history names rules that the reset removes, so it goes too.
+	"alert_events",
 	"prompt_guard_rules",
 	"audit_events",
 	"job_runs",
+	"route_request_outcomes",
+	"site_probe_runs",
+	"site_probe_samples",
+	"site_probe_external",
+	"site_probe_external_history",
+	"site_probe_heartbeats",
+	"site_announcements",
+	// Pins reference row ids that restart from 1 after the reset; keeping them
+	// would silently pin unrelated new rows.
+	"console_pins",
 	"team_route_plans",
 	"team_requests",
 	// Redemptions reference a code and an account, so they go before neither:
