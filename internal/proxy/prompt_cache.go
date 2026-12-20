@@ -144,7 +144,6 @@ func ApplyPromptCache(body []byte, policy PromptCachePolicy) ([]byte, bool) {
 	if remaining > 0 && policy.Targets[promptCacheTargetMessage] {
 		if applyCacheBreakpointToMessage(doc) {
 			changed = true
-			remaining--
 		}
 	}
 	if !changed {
