@@ -333,6 +333,11 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// refreshed tracks whether a 401 triggered a credential refresh for
 		// this request; a successful replay is logged as refresh_retry.
 		refreshed := false
+		// streamErrorFrameFound/Message describe the final key attempt's
+		// stream-open error frame (if any) so the post-key-loop cooldown
+		// bookkeeping can read the embedded upstream status and retry hint.
+		streamErrorFrameFound := false
+		streamErrorFrameMessage := ""
 		// attemptDeadlineFired records that the non-stream per-attempt timeout
 		// (fwdCtx) expired — our own patience cap, after which failover stops.
 		attemptDeadlineFired := false
@@ -880,7 +885,8 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					result = s.applyResponseHook(ctx, &req, &candidate, effectiveModel, attempt+1, result, interceptor)
 				}
 				streamInterrupted := false
-				streamErrorFrameFound := false
+				streamErrorFrameFound = false
+				streamErrorFrameMessage = ""
 				var streamErrFrame streamErrorFrame
 				if req.Stream && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
 					first, silent, peekErr := peekStreamStartWithTimeout(result.Body, timeouts.FirstByte)
@@ -928,6 +934,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						if msg == "" {
 							msg = "upstream stream error"
 						}
+						streamErrorFrameMessage = msg
 						result = &relay.Result{
 							StatusCode: status,
 							Header:     result.Header,
@@ -1009,9 +1016,19 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				}
 				if streamErrorFrameFound && !localAdapterFailure {
 					// A 200 stream that opened with an error frame before any
-					// content is a clean candidate failure: retryable, member-scoped.
+					// content is a clean candidate failure: retryable. The frame
+					// can still wrap an upstream account-level error (new-api
+					// relays ship quota_exceeded as "upstream HTTP 429: {...}" in
+					// a 200 stream error frame). Treat that like the same error
+					// delivered as a plain HTTP 4xx: account_error cools the
+					// whole channel for the long accountErrorCooldown instead of
+					// the short member-only cooldown, so the dead account stops
+					// getting picked in the same and following requests.
 					category = "stream_error_frame"
 					retryable = true
+					if isAccountLevelError(result.StatusCode, streamErrorFrameMessage) {
+						category = "account_error"
+					}
 				}
 				// Image replay gate (opt-in only). Every failure is re-judged once
 				// the answer is in, because the path-level gate above cannot know
@@ -1240,8 +1257,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// message instead ("请 2 秒后重试", "1分钟内最多请求10次",
 				// "retry after 5 seconds"). Use that text as a floor so we do
 				// not re-hit a rate-limited channel before it opens again.
-				if result.Err == nil && result.StatusCode == http.StatusTooManyRequests {
-					if hint := retryHintFromText(modelNotFoundText(result)); hint > penalty {
+				if result.StatusCode == http.StatusTooManyRequests && (result.Err == nil || streamErrorFrameFound) {
+					text := modelNotFoundText(result)
+					if streamErrorFrameFound {
+						text = streamErrorFrameMessage
+					}
+					if hint := retryHintFromText(text); hint > penalty {
 						penalty = hint
 					}
 				}
