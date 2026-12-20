@@ -178,9 +178,9 @@ func (s *GCService) run() {
 		log.Printf("maintenance: gc pass failed: %v", err)
 		return
 	}
-	log.Printf("maintenance: gc pass deleted route_members=%d proxy_logs=%d proxy_log_bodies=%d proxy_log_merge_repairs=%d discovered=%d checkin_logs=%d balance=%d decision=%d compressed_decision=%d slimmed_decision=%d flapping_ignored=%d expired_quotes=%d stale_announcements=%d health=%d health_false_failures=%d blocks=%d redemptions=%d error_rules=%d site_probe_runs=%d site_probe_samples=%d vacuumed=%v freed_bytes=%d",
+	log.Printf("maintenance: gc pass deleted route_members=%d proxy_logs=%d proxy_log_bodies=%d proxy_log_merge_repairs=%d discovered=%d checkin_logs=%d balance=%d decision=%d compressed_decision=%d slimmed_decision=%d flapping_ignored=%d expired_quotes=%d stale_announcements=%d health=%d health_false_failures=%d blocks=%d redemptions=%d error_rules=%d route_outcomes=%d model_health=%d probe_results=%d keepalive_events=%d finance_snapshots=%d site_probe_external=%d site_probe_external_history=%d orphan_announcements=%d orphan_quotes=%d team_requests=%d site_probe_runs=%d site_probe_samples=%d vacuumed=%v freed_bytes=%d",
 		res.RouteMembers, res.ProxyLogs, res.ProxyLogBodies, res.ProxyLogMergeRepairs, res.Discovered, res.CheckinLogs,
 		res.BalanceHistory, res.DecisionSnaps, res.DecisionSnapsCompressed, res.DecisionSnapsSlimmed, res.ModelChangesIgnored, res.ExpiredPriceQuotes, res.StaleSiteAnnouncements, res.HealthHistory, res.HealthFalseFailures,
-		res.ModelBlocks, res.Redemptions, res.ErrorRules, res.SiteProbeRuns, res.SiteProbeSamples,
+		res.ModelBlocks, res.Redemptions, res.ErrorRules, res.RouteOutcomes, res.ModelHealth, res.ProbeResults, res.KeepaliveEvents, res.FinanceSnapshots, res.SiteProbeExternal, res.SiteProbeExternalHist, res.OrphanSiteAnnouncements, res.OrphanPriceQuotes, res.TeamRequests, res.SiteProbeRuns, res.SiteProbeSamples,
 		res.Vacuumed, res.VacuumFreedBytes)
 }

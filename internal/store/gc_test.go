@@ -279,3 +279,106 @@ func TestGCKeepsUsageLedgerAfterKeyAndChannelDeletion(t *testing.T) {
 		t.Fatalf("usage_records kept = %d, want 2 (GC must not prune the billing ledger)", kept)
 	}
 }
+
+// TestGCDeletesOrphanedDerivedTables verifies GC sweeps derived rows whose
+// parent channel/site/credential/user/task vanished. These tables have no
+// ON DELETE CASCADE and were previously left behind forever; the valid rows
+// (including global rows keyed by id 0) must survive.
+func TestGCDeletesOrphanedDerivedTables(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "gc-derived", BaseURL: "http://derived.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{SiteID: ptr(site), Name: "gc-derived-ch", BaseURL: "http://derived.example.com", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "gc-derived-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO probe_tasks (id, status, total, max_tokens, concurrency, started_at) VALUES (1, 'done', 1, 16, 1, datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO team_users (id, username, name, password_hash, role, status, policy_id) VALUES (1, 'gc-user', 'gc', 'x', 'admin', 'active', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		// route_request_outcomes: orphan channel + valid row.
+		`INSERT INTO route_request_outcomes (request_id, route_id, channel_id, model, outcome, status) VALUES ('orphan-outcome', 9999, 9999, 'm', 'ok', 200)`,
+		`INSERT INTO route_request_outcomes (request_id, route_id, channel_id, model, outcome, status) VALUES ('valid-outcome', ` + itoa(int(routeID)) + `, ` + itoa(int(ch)) + `, 'm', 'ok', 200)`,
+		// model_health: orphan channel + valid row.
+		`INSERT INTO model_health (channel_id, model, ok, probed_at) VALUES (9999, 'm', 1, datetime('now'))`,
+		`INSERT INTO model_health (channel_id, model, ok, probed_at) VALUES (` + itoa(int(ch)) + `, 'm', 1, datetime('now'))`,
+		// probe_results: orphan channel and orphan task + valid row.
+		`INSERT INTO probe_results (task_id, channel_id, model, ok, probed_at) VALUES (1, 9999, 'm', 1, datetime('now'))`,
+		`INSERT INTO probe_results (task_id, channel_id, model, ok, probed_at) VALUES (9999, ` + itoa(int(ch)) + `, 'm', 1, datetime('now'))`,
+		`INSERT INTO probe_results (task_id, channel_id, model, ok, probed_at) VALUES (1, ` + itoa(int(ch)) + `, 'm', 1, datetime('now'))`,
+		// keepalive_events: orphan credential + valid all-zero row.
+		`INSERT INTO keepalive_events (credential_id, site_id, site_name, channel_id, channel_name, model, form, reason, ok, status_code, error, created_at) VALUES (9999, 0, '', 0, '', '', '', '', 1, 200, '', datetime('now'))`,
+		`INSERT INTO keepalive_events (credential_id, site_id, site_name, channel_id, channel_name, model, form, reason, ok, status_code, error, created_at) VALUES (0, 0, '', 0, '', '', '', '', 1, 200, '', datetime('now'))`,
+		// finance_snapshots: orphan channel.
+		`INSERT INTO finance_snapshots (channel_id, observed_at, payload) VALUES (9999, datetime('now'), '{}')`,
+		// site_probe_external / history: orphan site + valid site.
+		`INSERT INTO site_probe_external (source, site_id, site_name, site_host, raw_model, group_name, ratio, avg_latency_ms, first_token_ms, tokens_per_second, service_state, acquisition_state, observed_at, collected_at, checked_at, request_count, success_count, failure_count) VALUES ('x', 9999, 'n', 'h', 'm', 'g', 1, 10, 5, 2, 'ok', 'ok', datetime('now'), datetime('now'), datetime('now'), 1, 1, 0)`,
+		`INSERT INTO site_probe_external (source, site_id, site_name, site_host, raw_model, group_name, ratio, avg_latency_ms, first_token_ms, tokens_per_second, service_state, acquisition_state, observed_at, collected_at, checked_at, request_count, success_count, failure_count) VALUES ('x', ` + itoa(int(site)) + `, 'n', 'h', 'm', 'g', 1, 10, 5, 2, 'ok', 'ok', datetime('now'), datetime('now'), datetime('now'), 1, 1, 0)`,
+		`INSERT INTO site_probe_external_history (site_id, source, raw_model, group_name, ratio, request_count, success_count, failure_count, observed_at, collected_at, bucket_at) VALUES (9999, 'x', 'm', 'g', 1, 1, 1, 0, datetime('now'), datetime('now'), datetime('now'))`,
+		`INSERT INTO site_probe_external_history (site_id, source, raw_model, group_name, ratio, request_count, success_count, failure_count, observed_at, collected_at, bucket_at) VALUES (` + itoa(int(site)) + `, 'x', 'm', 'g', 1, 1, 1, 0, datetime('now'), datetime('now'), datetime('now'))`,
+		// site_announcements: orphan site + valid site.
+		`INSERT INTO site_announcements (site_id, upstream_id, content, extra, kind, published_at, first_seen_at, fetched_at) VALUES (9999, 'u1', 'c', '', '', '', datetime('now'), datetime('now'))`,
+		`INSERT INTO site_announcements (site_id, upstream_id, content, extra, kind, published_at, first_seen_at, fetched_at) VALUES (` + itoa(int(site)) + `, 'u2', 'c', '', '', '', datetime('now'), datetime('now'))`,
+		// price_quotes: orphan site + global (site_id=0) quote.
+		`INSERT INTO price_quotes (scope_key, source, purpose, model, site_id, account_id, upstream_group, observed_at, expires_at, payload) VALUES ('o', 's', 'p', 'm', 9999, 0, '', datetime('now'), datetime('now','+1 day'), '{}')`,
+		`INSERT INTO price_quotes (scope_key, source, purpose, model, site_id, account_id, upstream_group, observed_at, expires_at, payload) VALUES ('g', 's', 'p', 'm', 0, 0, '', datetime('now'), datetime('now','+1 day'), '{}')`,
+		// team_requests: orphan user, orphan key, valid zero-key row.
+		`INSERT INTO team_requests (user_id, key_id, path, status, latency_ms, created_at) VALUES (9999, 0, '/v1/chat/completions', 200, 5, datetime('now'))`,
+		`INSERT INTO team_requests (user_id, key_id, path, status, latency_ms, created_at) VALUES (1, 9999, '/v1/chat/completions', 200, 5, datetime('now'))`,
+		`INSERT INTO team_requests (user_id, key_id, path, status, latency_ms, created_at) VALUES (1, 0, '/v1/chat/completions', 200, 5, datetime('now'))`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("seed %q: %v", s, err)
+		}
+	}
+	res, err := db.GC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{
+		"route_request_outcomes": 1, "model_health": 1, "probe_results": 2,
+		"keepalive_events": 1, "finance_snapshots": 1, "site_probe_external": 1,
+		"site_probe_external_history": 1, "orphan_site_announcements": 1,
+		"orphan_price_quotes": 1, "team_requests": 2,
+	}
+	got := map[string]int64{
+		"route_request_outcomes": res.RouteOutcomes, "model_health": res.ModelHealth,
+		"probe_results": res.ProbeResults, "keepalive_events": res.KeepaliveEvents,
+		"finance_snapshots": res.FinanceSnapshots, "site_probe_external": res.SiteProbeExternal,
+		"site_probe_external_history": res.SiteProbeExternalHist,
+		"orphan_site_announcements":   res.OrphanSiteAnnouncements,
+		"orphan_price_quotes":         res.OrphanPriceQuotes, "team_requests": res.TeamRequests,
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Fatalf("%s deleted = %d, want %d", k, got[k], w)
+		}
+	}
+	for table, wantCount := range map[string]int{
+		"route_request_outcomes": 1, "model_health": 1, "probe_results": 1,
+		"keepalive_events": 1, "finance_snapshots": 0, "site_probe_external": 1,
+		"site_probe_external_history": 1, "site_announcements": 1,
+		"price_quotes": 1, "team_requests": 1,
+	} {
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != wantCount {
+			t.Fatalf("%s rows after GC = %d, want %d", table, n, wantCount)
+		}
+	}
+}

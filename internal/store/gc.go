@@ -27,6 +27,15 @@ type GCResult struct {
 	ErrorRules              int64 `json:"error_passthrough_rules"`
 	SiteHeartbeats          int64 `json:"site_probe_heartbeats"`
 	RouteOutcomes           int64 `json:"route_request_outcomes"`
+	ModelHealth             int64 `json:"model_health"`
+	ProbeResults            int64 `json:"probe_results"`
+	KeepaliveEvents         int64 `json:"keepalive_events"`
+	FinanceSnapshots        int64 `json:"finance_snapshots"`
+	SiteProbeExternal       int64 `json:"site_probe_external"`
+	SiteProbeExternalHist   int64 `json:"site_probe_external_history"`
+	OrphanSiteAnnouncements int64 `json:"orphan_site_announcements"`
+	OrphanPriceQuotes       int64 `json:"orphan_price_quotes"`
+	TeamRequests            int64 `json:"team_requests"`
 	SiteProbeRuns           int64 `json:"site_probe_runs"`
 	SiteProbeSamples        int64 `json:"site_probe_samples"`
 	FreelistPages           int64 `json:"freelist_pages"`
@@ -39,6 +48,14 @@ type GCResult struct {
 // maintenance pass runs VACUUM. Smaller freelists are left alone — rebuilding
 // the file for a few wasted pages costs more than it saves.
 const vacuumFreeListPages = 256
+
+func (db *DB) execRows(query string) (int64, error) {
+	result, err := db.Exec(query)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
 
 // GC deletes orphaned rows (children whose parent channel/route/credential/
 // key was deleted) and, when the database has accumulated enough free pages,
@@ -61,7 +78,19 @@ func (db *DB) GC() (*GCResult, error) {
 	}
 	jobs := []job{
 		{"site_probe_heartbeats", `DELETE FROM site_probe_heartbeats WHERE site_id NOT IN (SELECT id FROM sites)`, &res.SiteHeartbeats},
-		{"route_request_outcomes", `DELETE FROM route_request_outcomes WHERE route_id NOT IN (SELECT id FROM routes)`, &res.RouteOutcomes},
+		{"route_request_outcomes", `DELETE FROM route_request_outcomes WHERE route_id NOT IN (SELECT id FROM routes) OR (channel_id != 0 AND channel_id NOT IN (SELECT id FROM channels))`, &res.RouteOutcomes},
+		// Derived tables added without ON DELETE CASCADE keep pointing at a
+		// channel/site/credential/user/key after it is deleted. The console
+		// never joins them back, so the rows are invisible yet still take
+		// space (and skew raw per-channel aggregations). Drop them in the same
+		// pass as the tables that do cascade.
+		{"model_health", `DELETE FROM model_health WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ModelHealth},
+		{"probe_results", `DELETE FROM probe_results WHERE channel_id NOT IN (SELECT id FROM channels) OR task_id NOT IN (SELECT id FROM probe_tasks)`, &res.ProbeResults},
+		{"keepalive_events", `DELETE FROM keepalive_events WHERE (credential_id != 0 AND credential_id NOT IN (SELECT id FROM credentials)) OR (site_id != 0 AND site_id NOT IN (SELECT id FROM sites)) OR (channel_id != 0 AND channel_id NOT IN (SELECT id FROM channels))`, &res.KeepaliveEvents},
+		{"finance_snapshots", `DELETE FROM finance_snapshots WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.FinanceSnapshots},
+		{"site_probe_external", `DELETE FROM site_probe_external WHERE site_id != 0 AND site_id NOT IN (SELECT id FROM sites)`, &res.SiteProbeExternal},
+		{"site_probe_external_history", `DELETE FROM site_probe_external_history WHERE site_id != 0 AND site_id NOT IN (SELECT id FROM sites)`, &res.SiteProbeExternalHist},
+		{"team_requests", `DELETE FROM team_requests WHERE user_id NOT IN (SELECT id FROM team_users) OR (key_id != 0 AND key_id NOT IN (SELECT id FROM downstream_keys))`, &res.TeamRequests},
 		{"route_members", `DELETE FROM route_members WHERE route_id NOT IN (SELECT id FROM routes) OR channel_id NOT IN (SELECT id FROM channels)`, &res.RouteMembers},
 		{"proxy_logs", `DELETE FROM proxy_logs WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ProxyLogs},
 		// Deleting a channel can remove the surviving row of a request's
@@ -161,6 +190,19 @@ func (db *DB) GC() (*GCResult, error) {
 		return nil, fmt.Errorf("gc prune stale site announcements: %w", err)
 	} else {
 		res.StaleSiteAnnouncements = stale
+	}
+	// Orphan announcements/quotes whose site was deleted run after the
+	// time-based prunes above so a row that is both stale and orphaned is
+	// counted once (as stale), keeping the reported numbers additive.
+	if n, err := db.execRows(`DELETE FROM site_announcements WHERE site_id NOT IN (SELECT id FROM sites)`); err != nil {
+		return nil, fmt.Errorf("gc orphan site announcements: %w", err)
+	} else {
+		res.OrphanSiteAnnouncements = n
+	}
+	if n, err := db.execRows(`DELETE FROM price_quotes WHERE site_id != 0 AND site_id NOT IN (SELECT id FROM sites)`); err != nil {
+		return nil, fmt.Errorf("gc orphan price quotes: %w", err)
+	} else {
+		res.OrphanPriceQuotes = n
 	}
 
 	// VACUUM cannot run inside a transaction; the cleanup above is already
