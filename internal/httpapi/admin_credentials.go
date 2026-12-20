@@ -347,6 +347,10 @@ func (h *AdminHandler) deleteCredential(w http.ResponseWriter, r *http.Request) 
 // (api_key / session token). POST so the admin audit trail records reveals.
 // The response is marked no-store and never cached.
 func (h *AdminHandler) revealCredentialSecret(w http.ResponseWriter, r *http.Request) {
+	siteID, ok := pathID(w, r, "siteId")
+	if !ok {
+		return
+	}
 	id, ok := pathID(w, r, "id")
 	if !ok {
 		return
@@ -356,7 +360,9 @@ func (h *AdminHandler) revealCredentialSecret(w http.ResponseWriter, r *http.Req
 		writeStoreError(w, err)
 		return
 	}
-	if cred == nil {
+	if cred == nil || cred.SiteID != siteID {
+		// The path names a site: never reveal a credential that belongs to a
+		// different site just because its id was paired with the wrong parent.
 		writeError(w, http.StatusNotFound, "credential not found")
 		return
 	}

@@ -190,3 +190,41 @@ func TestCredentialSecretReveal(t *testing.T) {
 		t.Fatalf("missing credential reveal expected 404, got %d", status)
 	}
 }
+
+// TestRevealCredentialSecretScopesToSite verifies the nested reveal endpoint
+// honors the site id in the path: a credential paired with the wrong site id
+// must not leak its secret.
+func TestRevealCredentialSecretScopesToSite(t *testing.T) {
+	srv, _, _ := revealTestServer(t)
+	base := srv.URL
+	createSite := func(name string) int64 {
+		status, out, raw := adminCall(t, base, "POST", "/admin/sites", map[string]any{
+			"name": name, "base_url": "https://" + name + ".example.com", "platform": "openai-compatible",
+		})
+		if status != http.StatusCreated && status != http.StatusOK {
+			t.Fatalf("create site %s: %d %s", name, status, raw)
+		}
+		id, ok := out["id"].(float64)
+		if !ok {
+			t.Fatalf("site id missing: %s", raw)
+		}
+		return int64(id)
+	}
+	siteA := createSite("reveal-a")
+	siteB := createSite("reveal-b")
+	status, credOut, raw := adminCall(t, base, "POST", fmt.Sprintf("/admin/sites/%d/credentials", siteA), map[string]any{
+		"kind": "api_key", "secret": "sk-site-a-secret", "status": "enabled",
+	})
+	if status != http.StatusCreated && status != http.StatusOK {
+		t.Fatalf("create credential: %d %s", status, raw)
+	}
+	credID := int64(credOut["id"].(float64))
+	status, _, raw = adminCall(t, base, "POST", fmt.Sprintf("/admin/sites/%d/credentials/%d/reveal", siteB, credID), nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("reveal via wrong site = %d %s, want 404", status, raw)
+	}
+	status, out, raw := adminCall(t, base, "POST", fmt.Sprintf("/admin/sites/%d/credentials/%d/reveal", siteA, credID), nil)
+	if status != http.StatusOK || out["secret"] != "sk-site-a-secret" {
+		t.Fatalf("reveal via right site = %d %s", status, raw)
+	}
+}
