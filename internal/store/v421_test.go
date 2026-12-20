@@ -83,6 +83,16 @@ func TestSlimLegacyDecisionSnapshots(t *testing.T) {
 		t.Fatalf("second evaluation = %+v", second)
 	}
 
+	// Both rows are now marked slim: the rewritten legacy row and the
+	// already-compact row inserted above.
+	var pending int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM decision_snapshots WHERE slim = 0`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("pending legacy snapshots = %d, want 0", pending)
+	}
+
 	// Already-slim row stayed byte-identical, and a second pass is a no-op.
 	n, err = db.SlimLegacyDecisionSnapshots()
 	if err != nil || n != 0 {

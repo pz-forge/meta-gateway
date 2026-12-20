@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 145 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 146 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.75.0 | **决策快照瘦身不再每小时全表解码（GC 从 ~19s 降到毫秒级）**：每小时 `db_gc` 里的 `SlimLegacyDecisionSnapshots` 原来无过滤地 `SELECT id, payload FROM decision_snapshots`，对每一行 gunzip + JSON 解析找 legacy 字段——生产已有 8,936 条快照（12MB），全部早就是精简形态，却每小时白烧约 19s CPU/IO（本机复现 5.3s，后续每次仍 5.3s）。迁移 167 给 `decision_snapshots` 加 `slim INTEGER NOT NULL DEFAULT 0`（存量行默认 0，新写入行显式 1）与 `WHERE slim=0` 的部分索引；瘦身 SQL 只扫 `slim=0`，每扫过一行（无论是否重写）都标记 `slim=1`，于是只有一次性回填成本（实测本机 5.7s→第二次 136µs），之后每小时接近 0。本机对生产库副本三次调用：5.71s / 136µs / 38µs。测试：`v421_test.go` 断言瘦身后 `slim=0` 行为 0 且二次瘦身为 0；`wantMigrations` 168→169 |
 | v4.74.0 | **流量可用性信号不再把客户端 400/422 算成渠道故障**：`TrafficAvailability`（零成本可用性信号，站点探测报告里按渠道×模型算可用率）的失败判定写着「与控制台失败率口径一致」，但实际漏了 `status NOT IN (400,422)`——控制台 `FailRate/TopFailing` 早已按 `clientErrorPredicate` 排除客户端请求格式错误，这里却会把客户端发来的 400 invalid_request 记到渠道头上，拉低可用率（生产 7 天内已有渠道×模型对受影响，如渠道 8 的某模型由 100% 被压到 96%）。改为失败计数加 `AND status NOT IN (400,422)`，400/422 仍留在 `samples` 里不改变流量分母，与 `FailRate` 完全同口径。测试：新增 `internal/store/traffic_test.go` 的 `TestTrafficAvailabilityExcludesClientErrors`（channel 5：400+200→0 失败 ratio 1；channel 6：422+502→1 失败 ratio 0.5；499 canceled 不计入样本） |
 | v4.73.0 | **诊断卡分类计数同样排除客户端噪声 + 行数上限测试化（CI 提速）**：v4.72.0 只让 `errors` 与 `last_error_brief` 排除客户端取消/400/422，但 `header_timeouts` / `first_byte_timeouts` / `stream_interruptions` / `empty_responses` 四个分类计数没走同一门槛——生产上渠道 27 有 3 条 `completion_outcome=canceled`、`error_brief=stream_interrupted`、`error_detail=proxy: stream closed before first byte: context canceled`（客户端主动断开），却被算成上游流中断；现改为只有 `diagnosticCountsAsError` 为真的行才进入分类计数（`offline_disconnects` 与完成态无关，保持原样）。另把诊断采样上限 `channelDiagnosticsRowLimit`（默认 200000）改成包级 var，测试里降到 3 行使 `TestChannelDiagnosticsReadsNewestRows` 从造 20 万行（CI `-race` 下多耗约 10 分钟）变为 0.02s。测试：`TestChannelDiagnosticsIgnoresClientNoise` 增加客户端取消的 `stream_interrupted` 用例并断言 `StreamInterruptions==0` |
 | v4.72.0 | **渠道诊断卡只看真实渠道故障、并保留最新 20 万行**：`ChannelModelDiagnostics` 原先把「客户端取消（outcome=canceled/pending）」和「客户端请求错（400/422）」也算进 `errors`，生产上渠道 3 最近 7 天 22 个错误里混着 499 `client_canceled`、400 `invalid_request`，真实的 524/429 被噪声淹没，`last_error_brief` 也可能显示成 `client_canceled`；改为与渠道失败率/告警一致的口径（排除 canceled/pending 与 400/422，仍保留 502/524/429 等真实上游错误），并在行序翻转后取「最新一条非空错误」作 `last_error_brief`。另外原先 SQL 是 `ORDER BY id ASC LIMIT 200000`——单渠道窗口内超过 20 万行时统计的是**最旧**的 20 万行，最近新爆的故障完全不会出现；改为 `ORDER BY id DESC LIMIT 200000`（p50/p95 与计数不受顺序影响）。测试：`internal/store/channel_diagnostics_test.go` 新增 `TestChannelDiagnosticsIgnoresClientNoise` 与 `TestChannelDiagnosticsReadsNewestRows`（20 万旧成功 + 1 条新失败，断言仍能看到该失败） |

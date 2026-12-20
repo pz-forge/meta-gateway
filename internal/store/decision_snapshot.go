@@ -82,7 +82,7 @@ func (s *DB) InsertDecisionSnapshot(requestID, model string, routeID, selectedCh
 		return nil
 	}
 	_, err := s.Exec(
-		`INSERT INTO decision_snapshots (request_id, model, route_id, selected_channel_id, attempt, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO decision_snapshots (request_id, model, route_id, selected_channel_id, attempt, payload, created_at, slim) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
 		requestID, model, routeID, selectedChannelID, attempt, encodeSnapshotPayload(payload), at.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -294,18 +294,21 @@ func slimLegacySnapshotPayload(payload []byte) ([]byte, bool) {
 // SlimLegacyDecisionSnapshots rewrites snapshot rows written before the slim
 // candidate projection existed: gzipped legacy payloads are decoded, the
 // per-candidate channel/member metadata is projected, and the result is
-// recompressed in place. Rows already in the slim shape are skipped, so the
-// pass is idempotent.
+// recompressed in place. The `slim` marker (migration 167) keeps this pass
+// proportional to the backlog: new snapshots are inserted with slim = 1 and
+// every scanned legacy row is marked, so the hourly GC does not decode the
+// whole history again.
 func (s *DB) SlimLegacyDecisionSnapshots() (int64, error) {
-	rows, err := s.Query(`SELECT id, payload FROM decision_snapshots`)
+	rows, err := s.Query(`SELECT id, payload FROM decision_snapshots WHERE slim = 0`)
 	if err != nil {
 		return 0, fmt.Errorf("legacy snapshot slim scan: %w", err)
 	}
 	type update struct {
 		id      int64
-		payload []byte
+		payload []byte // nil means: mark slim without rewriting the payload
 	}
 	var updates []update
+	var rewritten int64
 	for rows.Next() {
 		var id int64
 		var raw []byte
@@ -316,13 +319,18 @@ func (s *DB) SlimLegacyDecisionSnapshots() (int64, error) {
 		decoded := decodeSnapshotPayload(raw)
 		slim, ok := slimLegacySnapshotPayload(decoded)
 		if !ok {
+			// Cannot be slimmed (already compact or unparseable); mark it so it
+			// is not decoded again on every GC pass.
+			updates = append(updates, update{id: id})
 			continue
 		}
 		encoded := encodeSnapshotPayload(slim)
 		if len(encoded) >= len(raw) {
+			updates = append(updates, update{id: id})
 			continue
 		}
 		updates = append(updates, update{id: id, payload: encoded})
+		rewritten++
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -337,14 +345,20 @@ func (s *DB) SlimLegacyDecisionSnapshots() (int64, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, u := range updates {
-		if _, err := tx.Exec(`UPDATE decision_snapshots SET payload = ? WHERE id = ?`, u.payload, u.id); err != nil {
+		var err error
+		if u.payload == nil {
+			_, err = tx.Exec(`UPDATE decision_snapshots SET slim = 1 WHERE id = ?`, u.id)
+		} else {
+			_, err = tx.Exec(`UPDATE decision_snapshots SET payload = ?, slim = 1 WHERE id = ?`, u.payload, u.id)
+		}
+		if err != nil {
 			return 0, fmt.Errorf("legacy snapshot slim %d: %w", u.id, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("legacy snapshot slim commit: %w", err)
 	}
-	return int64(len(updates)), nil
+	return rewritten, nil
 }
 
 // PruneDecisionSnapshots deletes snapshots older than retentionDays.
