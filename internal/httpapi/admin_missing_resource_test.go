@@ -90,3 +90,28 @@ func TestAdminMissingResourceStatusCodes(t *testing.T) {
 		t.Fatalf("DELETE redeemed code = %d %s", code, body)
 	}
 }
+
+// TestAdminUpdateMissingSiteAndRouteReturn404 verifies PUT on a non-existent
+// site or route answers 404 instead of running the update and then failing
+// with a 500 "site/route vanished after update".
+func TestAdminUpdateMissingSiteAndRouteReturn404(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer upstream.Close()
+	serverURL, _, _ := setupRelay(t, upstream.URL, "openai")
+
+	code, body := adminDo(t, http.MethodPut, serverURL+"/admin/sites/999999", map[string]any{
+		"name": "ghost-site", "base_url": "http://ghost.example.com", "platform": "openai-compatible",
+	})
+	if code != http.StatusNotFound || !strings.Contains(string(body), "site not found") {
+		t.Fatalf("PUT missing site = %d %s", code, body)
+	}
+	code, body = adminDo(t, http.MethodPut, serverURL+"/admin/routes/999999", map[string]any{
+		"model_pattern": "ghost-model",
+	})
+	if code != http.StatusNotFound || !strings.Contains(string(body), "route not found") {
+		t.Fatalf("PUT missing route = %d %s", code, body)
+	}
+}

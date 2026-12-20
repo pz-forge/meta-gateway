@@ -176,6 +176,15 @@ func (h *AdminHandler) updateRoute(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	existing, err := h.db.Route.GetByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "route not found")
+		return
+	}
 	var rt domain.Route
 	if err := decodeJSON(w, r, &rt, 0, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")

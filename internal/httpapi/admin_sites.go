@@ -220,6 +220,15 @@ func (h *AdminHandler) updateSite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	existing, err := h.db.Site.GetByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "site not found")
+		return
+	}
 	var site domain.Site
 	if err := decodeJSON(w, r, &site, 0, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")

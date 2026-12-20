@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 157 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 158 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.87.0 | **管理接口更新缺失资源返回 404 而非 500**：`PUT /admin/sites/{id}` 与 `PUT /admin/routes/{id}` 在 id 不存在时先执行空 UPDATE，再回查 `GetByID` 得到 nil，最终返回 500 `site vanished after update` / `route vanished after update`（生产实测确认）。改为在解码前先 `GetByID` 预检，缺失直接 404 `site not found` / `route not found`，与 `updateChannel`/`updateRouteMember` 及 v4.81 的 404/409 语义保持一致。测试：`internal/httpapi/admin_missing_resource_test.go` 新增 `TestAdminUpdateMissingSiteAndRouteReturn404` |
 | v4.86.0 | **GC 补全孤儿派生数据清理**：删除渠道/站点/凭据/用户/探活任务后，没有 `ON DELETE CASCADE` 的派生表会留下"看不见但占空间"的孤儿行——生产实测 `route_request_outcomes` 5455 行（对应已删渠道 17/18/34）、`model_health` 2 行、`probe_results` 2 行；`keepalive_events`、`finance_snapshots`、`site_probe_external(_history)`、`site_announcements`、`price_quotes`、`team_requests` 也都没有级联或孤儿清理。修复：GC 事务内新增 `model_health`/`probe_results`/`keepalive_events`/`finance_snapshots`/`site_probe_external(_history)`/`team_requests` 孤儿删除，并把 `route_request_outcomes` 的清理从仅按 `route_id` 扩展到同时按 `channel_id`（保留 id=0 的全局/非渠道级行）；`site_announcements`、`price_quotes` 的孤儿清理放在时间型 prune 之后执行，避免同一条过期+孤儿记录被重复计数；GC 日志格式化输出新增计数。测试：`TestGCDeletesOrphanedDerivedTables` 为 10 张表各造孤儿行与合法行（含 `site_id=0` 全局报价、`key_id=0`、`credential_id=0` 行），断言删除计数正确且合法行保留（参考 apache/maka PR #8352 对已升级库做自愈清理的思路） |
 | v4.85.1 | **备份目录清理 SQLite 伴生文件（`-wal`/`-shm`/`-journal`），并让校验不再产生新垃圾**（v4.85.0 因 staticcheck S1017 要求用无条件 `strings.TrimSuffix`，本版改写后重发）：生产 `backups/` 目录里 190 个条目只有 12 个 `.db`，其余 178 个是备份或校验时 SQLite 留下的 `.tmp-shm`/`.tmp-wal` 以及 `<backup>.db-shm`/`-wal`（WAL 模式的快照/只读打开都会生成伴生文件）；原来的 `snapshot` 只 `os.Remove` 临时主文件，`cleanupLocked` 又只按 `safeName`（`meta-gateway-….db`）匹配，所以这些点文件/带后缀文件永远不会被清掉、也没计入 `BACKUP_MAX_TOTAL_MB` 预算，长期累积占磁盘。修复：`createLocked`/`Restore` 在退出时删除临时路径的伴生文件；`cleanupLocked` 额外扫描并删除历史遗留的 `.<name>.tmp-{wal,shm,journal}` 与 `<name>-{wal,shm,journal}`；`Verify` 改用 `mode=ro&immutable=1` 打开自包含快照，校验时不再生成 `-shm`/`-wal`。测试：`TestBackupLeavesNoTemporarySidecars`（连续备份后目录无点文件、旧遗留伴生文件被 `Cleanup` 清掉、对快照副本 `Verify` 不产生伴生文件）+ 伴生文件命名判定用例（参考 Apolloon24Hr PR #392 的同类问题：WAL 头继承导致只读校验留垃圾） |
 | v4.84.1 | **`auto_prompt_cache` 注入与客户端已有断点共享 Anthropic 的 4 个 `cache_control` 上限**：`internal/proxy/prompt_cache.go` 原来只在入口检查一次 `countCacheBreakpoints >= 4`，然后仍会给 system/tools/messages 各加一个断点；客户端自己带了 2 个断点时总断点数会到 5，超过 Anthropic 每请求最多 4 个的硬限制，上游直接 400。修复：改成先算 `remaining = 4 - 已有断点`，三个目标依次消费预算、花完就停，客户端原有块的 `ttl`/结构保持不动。测试：`prompt_cache_test.go` 新增 `TestApplyPromptCacheSharesBreakpointBudgetWithClient`（客户端 2 个断点时总数为 4 且最后一个 user 轮保持原样、客户端 4 个断点时请求体不动；v4.84.0 因最后一次 `remaining--` 触发 staticcheck SA4006，本版删掉后重发） |
