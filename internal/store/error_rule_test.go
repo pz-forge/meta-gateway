@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -93,8 +94,11 @@ func TestErrorRuleLifecycle(t *testing.T) {
 	if err := db.ErrorRule.Delete(id); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ErrorRule.Delete(id); err == nil {
-		t.Fatal("double delete succeeded")
+	if err := db.ErrorRule.Delete(id); !errors.Is(err, store.ErrErrorRuleNotFound) {
+		t.Fatalf("double delete err = %v, want ErrErrorRuleNotFound", err)
+	}
+	if err := db.ErrorRule.Update(&store.ErrorPassRule{ID: id, Name: "ghost", StatusCode: 429, Keyword: "rate limit", Action: store.ErrorRulePassthrough, Enabled: true}); !errors.Is(err, store.ErrErrorRuleNotFound) {
+		t.Fatalf("update missing rule err = %v, want ErrErrorRuleNotFound", err)
 	}
 	list, err := db.ErrorRule.List()
 	if err != nil {

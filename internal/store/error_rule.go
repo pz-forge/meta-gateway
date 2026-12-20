@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// ErrErrorRuleNotFound marks an update/delete against a rule id that does
+// not exist, so HTTP handlers can answer 404 instead of a generic 500.
+var ErrErrorRuleNotFound = errors.New("error rule not found")
+
 // ErrorRuleAction values for ErrorPassRule.Action.
 const (
 	ErrorRulePassthrough   = "passthrough"
@@ -96,7 +100,7 @@ func (s *ErrorPassRuleStore) Update(r *ErrorPassRule) error {
 	if affected, err := res.RowsAffected(); err != nil {
 		return err
 	} else if affected == 0 {
-		return errors.New("error rule not found")
+		return ErrErrorRuleNotFound
 	}
 	return nil
 }
@@ -110,7 +114,7 @@ func (s *ErrorPassRuleStore) Delete(id int64) error {
 	if affected, err := res.RowsAffected(); err != nil {
 		return err
 	} else if affected == 0 {
-		return errors.New("error rule not found")
+		return ErrErrorRuleNotFound
 	}
 	return nil
 }

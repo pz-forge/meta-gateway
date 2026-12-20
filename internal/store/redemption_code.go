@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -11,6 +12,14 @@ import (
 
 // ErrCodeInvalid marks an unknown, already-used or expired redemption code.
 var ErrCodeInvalid = errors.New("redemption code invalid")
+
+// ErrRedemptionCodeNotFound marks an admin void against a code id that does
+// not exist. ErrRedemptionCodeRedeemed marks one whose code was already
+// redeemed and therefore cannot be voided.
+var (
+	ErrRedemptionCodeNotFound = errors.New("redemption code not found")
+	ErrRedemptionCodeRedeemed = errors.New("redemption code already redeemed")
+)
 
 // RedemptionCode is a single-use quota top-up voucher for downstream keys.
 type RedemptionCode struct {
@@ -53,18 +62,25 @@ func (s *DB) CreateRedemptionCodes(count int, quotaTokens int64, createdBy int64
 			CreatedAt:   now,
 			ExpiresAt:   expiresAt,
 		}
-		if _, err := s.Exec(
+		res, err := s.Exec(
 			`INSERT INTO redemption_codes (code, quota_tokens, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
 			code.Code, code.QuotaTokens, code.CreatedBy, code.CreatedAt.Format(time.RFC3339Nano), nullTime(expiresAt),
-		); err != nil {
+		)
+		if err != nil {
 			// Extremely unlikely collision — retry once with a fresh code.
 			code.Code = GenerateRedemptionCode("MG")
-			if _, err := s.Exec(
+			res, err = s.Exec(
 				`INSERT INTO redemption_codes (code, quota_tokens, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
 				code.Code, code.QuotaTokens, code.CreatedBy, code.CreatedAt.Format(time.RFC3339Nano), nullTime(expiresAt),
-			); err != nil {
+			)
+			if err != nil {
 				return out, fmt.Errorf("redemption code insert: %w", err)
 			}
+		}
+		// Surface the assigned id so POST /admin/redemption-codes returns
+		// usable rows (id: 0 used to come back and broke follow-up voids).
+		if id, idErr := res.LastInsertId(); idErr == nil {
+			code.ID = id
 		}
 		out = append(out, code)
 	}
@@ -166,16 +182,31 @@ func (s *DB) RedeemCode(code string, keyID int64, now time.Time) (int64, error) 
 	return quota, nil
 }
 
-// DeleteRedemptionCode removes an unredeemed code (admin void).
+// DeleteRedemptionCode removes an unredeemed code (admin void). It reports
+// whether the id is unknown or already redeemed so callers can answer 404/409.
 func (s *DB) DeleteRedemptionCode(id int64) error {
 	res, err := s.Exec(`DELETE FROM redemption_codes WHERE id = ? AND redeemed_by_key_id = 0`, id)
 	if err != nil {
 		return fmt.Errorf("redemption code delete: %w", err)
 	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		return ErrCodeInvalid
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("redemption code delete: %w", err)
 	}
-	return nil
+	if affected > 0 {
+		return nil
+	}
+	var redeemedBy int64
+	if err := s.QueryRow(`SELECT redeemed_by_key_id FROM redemption_codes WHERE id = ?`, id).Scan(&redeemedBy); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRedemptionCodeNotFound
+		}
+		return fmt.Errorf("redemption code delete: %w", err)
+	}
+	if redeemedBy != 0 {
+		return ErrRedemptionCodeRedeemed
+	}
+	return ErrRedemptionCodeNotFound
 }
 
 func nullTime(t *time.Time) any {

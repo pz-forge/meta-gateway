@@ -23,6 +23,12 @@ func TestRedemptionCodeLifecycle(t *testing.T) {
 	if codes[0].Code == codes[1].Code {
 		t.Fatal("duplicate codes")
 	}
+	// Mint must report the assigned row ids so callers can void them right away.
+	for i, c := range codes {
+		if c.ID <= 0 {
+			t.Fatalf("minted code %d has id %d", i, c.ID)
+		}
+	}
 
 	// List shows 3 unredeemed.
 	all, _ := db.ListRedemptionCodes(false)
@@ -67,9 +73,12 @@ func TestRedemptionCodeLifecycle(t *testing.T) {
 	if err := db.DeleteRedemptionCode(target.ID); err != nil {
 		t.Fatal(err)
 	}
-	// Voiding a redeemed code fails.
-	if err := db.DeleteRedemptionCode(codes[0].ID); !errors.Is(err, store.ErrCodeInvalid) {
-		t.Fatalf("void redeemed err = %v", err)
+	// Voiding a redeemed code is a conflict, voiding an unknown id a 404.
+	if err := db.DeleteRedemptionCode(codes[0].ID); !errors.Is(err, store.ErrRedemptionCodeRedeemed) {
+		t.Fatalf("void redeemed err = %v, want ErrRedemptionCodeRedeemed", err)
+	}
+	if err := db.DeleteRedemptionCode(999_999); !errors.Is(err, store.ErrRedemptionCodeNotFound) {
+		t.Fatalf("void missing err = %v, want ErrRedemptionCodeNotFound", err)
 	}
 }
 

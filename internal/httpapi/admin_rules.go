@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -267,6 +268,10 @@ func (h *AdminHandler) updateErrorRule(w http.ResponseWriter, r *http.Request) {
 	}
 	rule.ID = id
 	if err := h.db.ErrorRule.Update(&rule); err != nil {
+		if errors.Is(err, store.ErrErrorRuleNotFound) {
+			writeError(w, http.StatusNotFound, "error rule not found")
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}
@@ -280,6 +285,10 @@ func (h *AdminHandler) deleteErrorRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.db.ErrorRule.Delete(id); err != nil {
+		if errors.Is(err, store.ErrErrorRuleNotFound) {
+			writeError(w, http.StatusNotFound, "error rule not found")
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}

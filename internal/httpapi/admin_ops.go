@@ -299,7 +299,14 @@ func (h *AdminHandler) deleteRedemptionCode(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := h.db.DeleteRedemptionCode(id); err != nil {
-		writeStoreError(w, err)
+		switch {
+		case errors.Is(err, store.ErrRedemptionCodeNotFound):
+			writeError(w, http.StatusNotFound, "redemption code not found")
+		case errors.Is(err, store.ErrRedemptionCodeRedeemed):
+			writeError(w, http.StatusConflict, "redemption code already redeemed")
+		default:
+			writeStoreError(w, err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
