@@ -369,10 +369,7 @@ func isTmpSidecar(name string) bool {
 		if !strings.HasSuffix(base, suffix) {
 			continue
 		}
-		base = strings.TrimSuffix(base, suffix)
-		if strings.HasSuffix(base, ".tmp") {
-			base = strings.TrimSuffix(base, ".tmp")
-		}
+		base = strings.TrimSuffix(strings.TrimSuffix(base, suffix), ".tmp")
 		return safeName.MatchString(base)
 	}
 	return false
