@@ -35,12 +35,15 @@ func TrafficKey(channelID int64, model string) string {
 // time.
 //
 // The failure predicate is the one the console's failure-rate stat already uses
-// (status >= 400 OR a non-empty error_brief): inventing a second definition here
-// would make two screens disagree about the same requests.
+// (status >= 400 OR a non-empty error_brief, excluding client-error responses
+// 400/422 — malformed client requests are not channel outages): inventing a
+// second definition here would make two screens disagree about the same
+// requests. Client 400/422 rows stay in Samples so the ratio reflects real
+// traffic volume.
 func (db *DB) TrafficAvailability(since time.Time) (map[string]TrafficStat, error) {
 	rows, err := db.Query(`SELECT member_id, channel_id, COALESCE(NULLIF(upstream_model,''),model),
 			COUNT(*) AS samples,
-			COALESCE(SUM(CASE WHEN completion_outcome='failed' OR (completion_outcome='' AND (status<200 OR status>=300 OR error_brief<>'')) THEN 1 ELSE 0 END), 0) AS failures,
+			COALESCE(SUM(CASE WHEN (completion_outcome='failed' OR (completion_outcome='' AND (status<200 OR status>=300 OR error_brief<>''))) AND status NOT IN (400, 422) THEN 1 ELSE 0 END), 0) AS failures,
 			COALESCE(AVG(CASE WHEN first_byte_ms > 0 THEN first_byte_ms END), 0) AS avg_first_byte
 		FROM proxy_logs
 		WHERE created_at >= ? AND model <> '' AND channel_id > 0 AND request_kind='traffic' AND completion_outcome NOT IN ('pending','canceled')
