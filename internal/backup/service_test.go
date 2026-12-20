@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/lan/meta-gateway/internal/domain"
@@ -122,6 +123,94 @@ func TestBackupRetentionPrunesFilesAndHistory(t *testing.T) {
 	}
 	if len(records) != 2 {
 		t.Fatalf("retained records=%d, want 2", len(records))
+	}
+}
+
+func TestBackupLeavesNoTemporarySidecars(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	service := NewWithRetention(db, backupDir, 2)
+	for i := 0; i < 3; i++ {
+		if _, err := service.Create(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			t.Fatalf("temporary sidecar left behind: %s", entry.Name())
+		}
+	}
+	// Leftovers written by older versions must be pruned by Cleanup too.
+	stale := []string{
+		filepath.Join(backupDir, ".meta-gateway-20260714T120000Z-0123456789ab.db.tmp-shm"),
+		filepath.Join(backupDir, "meta-gateway-20260714T120001Z-0123456789ac.db-shm"),
+	}
+	for _, path := range stale {
+		if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := service.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range stale {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stale sidecar %s was not removed: err=%v", path, err)
+		}
+	}
+	// Verifying a snapshot copy must not leave -wal/-shm companions either.
+	copyPath := filepath.Join(t.TempDir(), "copy.db")
+	remaining, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source string
+	for _, entry := range remaining {
+		if safeName.MatchString(entry.Name()) {
+			source = filepath.Join(backupDir, entry.Name())
+		}
+	}
+	if source == "" {
+		t.Fatal("no backup left to verify")
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(copyPath + suffix); !os.IsNotExist(err) {
+			t.Fatalf("Verify left %s behind: err=%v", copyPath+suffix, err)
+		}
+	}
+}
+
+func TestBackupLeavesNoTemporarySidecarsCaseCheckHelper(t *testing.T) {
+	for name, want := range map[string]bool{
+		".meta-gateway-20260714T120000Z-0123456789ab.db.tmp-shm": true,
+		".meta-gateway-20260714T120000Z-0123456789ab.db.tmp-wal": true,
+		"meta-gateway-20260714T120000Z-0123456789ab.db-shm":      true,
+		"meta-gateway-20260714T120000Z-0123456789ab.db-wal":      true,
+		".meta-gateway-20260714T120000Z-0123456789ab.db":         false,
+		".meta-gateway-bad.db.tmp-shm":                           false,
+		"meta-gateway-20260714T120000Z-0123456789ab.db":          false,
+	} {
+		if got := isTmpSidecar(name); got != want {
+			t.Fatalf("isTmpSidecar(%q)=%v want %v", name, got, want)
+		}
 	}
 }
 

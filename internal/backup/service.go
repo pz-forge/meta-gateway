@@ -89,6 +89,10 @@ func (s *Service) createLocked(ctx context.Context, started time.Time) (*store.B
 	temporary := filepath.Join(s.dir, "."+name+".tmp")
 	final := filepath.Join(s.dir, name)
 	defer os.Remove(temporary)
+	// The SQLite online backup opens the temporary path, so the driver can
+	// leave -wal/-shm/-journal companions behind. They are dotfiles that never
+	// match safeName, so nothing else would ever prune them.
+	defer func() { _ = removeTmpSidecars(temporary) }()
 	if err := onlineCopy(ctx, s.db.DB, temporary); err != nil {
 		record.Category = "snapshot"
 		_ = s.record(record, started)
@@ -220,6 +224,17 @@ func (s *Service) cleanupLocked() (int, error) {
 	}
 	var errs []error
 	removed := 0
+	for _, entry := range entries {
+		if !isTmpSidecar(entry.Name()) {
+			continue
+		}
+		removeErr := os.Remove(filepath.Join(s.dir, entry.Name()))
+		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove stale temp sidecar %s: %w", entry.Name(), removeErr))
+			continue
+		}
+		removed++
+	}
 	for name := range files {
 		if _, retained := keep[name]; retained {
 			continue
@@ -296,7 +311,9 @@ func Verify(path string) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("invalid backup file")
 	}
-	dsn, err := sqliteFileDSN(path, url.Values{"mode": []string{"ro"}})
+	// Backups are self-contained snapshots: verify them as immutable so a
+	// read-only open never creates -wal/-shm companions next to the file.
+	dsn, err := sqliteFileDSN(path, url.Values{"mode": []string{"ro"}, "immutable": []string{"1"}})
 	if err != nil {
 		return errors.New("invalid backup database")
 	}
@@ -325,6 +342,40 @@ func Verify(path string) error {
 		return errors.New("backup schema check failed")
 	}
 	return nil
+}
+
+// tmpSidecarSuffixes are the companion files SQLite can create while a
+// snapshot is being written to its temporary path.
+var tmpSidecarSuffixes = []string{"-wal", "-shm", "-journal"}
+
+// removeTmpSidecars deletes the companions of a temporary snapshot path. They
+// are dotfiles that never match safeName, so without this they would stay in
+// the backup directory forever.
+func removeTmpSidecars(path string) error {
+	var errs []error
+	for _, suffix := range tmpSidecarSuffixes {
+		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove %s%s: %w", filepath.Base(path), suffix, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// isTmpSidecar reports whether name is a SQLite companion file for a backup or
+// a temporary snapshot write, e.g. ".<name>.tmp-wal" or "<name>-shm".
+func isTmpSidecar(name string) bool {
+	base := strings.TrimPrefix(name, ".")
+	for _, suffix := range tmpSidecarSuffixes {
+		if !strings.HasSuffix(base, suffix) {
+			continue
+		}
+		base = strings.TrimSuffix(base, suffix)
+		if strings.HasSuffix(base, ".tmp") {
+			base = strings.TrimSuffix(base, ".tmp")
+		}
+		return safeName.MatchString(base)
+	}
+	return false
 }
 
 func ensureDirectory(path string) error {
@@ -375,6 +426,7 @@ func Restore(dataDir, backupDir, name string) (string, error) {
 	temporary := filepath.Join(dataDir, ".restore.tmp")
 	rollback := filepath.Join(dataDir, "meta-gateway.rollback-"+time.Now().UTC().Format("20060102T150405Z")+".db")
 	defer os.Remove(temporary)
+	defer func() { _ = removeTmpSidecars(temporary) }()
 	if err := copyExclusive(source, temporary); err != nil {
 		return "", errors.New("restore preparation failed")
 	}
