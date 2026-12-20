@@ -232,7 +232,7 @@
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
-| `Get` | `/admin/healthz` | — |
+| `Get` | `/admin/healthz` | healthz |
 
 ## /admin/jobs · 1 条
 
@@ -426,7 +426,7 @@
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
-| `Get` | `/admin/readyz` | — |
+| `Get` | `/admin/readyz` | readyz |
 
 ## /admin/redemption-codes · 3 条
 
