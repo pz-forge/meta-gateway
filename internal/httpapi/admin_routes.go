@@ -246,6 +246,15 @@ func (h *AdminHandler) listRouteMembers(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	route, err := h.db.Route.GetByID(routeID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if route == nil {
+		writeError(w, http.StatusNotFound, "route not found")
+		return
+	}
 	members, err := h.db.RouteMember.ListByRoute(routeID)
 	if err != nil {
 		writeStoreError(w, err)

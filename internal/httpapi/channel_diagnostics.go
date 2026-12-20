@@ -41,6 +41,15 @@ func (h *AdminHandler) channelDiagnostics(w http.ResponseWriter, r *http.Request
 	if days > 90 {
 		days = 90
 	}
+	channel, err := h.db.Channel.GetByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if channel == nil {
+		writeError(w, http.StatusNotFound, "channel not found")
+		return
+	}
 	models, err := h.db.ChannelModelDiagnostics(id, days)
 	if err != nil {
 		writeStoreError(w, err)

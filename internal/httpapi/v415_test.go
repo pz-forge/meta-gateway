@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -72,12 +73,16 @@ func TestResponseCacheHitWritesProxyLog(t *testing.T) {
 
 func TestChannelDiagnosticsEndpoint(t *testing.T) {
 	base, _, db := setupServerWithConfig(t, "http://127.0.0.1:1", nil)
+	chID, err := db.Channel.Create(&domain.Channel{Name: "diag-upstream", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
 	rows := []domain.ProxyLog{
-		{RequestID: "diag-1", ChannelID: 7, Model: "reason-a", Status: 502, ErrorBrief: "transport", ErrorDetail: "http2: timeout awaiting response headers"},
-		{RequestID: "diag-2", ChannelID: 7, Model: "reason-a", Status: 502, ErrorBrief: "stream_interrupted", ErrorDetail: "first byte timeout after 30s"},
-		{RequestID: "diag-3", ChannelID: 7, Model: "reason-a", Status: 200, Stream: true, FirstByteMs: 1200, TotalMs: 5000},
-		{RequestID: "diag-4", ChannelID: 7, Model: "reason-a", Status: 200, Stream: true, FirstByteMs: 32000, TotalMs: 90000},
-		{RequestID: "diag-5", ChannelID: 7, Model: "reason-a", Status: 200, LatencyMs: 8000, TotalMs: 8000},
+		{RequestID: "diag-1", ChannelID: chID, Model: "reason-a", Status: 502, ErrorBrief: "transport", ErrorDetail: "http2: timeout awaiting response headers"},
+		{RequestID: "diag-2", ChannelID: chID, Model: "reason-a", Status: 502, ErrorBrief: "stream_interrupted", ErrorDetail: "first byte timeout after 30s"},
+		{RequestID: "diag-3", ChannelID: chID, Model: "reason-a", Status: 200, Stream: true, FirstByteMs: 1200, TotalMs: 5000},
+		{RequestID: "diag-4", ChannelID: chID, Model: "reason-a", Status: 200, Stream: true, FirstByteMs: 32000, TotalMs: 90000},
+		{RequestID: "diag-5", ChannelID: chID, Model: "reason-a", Status: 200, LatencyMs: 8000, TotalMs: 8000},
 	}
 	for i := range rows {
 		if _, err := db.ProxyLog.Insert(&rows[i]); err != nil {
@@ -95,7 +100,7 @@ func TestChannelDiagnosticsEndpoint(t *testing.T) {
 	if _, err := db.Exec("UPDATE proxy_logs SET total_ms = 8000 WHERE request_id = 'diag-5'"); err != nil {
 		t.Fatal(err)
 	}
-	status, raw := adminGetV415(t, base+"/admin/channels/7/diagnostics?days=7")
+	status, raw := adminGetV415(t, fmt.Sprintf("%s/admin/channels/%d/diagnostics?days=7", base, chID))
 	if status != http.StatusOK {
 		t.Fatalf("diagnostics status=%d raw=%s", status, raw)
 	}
@@ -120,7 +125,7 @@ func TestChannelDiagnosticsEndpoint(t *testing.T) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		t.Fatalf("decode diagnostics: %v raw=%s", err, raw)
 	}
-	if resp.ChannelID != 7 || len(resp.Models) != 1 || resp.Models[0].Model != "reason-a" {
+	if resp.ChannelID != chID || len(resp.Models) != 1 || resp.Models[0].Model != "reason-a" {
 		t.Fatalf("diagnostics response = %+v", resp)
 	}
 	m := resp.Models[0]
