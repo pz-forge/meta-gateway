@@ -85,6 +85,23 @@ type Dependencies struct {
 // the encoder by response Content-Type, so this list is what excludes it.
 var compressedAdminTypes = []string{"application/json"}
 
+// headAsGet makes HEAD requests go through the GET route matching the same
+// path. chi has no built-in HEAD→GET fallback; middleware.GetHead looks ahead
+// for an explicit HEAD route with chi.Routes.Match, which a catch-all mALL
+// route (the plugin /v0/management style fallback r.Handle("/*", ...)) makes
+// match for every path, so it silently never triggers. Rewriting RouteMethod
+// unconditionally gives HEAD the same routing and auth as GET.
+func headAsGet(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			if rctx := chi.RouteContext(r.Context()); rctx != nil {
+				rctx.RouteMethod = http.MethodGet
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // New creates a fully wired chi.Router.
 func New(cfg *config.Config, db *store.DB, enc *crypto.Encrypter) http.Handler {
 	return NewWithDependencies(cfg, db, enc, Dependencies{})
@@ -213,11 +230,14 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	r.Use(corsMiddleware("/v1", cfg.CORSAllowedOrigins))
 	// chi matches the exact method a route was registered for, so HEAD requests
 	// (common for uptime monitors probing "/" or /console, and for HTTP clients
-	// that only want headers) would 404 on every GET-only route. GetHead
-	// re-dispatches HEAD to the matching GET handler; the handler's middleware
-	// still runs, so auth on /metrics, /admin and /v1 is unchanged and net/http
-	// discards the response body for HEAD.
-	r.Use(chimw.GetHead)
+	// that only want headers) would 404 on every GET-only route. headAsGet
+	// routes HEAD through the matching GET handler: the GET route's middlewares
+	// (auth on /metrics, /admin, /v1) still run and net/http discards the body.
+	// middleware.GetHead cannot be used here: the plugin catch-all route
+	// r.Handle("/*", forwardAPIPrefix) is method-agnostic, so GetHead's
+	// "does an explicit HEAD route exist?" probe always succeeds and it never
+	// rewrites anything (HEAD /, /landing, /metrics still 404'd in production).
+	r.Use(headAsGet)
 
 	healthz := func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
