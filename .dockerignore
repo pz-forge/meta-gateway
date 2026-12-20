@@ -1,0 +1,23 @@
+.git
+.github
+bin
+data
+.env
+*.db
+*.db-shm
+*.db-wal
+web/node_modules
+web/coverage
+docs/node_modules
+docs/.vitepress/dist
+docs/.vitepress/cache
+
+# Host binaries, logs, tool artifacts (keep the build context lean)
+*.exe
+*.log
+.workbuddy
+.tmp-*
+web/.impeccable
+web/.gitignore
+web/shots
+scripts
