@@ -74,6 +74,11 @@ var (
 	reMaxTokensAtMost   = regexp.MustCompile(`(?i)max_(?:completion_|output_)?tokens[^.\n]{0,80}?(?:at most|<=|no more than|maximum(?: allowed)?(?: is| of)?|max(?:imum)?\s*(?:is|of|:|=)?|最大(?:值)?(?:为|是)?|最多|不能超过|不得超过|上限(?:为|是)?)\s*[:：=]?\s*(\d{1,9})`)
 	reMaxTokensGreater  = regexp.MustCompile(`(?i)max_(?:completion_|output_)?tokens\s*[:=]?\s*\d+\s*>\s*(\d{1,9})`)
 	reOutputTokensLimit = regexp.MustCompile(`(?i)(?:maximum|max)\s+(?:allowed\s+)?(?:number\s+of\s+)?output\s+tokens(?:\s+for\s+this\s+model)?(?:\s+is)?\s*[:=]?\s*(\d{1,9})`)
+	// The ceiling can also sit in parentheses: "max_tokens (1048576) exceeds
+	// model's maximum output tokens (393216) for model deepseek-v4.1-flash".
+	// The "output" token is required on purpose so the requested value in
+	// "max_tokens (1048576)" is never mistaken for the limit.
+	reOutputTokensParen = regexp.MustCompile(`(?i)(?:max(?:imum)?(?:\s+allowed)?(?:\s+number\s+of)?\s+output[\s_]+tokens?|max_output_tokens)\s*[\(（]\s*(\d{1,9})\s*[\)）]`)
 	reZhOutputLimit     = regexp.MustCompile(`(?:最大输出|输出\s*token\s*上限|最大\s*token\s*数|最大token数)[^0-9]{0,12}(\d{1,9})`)
 )
 
@@ -87,7 +92,7 @@ func maxOutputTokensFromError(text string) int {
 	if !strings.Contains(lower, "token") && !strings.Contains(lower, "最大") {
 		return 0
 	}
-	candidates := []*regexp.Regexp{reMaxTokensAtMost, reMaxTokensGreater, reOutputTokensLimit, reZhOutputLimit}
+	candidates := []*regexp.Regexp{reMaxTokensAtMost, reMaxTokensGreater, reOutputTokensLimit, reOutputTokensParen, reZhOutputLimit}
 	for _, re := range candidates {
 		m := re.FindStringSubmatch(text)
 		if len(m) < 2 {

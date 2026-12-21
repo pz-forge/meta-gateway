@@ -17,6 +17,11 @@ func TestMaxOutputTokensFromError(t *testing.T) {
 		{"最大输出为 16384 tokens", 16384},
 		{"invalid request: temperature out of range", 0},
 		{"max_tokens must be at most 5", 0},
+		{`{"error":"max_tokens (1048576) exceeds model's maximum output tokens (393216) for model deepseek-v4.1-flash:1017 (ref: 6f0a)"}`, 393216},
+		{"max_output_tokens (65536) is the ceiling for this model", 65536},
+		{"maximum number of output tokens (4096)", 4096},
+		{"max output tokens（8192）", 8192},
+		{"max_tokens (1048576) exceeds the model limit", 0},
 	}
 	for _, tc := range cases {
 		if got := maxOutputTokensFromError(tc.text); got != tc.want {
@@ -87,6 +92,23 @@ func TestAdaptRequestParamsClampsAndRenames(t *testing.T) {
 	}
 	if _, ok := raw["max_completion_tokens"]; !ok {
 		t.Fatalf("max_completion_tokens missing after rename: %s", out)
+	}
+}
+
+func TestAdaptRequestParamsClampsParenthesizedOutputLimit(t *testing.T) {
+	body := []byte(`{"model":"m","messages":[],"max_tokens":1048576}`)
+	text := `{"error":"max_tokens (1048576) exceeds model's maximum output tokens (393216) for model deepseek-v4.1-flash:1017 (ref: 6f0a)"}`
+	out, actions := adaptRequestParams(body, text)
+	if len(actions) != 1 || actions[0] != "clamp:max_tokens=393216" {
+		t.Fatalf("actions=%v, want clamp:max_tokens=393216", actions)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(out, &obj); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	var clamped int
+	if err := json.Unmarshal(obj["max_tokens"], &clamped); err != nil || clamped != 393216 {
+		t.Fatalf("max_tokens=%s (%v), want 393216", obj["max_tokens"], err)
 	}
 }
 
