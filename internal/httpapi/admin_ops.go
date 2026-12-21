@@ -312,6 +312,15 @@ func (h *AdminHandler) deleteRedemptionCode(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// modelBlockItem decorates a stored block with the channel name and how long
+// it has been sitting, so operators can tell a fresh 404 from a stale one
+// without cross-referencing raw channel IDs by hand.
+type modelBlockItem struct {
+	store.ModelBlock
+	ChannelName string `json:"channel_name"`
+	AgeSeconds  int64  `json:"age_seconds"`
+}
+
 // listModelBlocks returns all channel × model not-found blacklist entries.
 func (h *AdminHandler) listModelBlocks(w http.ResponseWriter, r *http.Request) {
 	blocks, err := h.db.ListModelBlocks()
@@ -319,10 +328,28 @@ func (h *AdminHandler) listModelBlocks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "model blocks")
 		return
 	}
-	if blocks == nil {
-		blocks = []store.ModelBlock{}
+	names := make(map[int64]string)
+	if channels, cerr := h.db.Channel.List(); cerr == nil {
+		for _, channel := range channels {
+			names[channel.ID] = channel.Name
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": blocks})
+	now := time.Now()
+	items := make([]modelBlockItem, 0, len(blocks))
+	for _, block := range blocks {
+		age := int64(0)
+		if !block.CreatedAt.IsZero() {
+			if seconds := int64(now.Sub(block.CreatedAt).Seconds()); seconds > 0 {
+				age = seconds
+			}
+		}
+		items = append(items, modelBlockItem{
+			ModelBlock:  block,
+			ChannelName: names[block.ChannelID],
+			AgeSeconds:  age,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // deleteModelBlock clears one blacklist entry (?channel_id=&model=).
