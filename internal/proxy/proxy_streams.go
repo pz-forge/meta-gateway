@@ -332,11 +332,6 @@ func rewriteStreamFlag(body []byte, stream bool) ([]byte, bool) {
 	return out, true
 }
 
-// aggregateChatStream drains an OpenAI-shaped SSE stream and rebuilds the
-// equivalent non-streaming chat.completion JSON: delta fragments merge in
-// order (content, reasoning, tool-call arguments by index), the last
-// non-null finish_reason and usage frame win. Used by channels whose policy
-// forces a streaming upstream for non-streaming clients.
 // usageHasAnyCount reports whether a decoded usage object carries at least one
 // positive OpenAI-style token count. Zero-only objects are placeholders sent by
 // some upstreams and must not clobber real counts in the same stream.
@@ -349,6 +344,11 @@ func usageHasAnyCount(usage map[string]any) bool {
 	return false
 }
 
+// aggregateChatStream drains an OpenAI-shaped SSE stream and rebuilds the
+// equivalent non-streaming chat.completion JSON: delta fragments merge in
+// order (content, reasoning, tool-call arguments by index), the last
+// non-null finish_reason and usage frame win. Used by channels whose policy
+// forces a streaming upstream for non-streaming clients.
 func aggregateChatStream(body io.Reader) ([]byte, error) {
 	// Bounded like every other replayed body in the relay: a forced upstream
 	// stream is buffered whole, so an endless one must not grow unbounded.
@@ -537,7 +537,8 @@ func synthesizeStreamFromCompletion(completion []byte) ([]byte, error) {
 		Created any    `json:"created"`
 		Model   string `json:"model"`
 		Choices []struct {
-			Message map[string]any `json:"message"`
+			Message      map[string]any `json:"message"`
+			FinishReason any            `json:"finish_reason"`
 		} `json:"choices"`
 		Usage map[string]any `json:"usage"`
 	}
@@ -559,7 +560,34 @@ func synthesizeStreamFromCompletion(completion []byte) ([]byte, error) {
 		delta["reasoning_content"] = reasoning
 	}
 	if toolCalls, ok := message["tool_calls"]; ok {
-		delta["tool_calls"] = toolCalls
+		// A non-streaming message lists tool_calls without the streaming-only
+		// "index" field. SDKs accumulate streamed calls by index, so stamp a
+		// stable index on each entry (without mutating the decoded message).
+		if list, ok := toolCalls.([]any); ok {
+			indexed := make([]any, 0, len(list))
+			for i, item := range list {
+				call, ok := item.(map[string]any)
+				if !ok {
+					indexed = append(indexed, item)
+					continue
+				}
+				withIndex := make(map[string]any, len(call)+1)
+				for k, v := range call {
+					withIndex[k] = v
+				}
+				if _, exists := withIndex["index"]; !exists {
+					withIndex["index"] = i
+				}
+				indexed = append(indexed, withIndex)
+			}
+			delta["tool_calls"] = indexed
+		} else {
+			delta["tool_calls"] = toolCalls
+		}
+	}
+	finishReason := any("stop")
+	if reason, ok := parsed.Choices[0].FinishReason.(string); ok && reason != "" {
+		finishReason = reason
 	}
 	base := map[string]any{
 		"id": parsed.ID, "object": "chat.completion.chunk",
@@ -569,7 +597,7 @@ func synthesizeStreamFromCompletion(completion []byte) ([]byte, error) {
 	final := map[string]any{
 		"id": parsed.ID, "object": "chat.completion.chunk",
 		"created": parsed.Created, "model": parsed.Model,
-		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}},
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finishReason}},
 	}
 	if parsed.Usage != nil {
 		final["usage"] = parsed.Usage

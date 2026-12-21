@@ -32,6 +32,10 @@ func TestAdminReadMissingParentResourceReturn404(t *testing.T) {
 	if code != http.StatusNotFound || !strings.Contains(string(body), "unify batch not found") {
 		t.Fatalf("GET missing unify batch ops = %d %s", code, body)
 	}
+	code, body = adminDo(t, http.MethodPost, serverURL+"/admin/models/unify/batches/999999/undo", nil)
+	if code != http.StatusNotFound || !strings.Contains(string(body), "unify batch not found") {
+		t.Fatalf("POST undo missing unify batch = %d %s", code, body)
+	}
 	code, body = adminDo(t, http.MethodGet, serverURL+"/admin/proxy-logs/999999/body", nil)
 	if code != http.StatusNotFound || !strings.Contains(string(body), "proxy log not found") {
 		t.Fatalf("GET missing proxy log body = %d %s", code, body)

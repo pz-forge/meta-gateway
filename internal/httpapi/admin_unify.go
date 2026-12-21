@@ -765,6 +765,15 @@ func (h *AdminHandler) unifyUndo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	batch, err := h.db.GetUnifyBatch(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if batch == nil {
+		writeError(w, http.StatusNotFound, "unify batch not found")
+		return
+	}
 	if err := h.db.UndoBatch(id); err != nil {
 		var validation *store.UnifyValidationError
 		if errors.As(err, &validation) {

@@ -248,3 +248,49 @@ func TestAggregateChatStreamReusedToolIndex(t *testing.T) {
 		t.Fatalf("tool call 1 wrong: %+v", calls[1])
 	}
 }
+
+// TestSynthesizeStreamFromCompletionToolCalls verifies that a non-streaming
+// completion with parallel tool_calls produces stream frames that OpenAI SDKs
+// can accumulate: each tool call carries its array position as "index" and the
+// final frame preserves finish_reason instead of hardcoding "stop".
+func TestSynthesizeStreamFromCompletionToolCalls(t *testing.T) {
+	completion := []byte(`{"id":"c10","created":8,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}},{"id":"call_b","type":"function","function":{"name":"grep","arguments":"{\"q\":\"x\"}"}}]},"finish_reason":"tool_calls"}]}`)
+	raw, err := synthesizeStreamFromCompletion(completion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := strings.Split(strings.TrimSuffix(string(raw), "data: [DONE]\n\n"), "\n\n")
+	if len(frames) < 2 {
+		t.Fatalf("frame count=%d: %s", len(frames), raw)
+	}
+	var first, final struct {
+		Choices []struct {
+			Delta struct {
+				ToolCalls []struct {
+					Index    *int   `json:"index"`
+					ID       string `json:"id"`
+					Function struct {
+						Name string `json:"name"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"delta"`
+			FinishReason any `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[0], "data: ")), &first); err != nil {
+		t.Fatal(err)
+	}
+	calls := first.Choices[0].Delta.ToolCalls
+	if len(calls) != 2 || calls[0].Index == nil || *calls[0].Index != 0 || calls[1].Index == nil || *calls[1].Index != 1 {
+		t.Fatalf("tool call indexes wrong: %+v", calls)
+	}
+	if calls[0].ID != "call_a" || calls[1].Function.Name != "grep" {
+		t.Fatalf("tool call payload wrong: %+v", calls)
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[1], "data: ")), &final); err != nil {
+		t.Fatal(err)
+	}
+	if final.Choices[0].FinishReason != "tool_calls" {
+		t.Fatalf("finish_reason = %v, want tool_calls", final.Choices[0].FinishReason)
+	}
+}
