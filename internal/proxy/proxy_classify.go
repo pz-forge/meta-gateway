@@ -138,7 +138,10 @@ func isAccountLevelError(status int, text string) bool {
 	}
 	for _, marker := range []string{
 		"insufficient_quota", "insufficient quota", "insufficient_user_quota",
-		"insufficient balance", "quota exceeded", "quota_exceeded",
+		"insufficient balance", "insufficient account balance",
+		"insufficient credit", "insufficient funds", "out of credits",
+		"credit limit",
+		"quota exceeded", "quota_exceeded",
 		"exceeded your current quota", "billing hard limit",
 		"credit balance is too low", "余额不足", "额度不足", "额度已用尽",
 		"预扣费额度失败", "免费请求额度", "free request quota",
@@ -147,6 +150,15 @@ func isAccountLevelError(status int, text string) bool {
 		if strings.Contains(lower, marker) {
 			return true
 		}
+	}
+	// Word-order variants ("Insufficient account balance" — seen in production
+	// as a plain-text 403 from a new-api style upstream) are not covered by the
+	// fixed phrases above: an "insufficient" complaint paired with a
+	// balance/credit/funds/quota noun is the same dead-account signal.
+	if strings.Contains(lower, "insufficient") &&
+		(strings.Contains(lower, "balance") || strings.Contains(lower, "credit") ||
+			strings.Contains(lower, "funds") || strings.Contains(lower, "quota")) {
+		return true
 	}
 	return false
 }

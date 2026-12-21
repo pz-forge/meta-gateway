@@ -103,6 +103,8 @@ func classifyErrorBriefText(text string) string {
 		}},
 		{"account_error", []string{
 			"insufficient_quota", "insufficient quota", "quota exceeded", "credit balance",
+			"insufficient balance", "insufficient account balance", "insufficient credit",
+			"insufficient funds", "credit limit", "out of credits",
 			"billing", "余额不足", "额度已用完", "额度用完", "欠费",
 		}},
 		{"modality_rejected", []string{
