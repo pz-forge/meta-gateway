@@ -929,6 +929,9 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	adminHandler.SetRateLimitSource(proxyService)
 	adminHandler.SetMemberHealthClearer(proxyService)
 	adminHandler.SetModelCooldownSource(proxyService)
+	// Any admin write that changes routing/upstreams must also drop the exact
+	// response cache: entries are only valid for the routing that produced them.
+	adminHandler.SetResponseCacheInvalidator(func() { relayHandler.InvalidateResponseCache() })
 	if pluginService != nil {
 		// A router plugin's match_models make a model name reachable that has
 		// no route of its own ("auto"): list it so clients can discover it.

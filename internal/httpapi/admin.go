@@ -31,6 +31,12 @@ type AdminHandler struct {
 	// modelsCache is invalidated on route/channel writes so /v1/models never
 	// serves stale ids after admin changes.
 	modelsCache *modelsCache
+	// invalidateResponseCache drops the relay's exact-match response cache; the
+	// router wires it to the relay handler (nil when no cache is configured).
+	// Entries are only valid for the routing that produced them, and production
+	// keeps them for up to an hour, so a write that changes upstreams or models
+	// must not keep replaying the old answers.
+	invalidateResponseCache func()
 	// gcService drives scheduled + manual database maintenance (may be nil).
 	gcService *maintenance.GCService
 	// validateProxyURL validates a per-channel proxy URL against the outbound
@@ -78,6 +84,24 @@ func NewAdminHandler(db *store.DB, enc *crypto.Encrypter, selector *routing.Sele
 	}
 	h.sticky.Store(sticky)
 	return h
+}
+
+// SetResponseCacheInvalidator wires the relay handler's response-cache flush so
+// admin writes that change routing or upstream assignments also drop cached
+// answers (nil keeps cache contents untouched).
+func (h *AdminHandler) SetResponseCacheInvalidator(fn func()) {
+	h.invalidateResponseCache = fn
+}
+
+// invalidateRoutingCaches refreshes the /v1/models snapshot and drops cached
+// responses after a write that can change what an upstream would answer.
+func (h *AdminHandler) invalidateRoutingCaches() {
+	if h.modelsCache != nil {
+		h.modelsCache.Invalidate()
+	}
+	if h.invalidateResponseCache != nil {
+		h.invalidateResponseCache()
+	}
 }
 
 // SetProxyValidator wires the outbound-policy proxy URL validator (nil

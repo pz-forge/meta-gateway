@@ -63,7 +63,7 @@ func (h *AdminHandler) applyModelChanges(w http.ResponseWriter, r *http.Request)
 		writeModelChangeError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]int{"updated": updated})
 }
 
@@ -95,6 +95,6 @@ func (h *AdminHandler) applyModelDiscard(w http.ResponseWriter, r *http.Request)
 		writeModelChangeError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, result)
 }

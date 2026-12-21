@@ -513,6 +513,6 @@ func (h *AdminHandler) factoryReset(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }

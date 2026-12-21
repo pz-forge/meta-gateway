@@ -76,7 +76,7 @@ func (h *AdminHandler) createRoute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	// A model that was just routed should not need a manual catalog sync: the
 	// built-in classifier lands inline and the external indexes are consulted
 	// for this one model in the background. Neither can fail the create.
@@ -149,7 +149,7 @@ func (h *AdminHandler) autoMatchRouteMembers(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if added > 0 {
-		h.modelsCache.Invalidate()
+		h.invalidateRoutingCaches()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"added": added, "skipped": skipped})
 }
@@ -211,7 +211,7 @@ func (h *AdminHandler) updateRoute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	updated, err := h.db.Route.GetByID(id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -233,7 +233,7 @@ func (h *AdminHandler) deleteRoute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

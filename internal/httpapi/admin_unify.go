@@ -727,7 +727,7 @@ func (h *AdminHandler) unifyApply(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, UnifyApplyResult{
 		RoutesCreated:  outcome.RoutesCreated,
 		MembersCreated: outcome.MembersCreated,
@@ -783,7 +783,7 @@ func (h *AdminHandler) unifyUndo(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "undone"})
 }
 
@@ -803,7 +803,7 @@ func (h *AdminHandler) unifyRestoreRoute(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restored"})
 }
 

@@ -360,6 +360,20 @@ func (h *RelayHandler) handleClearResponseCache(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "cleared": cleared})
 }
 
+// InvalidateResponseCache drops every cached response after an admin write that
+// can change what an upstream would answer (channel, route, member, connection
+// or unify-batch edits). Cached entries are only valid for the routing that
+// produced them and production keeps them for up to an hour, so an operator who
+// just fixed a route would otherwise keep getting the old replies for identical
+// requests. Lifetime counters are left untouched. Safe to call on a handler
+// without a configured cache.
+func (h *RelayHandler) InvalidateResponseCache() int {
+	if h == nil || h.responseCache == nil {
+		return 0
+	}
+	return h.responseCache.clear()
+}
+
 // recordHit credits one direct cache replay along with the token usage the
 // cached response originally consumed.
 func (c *responseCache) recordHit(promptTokens, completionTokens int) {

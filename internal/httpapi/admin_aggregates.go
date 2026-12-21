@@ -274,7 +274,7 @@ func (h *AdminHandler) createAggregate(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	created, err := h.db.AggregateByID(aggID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -288,7 +288,7 @@ func (h *AdminHandler) createAggregate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			view.AutoMembersAdded = added
 			if added > 0 {
-				h.modelsCache.Invalidate()
+				h.invalidateRoutingCaches()
 			}
 		}
 	}
@@ -361,7 +361,7 @@ func (h *AdminHandler) updateAggregate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			view.AutoMembersAdded = added
 			if added > 0 {
-				h.modelsCache.Invalidate()
+				h.invalidateRoutingCaches()
 			}
 		}
 	}
@@ -406,7 +406,7 @@ func (h *AdminHandler) deleteAggregate(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

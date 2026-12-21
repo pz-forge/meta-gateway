@@ -62,7 +62,7 @@ func (h *AdminHandler) createChannel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	created, err := h.db.Channel.GetByID(id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -104,7 +104,7 @@ func (h *AdminHandler) duplicateChannel(w http.ResponseWriter, r *http.Request) 
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	created, err := h.db.Channel.GetByID(newID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -554,7 +554,7 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	updated, err := h.db.Channel.GetByID(id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -576,7 +576,7 @@ func (h *AdminHandler) deleteChannel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

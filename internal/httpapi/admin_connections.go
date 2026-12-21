@@ -155,7 +155,7 @@ func (h *AdminHandler) createConnection(w http.ResponseWriter, r *http.Request) 
 		writeStoreError(w, err)
 		return
 	}
-	h.modelsCache.Invalidate()
+	h.invalidateRoutingCaches()
 
 	channel, err := h.db.Channel.GetByID(channelID)
 	if err != nil {
@@ -182,7 +182,7 @@ func (h *AdminHandler) createConnection(w http.ResponseWriter, r *http.Request) 
 		adopted, adoptErrors = h.adoptChannelModels(channel.ID, channel.ModelsCSV)
 	}
 	if len(adopted) > 0 {
-		h.modelsCache.Invalidate()
+		h.invalidateRoutingCaches()
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"channel":           channel,
