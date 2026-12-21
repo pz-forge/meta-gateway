@@ -13,6 +13,7 @@ import (
 type channelDiagnosticsTotals struct {
 	Requests            int64 `json:"requests"`
 	Errors              int64 `json:"errors"`
+	RateLimited         int64 `json:"rate_limited"`
 	HeaderTimeouts      int64 `json:"header_timeouts"`
 	FirstByteTimeouts   int64 `json:"first_byte_timeouts"`
 	StreamInterruptions int64 `json:"stream_interruptions"`
@@ -62,6 +63,7 @@ func (h *AdminHandler) channelDiagnostics(w http.ResponseWriter, r *http.Request
 	for _, m := range models {
 		resp.Totals.Requests += m.Requests
 		resp.Totals.Errors += m.Errors
+		resp.Totals.RateLimited += m.RateLimited
 		resp.Totals.HeaderTimeouts += m.HeaderTimeouts
 		resp.Totals.FirstByteTimeouts += m.FirstByteTimeouts
 		resp.Totals.StreamInterruptions += m.StreamInterruptions

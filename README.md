@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 175 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 176 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.102.0 | **渠道诊断补 `rate_limited`：能把「上游在限流我们」和「上游真坏了」分开看**：`GET /admin/channels/{id}/diagnostics` 原来只分 header 超时 / 首字超时 / 流中断 / 空响应 / 总错误数；生产 6 小时内就有 58 条 `upstream_status_429` 与 6 条 524，运维在诊断卡里只看到 errors 涨，分不清是限流（该错峰/提额度）还是硬故障（该换渠道）。修复：`store.ChannelModelDiagnostics` 在错误统计里新增 `RateLimited` 计数（`status == 429 || error_brief == "upstream_status_429"`，仍计入 `errors`），HTTP 响应的 `models[]` 与 `totals` 同步带 `rate_limited` 字段；原有字段与过滤语义不变，纯读、无新路由。测试：`TestChannelDiagnosticsCountsRateLimited`（2×429 + 1×502 + 成功行）与 `TestChannelDiagnosticsExposeRateLimited`（HTTP 层 totals/models 断言） |
 | v4.101.0 | **`GET /admin/model-cooldowns` 补上 `channel_id` 与 `channel_name`：看到 `member_id` 冷却时不用再反查是哪条渠道**：v4.98.0 加的模型级冷却快照只回 `member_id`/`model`/`until`/`remaining_seconds`，`member_id` 是路由成员主键，运维看到「member 1351 的某模型冷却 600 秒」还得去路由成员表反查它挂在哪条渠道上，才能决定要不要手动清健康或换渠道。修复：`listModelCooldowns` 读取一次 `Channel.List()` 建 ID→名称映射，对每条按 `RouteMember.GetByID(member_id)` 补 `channel_id`（成员已删则为 0）与 `channel_name`（渠道已删则为空串），`h.db == nil` 的单元测试场景安全降级为 0/空串，过滤参数与空列表 `{"items":[]}` 语义不变。纯读接口、无新增路由。测试：新增 `TestListModelCooldownsIncludesChannelInfo`（真实库建渠道+路由+成员，断言 channel_id/channel_name） |
 | v4.100.0 | **`GET /admin/model-blocks` 补上 `channel_name` 与 `age_seconds`：不用再拿渠道 ID 对照、也能一眼看出一个 404 屏蔽压了多久**：模型×渠道 404 屏蔽（`channel_model_blocks`）只按 `MODEL_BLOCK_RETENTION_DAYS`（默认 7 天）到期清理，列表接口却只回 `channel_id`/`model`/`reason`——生产里就有一条 6 天前落下的 `channel 3 / deepseek-v4-pro-0813 (upstream_status_404)` 挂着，运维得先去别处查 channel_id 3 是谁，也没法直观判断是不是快到 7 天自然清理、还是该立刻手动解屏。修复：`listModelBlocks` 读取一次 `Channel.List()` 建 ID→名称映射，给每条补 `channel_name`（渠道已删则为空串，条目仍保留不做丢弃）和 `age_seconds`（由 `created_at` 现算，负值/零值归 0），空表仍返回 `{"items":[]}`。纯读接口、无新增路由（docsgen 无 diff）。测试：新增 `TestListModelBlocksEnrichesChannelNameAndAge`（正常渠道名 + 已删渠道空名 + 空表数组） |
 | v4.99.0 | **「Insufficient account balance」纯文本 403 没被认成账户级错误：同一个余额耗尽的渠道被连打 5 次、还不吃 30 分钟冷却**：生产日志实测（2026-12-21 02:01–03:20，`gemini-3-pro-image`，1.5 小时内 97 条 403 失败）：上游 new-api 风格网关返回 HTTP 403 + 纯文本 `Insufficient account balance`（无 JSON error.code），`isAccountLevelError` 的关键词表只有 `insufficient balance`（词序固定），配不上 `insufficient account balance`，于是被判成普通 `upstream_status_403`——同一个请求在该渠道上依次试了 5 个成员（attempt 3–7，全部失败）才轮到下一个渠道成功；该渠道也没进入 30 分钟账户级冷却，下一个请求继续重复这套 5 连撞。修复：`isAccountLevelError` 增加 `insufficient account balance`、`insufficient credit`、`insufficient funds`、`out of credits`、`credit limit` 关键词，并加一条词序兜底（`insufficient` + `balance`/`credit`/`funds`/`quota` 任一即判账户级）；`error_brief.go` 的 `classifyErrorBriefText` 同步补上这些词，日志标签从裸句子变成 `account_error`。误判风险低：`insufficient permissions` 之类不含余额/额度名词的短语不命中（有测试）。测试：`TestIsAccountLevelError` 增补 8 个用例，新增 `TestPlainTextInsufficientAccountBalanceFailsOverWithLongCooldown`（纯文本 403 分类 + error_brief 标签 + 只打一次就换渠道 + 成员进冷却） |

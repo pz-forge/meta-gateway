@@ -54,6 +54,37 @@ func TestChannelDiagnosticsIgnoresClientNoise(t *testing.T) {
 	}
 }
 
+// TestChannelDiagnosticsCountsRateLimited separates upstream 429 rate limiting
+// from hard errors so the diagnostics card can show how much of a channel's
+// failure count is just throttling.
+func TestChannelDiagnosticsCountsRateLimited(t *testing.T) {
+	db := openDiagTestDB(t)
+	seed := func(req string, status int, brief string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, model, status, completion_outcome, error_brief, created_at) VALUES (?, 79, 'rl-model', ?, 'failed', ?, datetime('now'))`, req, status, brief); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("r-429", 429, "upstream_status_429")
+	seed("r-429-b", 429, "")
+	seed("r-502", 502, "upstream_status_502")
+
+	items, err := db.ChannelModelDiagnostics(79, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d model rows, want 1", len(items))
+	}
+	it := items[0]
+	if it.Errors != 3 {
+		t.Fatalf("errors = %d, want 3", it.Errors)
+	}
+	if it.RateLimited != 2 {
+		t.Fatalf("rate_limited = %d, want 2", it.RateLimited)
+	}
+}
+
 // TestChannelDiagnosticsReadsNewestRows proves the sampling cap keeps the most
 // recent rows for a channel instead of the oldest: with the cap lowered to 3
 // and three older successes plus one fresh failure, the failure must still show

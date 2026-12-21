@@ -13,6 +13,7 @@ type ChannelModelDiagnostics struct {
 	Model               string `json:"model"`
 	Requests            int64  `json:"requests"`
 	Errors              int64  `json:"errors"`
+	RateLimited         int64  `json:"rate_limited"`
 	HeaderTimeouts      int64  `json:"header_timeouts"`
 	FirstByteTimeouts   int64  `json:"first_byte_timeouts"`
 	StreamInterruptions int64  `json:"stream_interruptions"`
@@ -81,6 +82,8 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 			// "stream_interrupted / context canceled" and must not be
 			// reported as an upstream interruption.
 			switch {
+			case status == 429 || brief == "upstream_status_429":
+				acc.item.RateLimited++
 			case brief == "transport" && isHeaderTimeoutDetail(detail):
 				acc.item.HeaderTimeouts++
 			case brief == "stream_interrupted" && strings.Contains(strings.ToLower(detail), "first byte timeout"):
