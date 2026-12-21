@@ -73,6 +73,30 @@ func (s *Service) recordAccountError(req Request, channelID int64, model string,
 	s.observeError(channelID, model)
 }
 
+// recordChannelRateLimit cools every route member of the channel (all routes,
+// not just the row the request hit) after an upstream 429 whose body names a
+// rate-limit window ("您已达到请求数限制：1分钟内最多请求10次"). That throttle
+// lives on the upstream key/account every model the channel serves shares, so
+// cooling only the hit member left its siblings eligible: the same request
+// then walked them into the same 429 (production: channel 3 answered 429
+// three times inside one request) and the next request repeated it. Like
+// recordAccountError it skips the channel consecutive-failure tally on
+// purpose — a client burst hitting the upstream's own RPM limit is not a
+// broken channel and must not drive it toward auto-disable; the cooldown
+// simply re-opens when the upstream's window resets.
+func (s *Service) recordChannelRateLimit(req Request, channelID int64, model string, cooldown time.Duration, category string) {
+	if req.Probe || req.Diagnostic {
+		return
+	}
+	if !s.faultProtectionEnabled.Load() {
+		return
+	}
+	if _, err := s.db.RouteMember.CoolByChannel(channelID, s.now(), cooldown, category); err != nil {
+		log.Printf("proxy: record rate limit channel_id=%d: %v", channelID, err)
+	}
+	s.observeError(channelID, model)
+}
+
 // transportPenalty implements the jitter exemption for transport failures
 // (connection refused, TLS, timeouts): the FIRST failure of a consecutive
 // streak earns no member cooldown, while a repeat inside the same streak

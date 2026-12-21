@@ -349,6 +349,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// behave differently. The failover tail then retires only the member and
 		// keeps the fallback walk on this channel instead of leaving it entirely.
 		memberScopedFailure := false
+		// rateLimitedChannel marks a 429 that names a rate-limit window in its
+		// message ("1分钟内最多请求10次"): that throttle sits on the upstream
+		// key/account every route member of the channel shares, not on this
+		// one variant. The failover tail then leaves the channel for the rest
+		// of the request instead of walking its siblings into the same 429.
+		rateLimitedChannel := false
 		// responsesPassthroughFallback state: whether the Responses→chat
 		// fallback already ran for this attempt, and the category label attached
 		// when the translated retry succeeds.
@@ -1262,8 +1268,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					if streamErrorFrameFound {
 						text = streamErrorFrameMessage
 					}
-					if hint := retryHintFromText(text); hint > penalty {
-						penalty = hint
+					if hint := retryHintFromText(text); hint > 0 {
+						if hint > penalty {
+							penalty = hint
+						}
+						// The upstream named its own request-count window
+						// ("您已达到请求数限制：1分钟内最多请求10次"): the throttle is
+						// on the shared upstream key/account, so every member on
+						// this channel would answer 429 the same way right now.
+						rateLimitedChannel = true
 					}
 				}
 				if category == "account_error" {
@@ -1301,6 +1314,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					// tally so recoverable quota exhaustion cannot auto-disable
 					// the channel.
 					s.recordAccountError(req, candidate.Channel.ID, req.UpstreamModel, penalty, category)
+				} else if rateLimitedChannel {
+					// A 429 whose message names a rate-limit window is the shared
+					// upstream key being throttled, not this one variant failing:
+					// cool every route member of the channel and skip the
+					// consecutive-failure tally so a client burst that trips the
+					// upstream's own RPM limit cannot auto-disable the channel.
+					s.recordChannelRateLimit(req, candidate.Channel.ID, req.UpstreamModel, penalty, category)
 				} else {
 					countChannel := true
 					if exhaustFailover {
@@ -1332,6 +1352,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// Account-level failure (quota/balance/link/suspension) is
 				// channel-wide: every model served by this channel shares the
 				// account, so exclude the whole channel, not just this member.
+				memberScopedFailure = false
+			case rateLimitedChannel && !modelScoped:
+				// The 429 named the upstream's own rate-limit window: the shared
+				// key/account is throttled, so the channel's sibling variants
+				// would answer 429 too. Leave the channel for the rest of this
+				// request instead of burning siblings into the same throttle.
 				memberScopedFailure = false
 			case category == "stream_interrupted", category == "stream_error_frame":
 				memberScopedFailure = true
@@ -1417,7 +1443,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		}
 
 	nextCandidate:
-		if exhaustFailover && !memberScopedFailure && !exhaustFailoverChannelWide(result, category) {
+		if exhaustFailover && !memberScopedFailure && !rateLimitedChannel && !exhaustFailoverChannelWide(result, category) {
 			// Exhausted walk: only truly channel-wide failures (connection phase,
 			// 401, account_error, probe block) retire the whole site. Everything
 			// else — 429/5xx/403, attempt timeouts, mid-stream deaths, empty
