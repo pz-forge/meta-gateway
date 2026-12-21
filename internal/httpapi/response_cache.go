@@ -29,7 +29,8 @@ import (
 // data:
 //   - exact body match (SHA-256 over path + body), no fuzzy/semantic matching;
 //   - only non-streaming 2xx JSON responses that fit under maxBody;
-//   - only requests that ask for deterministic output (temperature absent or 0);
+//   - only requests that ask for deterministic output (temperature absent or 0,
+//     top_p absent/1, top_k absent/0);
 //   - only the text surfaces (chat/completions/completions/embeddings/
 //     responses/messages), never images/audio or count_tokens;
 //   - opted in per request with X-Meta-Cache-Control: <seconds>, or globally
@@ -658,7 +659,8 @@ const (
 
 // responseCacheDecision decides whether this request may use the cache and for
 // how long. It returns 0 plus a skip reason for "do not cache": path (relay
-// surface is not cacheable), sampling (temperature > 0 unless allowSampling),
+// surface is not cacheable), sampling (temperature > 0, top_p in (0,1) or
+// top_k > 0 unless allowSampling),
 // invalid (unparseable body or bad X-Meta-Cache-Control value) or no_store
 // (explicit X-Meta-Cache-Control: no-store/no-cache). An empty reason with a
 // zero TTL means the deployment default itself is off and the request opted
@@ -690,17 +692,32 @@ func responseCacheDecision(header http.Header, openAIPath string, body []byte, d
 	return time.Duration(seconds) * time.Second, ""
 }
 
-// requestSampling parses temperature (sampling when > 0) and reports whether the body was valid
-// JSON. An unparseable body reports (true, false) so callers treat it as
-// uncacheable without claiming it asked for sampling.
+// requestSampling parses the top-level sampling knobs (temperature > 0, top_p
+// strictly between 0 and 1, top_k > 0) and reports whether the body was valid
+// JSON. A request that samples through top_p/top_k without a temperature is
+// still non-deterministic, so with allowSampling=false it must skip the cache
+// instead of replaying one sampled answer for the whole TTL. An unparseable
+// body reports (true, false) so callers treat it as uncacheable without
+// claiming it asked for sampling.
 func requestSampling(body []byte) (sampling bool, parsed bool) {
 	var probe struct {
 		Temperature *float64 `json:"temperature"`
+		TopP        *float64 `json:"top_p"`
+		TopK        *float64 `json:"top_k"`
 	}
 	if err := json.Unmarshal(body, &probe); err != nil {
 		return true, false
 	}
-	return probe.Temperature != nil && *probe.Temperature > 0, true
+	if probe.Temperature != nil && *probe.Temperature > 0 {
+		return true, true
+	}
+	if probe.TopP != nil && *probe.TopP > 0 && *probe.TopP < 1 {
+		return true, true
+	}
+	if probe.TopK != nil && *probe.TopK > 0 {
+		return true, true
+	}
+	return false, true
 }
 
 // cacheCaptureWriter buffers the response body while it streams through to the
