@@ -135,6 +135,11 @@ func (h *RelayHandler) SetResponseCache(defaultTTL time.Duration, maxEntries int
 	h.responseCache = newResponseCache(defaultTTL, maxEntries, maxBodyBytes)
 	h.responseCache.coalesce = coalesce
 	h.responseCache.allowSampling = allowSampling
+	// Keep the lifetime counters (hits, misses, tokens saved) across restarts;
+	// the cached responses themselves stay in memory by design.
+	if h.db != nil {
+		h.responseCache.attachPersistence(h.db)
+	}
 }
 
 func NewRelayHandler(db *store.DB, service RelayProxy, modelLimiter *ratelimit.Limiter, groupLimiter *groupRateLimiter, modelsCache *modelsCache) *RelayHandler {

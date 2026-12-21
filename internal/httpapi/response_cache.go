@@ -16,6 +16,7 @@ import (
 
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/proxy"
+	"github.com/lan/meta-gateway/internal/store"
 )
 
 // responseCache is an in-memory, exact-match response cache for non-streaming
@@ -56,8 +57,10 @@ type responseCache struct {
 	// cache-eligible requests that had to call upstream. saved* accumulates
 	// the token usage the cached response originally billed to upstream, i.e.
 	// an estimate of what a hit/coalesced replay avoided. skipped* explains why
-	// requests bypassed the cache. All reset on process restart; startedAt
-	// records when this generation of counters began.
+	// requests bypassed the cache. When a persistence sink is attached these
+	// accumulate across restarts (loaded on startup, flushed periodically);
+	// startedAt still records when this generation of counters began, while
+	// persistedSince records when the cumulative window started.
 	hits                  uint64
 	coalesced             uint64
 	misses                uint64
@@ -68,6 +71,130 @@ type responseCache struct {
 	skippedNoStore        uint64
 	skippedInvalid        uint64
 	startedAt             time.Time
+	// persistSince is when the cumulative window began; sink/lastSaved back the
+	// optional durability of the counters above (entries stay in memory).
+	persistSince time.Time
+	sink         responseCacheTotalsSink
+	lastSaved    store.ResponseCacheTotals
+	flushMu      sync.Mutex
+}
+
+// responseCacheTotalsSink is the slice of the store the cache needs to keep its
+// lifetime counters across restarts. *store.DB satisfies it.
+type responseCacheTotalsSink interface {
+	LoadResponseCacheTotals() (store.ResponseCacheTotals, bool, error)
+	SaveResponseCacheTotals(store.ResponseCacheTotals) error
+}
+
+// responseCacheTotalsFlushInterval is how often dirty counters are written
+// back; the graceful shutdown path also flushes once.
+const responseCacheTotalsFlushInterval = 15 * time.Second
+
+// attachPersistence folds the cumulative counters written by previous
+// generations into this cache and starts a background flusher. Cached entries
+// stay in memory on purpose: a restart is also a cache flush.
+func (c *responseCache) attachPersistence(sink responseCacheTotalsSink) {
+	if c == nil || sink == nil {
+		return
+	}
+	c.mu.Lock()
+	c.sink = sink
+	c.mu.Unlock()
+	totals, found, err := sink.LoadResponseCacheTotals()
+	if err != nil {
+		log.Printf("proxy: response cache totals load failed: %v", err)
+	}
+	c.mu.Lock()
+	c.persistSince = time.Now().UTC()
+	if found {
+		c.hits += uint64(maxInt64(totals.Hits, 0))
+		c.coalesced += uint64(maxInt64(totals.Coalesced, 0))
+		c.misses += uint64(maxInt64(totals.Misses, 0))
+		c.savedPromptTokens += uint64(maxInt64(totals.SavedPromptTokens, 0))
+		c.savedCompletionTokens += uint64(maxInt64(totals.SavedCompletionTokens, 0))
+		c.skippedPath += uint64(maxInt64(totals.SkippedPath, 0))
+		c.skippedSampling += uint64(maxInt64(totals.SkippedSampling, 0))
+		c.skippedNoStore += uint64(maxInt64(totals.SkippedNoStore, 0))
+		c.skippedInvalid += uint64(maxInt64(totals.SkippedInvalid, 0))
+		if !totals.Since.IsZero() {
+			c.persistSince = totals.Since
+		}
+	}
+	c.lastSaved = c.totalsLocked()
+	c.mu.Unlock()
+
+	stopCh := make(chan struct{})
+	RegisterStopper(func() {
+		close(stopCh)
+		c.flushTotals()
+	})
+	go func() {
+		ticker := time.NewTicker(responseCacheTotalsFlushInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				c.flushTotals()
+			case <-stopCh:
+				return
+			}
+		}
+	}()
+}
+
+// totalsLocked snapshots the counters in their persisted shape. Callers must
+// hold c.mu.
+func (c *responseCache) totalsLocked() store.ResponseCacheTotals {
+	return store.ResponseCacheTotals{
+		Hits:                  int64(c.hits),
+		Coalesced:             int64(c.coalesced),
+		Misses:                int64(c.misses),
+		SavedPromptTokens:     int64(c.savedPromptTokens),
+		SavedCompletionTokens: int64(c.savedCompletionTokens),
+		SkippedPath:           int64(c.skippedPath),
+		SkippedSampling:       int64(c.skippedSampling),
+		SkippedNoStore:        int64(c.skippedNoStore),
+		SkippedInvalid:        int64(c.skippedInvalid),
+		Since:                 c.persistSince,
+	}
+}
+
+func sameResponseCacheTotals(a, b store.ResponseCacheTotals) bool {
+	return a.Hits == b.Hits &&
+		a.Coalesced == b.Coalesced &&
+		a.Misses == b.Misses &&
+		a.SavedPromptTokens == b.SavedPromptTokens &&
+		a.SavedCompletionTokens == b.SavedCompletionTokens &&
+		a.SkippedPath == b.SkippedPath &&
+		a.SkippedSampling == b.SkippedSampling &&
+		a.SkippedNoStore == b.SkippedNoStore &&
+		a.SkippedInvalid == b.SkippedInvalid &&
+		a.Since.Equal(b.Since)
+}
+
+// flushTotals writes the counters back when they changed since the last flush.
+func (c *responseCache) flushTotals() {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+	c.mu.Lock()
+	sink := c.sink
+	if sink == nil {
+		c.mu.Unlock()
+		return
+	}
+	totals := c.totalsLocked()
+	unchanged := sameResponseCacheTotals(totals, c.lastSaved)
+	c.mu.Unlock()
+	if unchanged {
+		return
+	}
+	if err := sink.SaveResponseCacheTotals(totals); err != nil {
+		log.Printf("proxy: response cache totals save failed: %v", err)
+		return
+	}
+	c.mu.Lock()
+	c.lastSaved = totals
+	c.mu.Unlock()
 }
 
 // inflightCall is one leader's in-progress upstream call that concurrent
@@ -303,6 +430,7 @@ type responseCacheStats struct {
 	SavedTotalTokens      uint64  `json:"saved_total_tokens"`
 	AllowSampling         bool    `json:"allow_sampling"`
 	StartedAt             string  `json:"started_at,omitempty"`
+	Since                 string  `json:"since,omitempty"`
 	SkippedPath           uint64  `json:"skipped_path"`
 	SkippedSampling       uint64  `json:"skipped_sampling"`
 	SkippedNoStore        uint64  `json:"skipped_no_store"`
@@ -321,6 +449,10 @@ func (c *responseCache) snapshot() responseCacheStats {
 	if !c.startedAt.IsZero() {
 		started = c.startedAt.UTC().Format(time.RFC3339)
 	}
+	since := ""
+	if !c.persistSince.IsZero() {
+		since = c.persistSince.UTC().Format(time.RFC3339)
+	}
 	return responseCacheStats{
 		Enabled:               true,
 		Entries:               len(c.entries),
@@ -334,6 +466,7 @@ func (c *responseCache) snapshot() responseCacheStats {
 		SavedTotalTokens:      c.savedPromptTokens + c.savedCompletionTokens,
 		AllowSampling:         c.allowSampling,
 		StartedAt:             started,
+		Since:                 since,
 		SkippedPath:           c.skippedPath,
 		SkippedSampling:       c.skippedSampling,
 		SkippedNoStore:        c.skippedNoStore,
