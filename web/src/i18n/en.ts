@@ -809,6 +809,7 @@ export const en: Dict = {
   "status.credential_unavailable": "Key unavailable",
   "status.upstream_failure": "Unreachable (network error)",
   "status.upstream_status": "Unreachable (upstream HTTP error)",
+  "status.upstream_status_code": "Unreachable (upstream HTTP {code})",
   "status.invalid_base_url": "Invalid base URL",
   "status.blocked": "Configuration blocked",
   "status.unverified": "Models not synced",

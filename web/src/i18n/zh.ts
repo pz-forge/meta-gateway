@@ -743,6 +743,7 @@ export const zh: Dict = {
   "status.credential_unavailable": "密钥不可用",
   "status.upstream_failure": "不可达（网络错误）",
   "status.upstream_status": "不可达（上游 HTTP 错误）",
+  "status.upstream_status_code": "不可达（上游 HTTP {code}）",
   "status.invalid_base_url": "Base URL 无效",
   "status.blocked": "配置不可用",
   "status.unverified": "未同步模型",

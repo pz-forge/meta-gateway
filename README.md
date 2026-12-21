@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 176 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 177 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.103.0 | **探测失败不再只写 `upstream_status`：把上游 HTTP 状态码留下来**：渠道探测（`/v1/models`）和新建渠道的模型预检失败时，`categoryForListError` 除 401/403 的凭据特判外一律归类成 `upstream_status`，真正的状态码被丢掉——生产里渠道 26「0910公益站」的 `last_probe_error` 就只有 `upstream_status`，控制台和「渠道可用性过低」告警都看不出是 404（路径/模型不存在）、429（被限流）还是 Cloudflare 的 521/522（源站挂了），只能 SSH 进容器翻日志。修复：其余 HTTP 状态保留状态码（`upstream_status_404` / `_429` / `_521`），401/403 与网络层错误的分类完全不变；新分类会同时进入 `channels.last_probe_error`、health 历史、`job_runs` 的 sweep 失败摘要与告警正文。控制台 `statusLabel` 增加 `upstream_status_<code>` 的兜底渲染（中英各加一条 `status.upstream_status_code`），显示「不可达（上游 HTTP 502）」而不是裸 token。测试：`TestCategoryForListErrorKeepsStatusCodes`（404/429/521/401/403/无状态码/transport/非 adapter 共 8 例），前端 `tsc` 与 635 个 vitest 用例全绿 |
 | v4.102.0 | **渠道诊断补 `rate_limited`：能把「上游在限流我们」和「上游真坏了」分开看**：`GET /admin/channels/{id}/diagnostics` 原来只分 header 超时 / 首字超时 / 流中断 / 空响应 / 总错误数；生产 6 小时内就有 58 条 `upstream_status_429` 与 6 条 524，运维在诊断卡里只看到 errors 涨，分不清是限流（该错峰/提额度）还是硬故障（该换渠道）。修复：`store.ChannelModelDiagnostics` 在错误统计里新增 `RateLimited` 计数（`status == 429 || error_brief == "upstream_status_429"`，仍计入 `errors`），HTTP 响应的 `models[]` 与 `totals` 同步带 `rate_limited` 字段；原有字段与过滤语义不变，纯读、无新路由。测试：`TestChannelDiagnosticsCountsRateLimited`（2×429 + 1×502 + 成功行）与 `TestChannelDiagnosticsExposeRateLimited`（HTTP 层 totals/models 断言） |
 | v4.101.0 | **`GET /admin/model-cooldowns` 补上 `channel_id` 与 `channel_name`：看到 `member_id` 冷却时不用再反查是哪条渠道**：v4.98.0 加的模型级冷却快照只回 `member_id`/`model`/`until`/`remaining_seconds`，`member_id` 是路由成员主键，运维看到「member 1351 的某模型冷却 600 秒」还得去路由成员表反查它挂在哪条渠道上，才能决定要不要手动清健康或换渠道。修复：`listModelCooldowns` 读取一次 `Channel.List()` 建 ID→名称映射，对每条按 `RouteMember.GetByID(member_id)` 补 `channel_id`（成员已删则为 0）与 `channel_name`（渠道已删则为空串），`h.db == nil` 的单元测试场景安全降级为 0/空串，过滤参数与空列表 `{"items":[]}` 语义不变。纯读接口、无新增路由。测试：新增 `TestListModelCooldownsIncludesChannelInfo`（真实库建渠道+路由+成员，断言 channel_id/channel_name） |
 | v4.100.0 | **`GET /admin/model-blocks` 补上 `channel_name` 与 `age_seconds`：不用再拿渠道 ID 对照、也能一眼看出一个 404 屏蔽压了多久**：模型×渠道 404 屏蔽（`channel_model_blocks`）只按 `MODEL_BLOCK_RETENTION_DAYS`（默认 7 天）到期清理，列表接口却只回 `channel_id`/`model`/`reason`——生产里就有一条 6 天前落下的 `channel 3 / deepseek-v4-pro-0813 (upstream_status_404)` 挂着，运维得先去别处查 channel_id 3 是谁，也没法直观判断是不是快到 7 天自然清理、还是该立刻手动解屏。修复：`listModelBlocks` 读取一次 `Channel.List()` 建 ID→名称映射，给每条补 `channel_name`（渠道已删则为空串，条目仍保留不做丢弃）和 `age_seconds`（由 `created_at` 现算，负值/零值归 0），空表仍返回 `{"items":[]}`。纯读接口、无新增路由（docsgen 无 diff）。测试：新增 `TestListModelBlocksEnrichesChannelNameAndAge`（正常渠道名 + 已删渠道空名 + 空表数组） |

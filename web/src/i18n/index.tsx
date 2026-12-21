@@ -52,7 +52,12 @@ function statusLabel(locale: Locale, value: string | boolean): string {
   const normalized = String(value).toLowerCase();
   const mapped =
     dictionaries[locale][`status.${normalized}`] ?? dictionaries.en[`status.${normalized}`];
-  return mapped ?? String(value);
+  if (mapped) return mapped;
+  // Probe failures now keep the upstream HTTP status ("upstream_status_502");
+  // show it inside the same sentence instead of leaking the raw token.
+  const withCode = /^upstream_status_(\d{3})$/.exec(normalized);
+  if (withCode) return translate(locale, "status.upstream_status_code", { code: withCode[1] ?? "" });
+  return String(value);
 }
 
 interface I18nValue {

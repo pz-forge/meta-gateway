@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -118,6 +119,14 @@ func categoryForListError(listErr error, credentialKind string) string {
 		} else {
 			category = domain.CategoryUpstreamUnauthorized
 		}
+		return category
+	}
+	// Any other HTTP status keeps its code. "upstream_status" alone cannot tell a
+	// 404 from a 429 or a Cloudflare 521: the channel card, the health history and
+	// the availability alert all show this string, and the operator had to read
+	// the container logs to learn which one it was.
+	if adapterErr.Kind == adapters.ErrorStatus && adapterErr.Status > 0 {
+		category = fmt.Sprintf("%s_%d", category, adapterErr.Status)
 	}
 	return category
 }
