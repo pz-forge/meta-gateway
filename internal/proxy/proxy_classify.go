@@ -496,6 +496,16 @@ func isConnectionPhaseTransportError(err error) bool {
 	return strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") || strings.Contains(lower, "proxyconnect")
 }
 
+// isGatewayTimeoutStatus reports whether an HTTP status is a gateway-side
+// "the upstream took too long" signal: 504, 522 (Cloudflare connection
+// timeout) or 524 (Cloudflare "origin timed out after N seconds"). The
+// upstream already burned the full attempt window before answering, so a
+// sibling variant on the same channel sits behind the same origin and would
+// burn it again.
+func isGatewayTimeoutStatus(status int) bool {
+	return status == http.StatusGatewayTimeout || status == 522 || status == 524
+}
+
 // exhaustFailoverChannelWide reports whether a failure in exhausted-walk mode
 // speaks for the entire channel rather than just the member (channel × real
 // model) that failed: an account-level error, the anti-probe block, a 401 auth
@@ -512,7 +522,13 @@ func exhaustFailoverChannelWide(result *relay.Result, category string) bool {
 		return false
 	}
 	if result.Err == nil {
-		return result.StatusCode == http.StatusUnauthorized
+		if result.StatusCode == http.StatusUnauthorized {
+			return true
+		}
+		// A gateway timeout means the origin already consumed the entire
+		// attempt window: every sibling on the channel points at the same
+		// origin, so retire the whole site instead of paying the window again.
+		return isGatewayTimeoutStatus(result.StatusCode)
 	}
 	return category == "transport" && isConnectionPhaseTransportError(result.Err)
 }

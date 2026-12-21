@@ -1368,6 +1368,16 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// tool-call translation failure: retire only this member so a
 				// sibling variant on the channel can still answer.
 				memberScopedFailure = true
+			case result.Err == nil && isGatewayTimeoutStatus(result.StatusCode):
+				// A gateway timeout (524/522/504) means the origin already sat on
+				// the whole attempt window (observed 125s) before answering: the
+				// channel's sibling variants sit behind the same origin and burn
+				// the same window (production: 4×524 on one channel inside one
+				// request, ~8 minutes before the walk reached a channel that
+				// answered in seconds). Retire the whole channel for the rest of
+				// this request so the walk moves to another site (or the route's
+				// fallback models) instead of paying the same window again.
+				memberScopedFailure = false
 			case result.Err == nil && result.StatusCode >= 400 &&
 				result.StatusCode != http.StatusUnauthorized && result.StatusCode != http.StatusForbidden:
 				memberScopedFailure = true
