@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"log"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -131,6 +133,52 @@ func (s *Service) clearMemberModelCooldowns(memberID int64) {
 			delete(s.modelCooldowns, key)
 		}
 	}
+}
+
+// ModelCooldownSnapshot is one model-scoped cooldown that is still active.
+type ModelCooldownSnapshot struct {
+	MemberID         int64     `json:"member_id"`
+	Model            string    `json:"model"`
+	Until            time.Time `json:"until"`
+	RemainingSeconds int       `json:"remaining_seconds"`
+}
+
+// ModelCooldowns returns the model-scoped cooldowns that are still active at
+// "now", longest remaining first. A model outage parks only the failing
+// member×model pair, and until now that parking was visible only in relay logs:
+// the console showed the member as healthy while requests kept skipping it for
+// that model. Expired entries are dropped on the way out.
+func (s *Service) ModelCooldowns() []ModelCooldownSnapshot {
+	if s == nil {
+		return []ModelCooldownSnapshot{}
+	}
+	now := s.now()
+	s.paramMu.Lock()
+	out := make([]ModelCooldownSnapshot, 0, len(s.modelCooldowns))
+	for key, until := range s.modelCooldowns {
+		remaining := until.Sub(now)
+		if remaining <= 0 {
+			delete(s.modelCooldowns, key)
+			continue
+		}
+		out = append(out, ModelCooldownSnapshot{
+			MemberID:         key.MemberID,
+			Model:            key.Model,
+			Until:            until.UTC(),
+			RemainingSeconds: int(math.Ceil(remaining.Seconds())),
+		})
+	}
+	s.paramMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RemainingSeconds != out[j].RemainingSeconds {
+			return out[i].RemainingSeconds > out[j].RemainingSeconds
+		}
+		if out[i].MemberID != out[j].MemberID {
+			return out[i].MemberID < out[j].MemberID
+		}
+		return out[i].Model < out[j].Model
+	})
+	return out
 }
 
 // maxOutputTokensFor returns the learned output-token ceiling for a model (0 =

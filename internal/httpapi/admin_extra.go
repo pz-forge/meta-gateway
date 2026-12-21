@@ -34,6 +34,14 @@ type MemberHealthClearer interface {
 	ClearMemberRuntime(memberID, channelID int64, accountError bool)
 }
 
+// ModelCooldownSource lists the relay's active model-scoped cooldowns.
+type ModelCooldownSource interface {
+	ModelCooldowns() []proxy.ModelCooldownSnapshot
+}
+
+// SetModelCooldownSource wires the model cooldown source for the admin API.
+func (h *AdminHandler) SetModelCooldownSource(src ModelCooldownSource) { h.modelCooldownSource = src }
+
 // SetReplayProxy wires the relay service for the admin replay endpoint.
 func (h *AdminHandler) SetReplayProxy(p ReplayProxy) { h.replayProxy = p }
 
@@ -242,6 +250,41 @@ func (h *AdminHandler) listRateLimits(w http.ResponseWriter, r *http.Request) {
 		filtered := items[:0]
 		for _, item := range items {
 			if item.ChannelID == id {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// listModelCooldowns returns the relay's active model-scoped cooldowns
+// (member×model parking after an upstream "no available channel" style failure).
+// Without it that parking was visible only in relay logs, so the console showed
+// a healthy member while requests kept skipping it for one model.
+func (h *AdminHandler) listModelCooldowns(w http.ResponseWriter, r *http.Request) {
+	items := []proxy.ModelCooldownSnapshot{}
+	if h.modelCooldownSource != nil {
+		items = h.modelCooldownSource.ModelCooldowns()
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("member_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			writeError(w, http.StatusBadRequest, "member_id must be a positive integer")
+			return
+		}
+		filtered := make([]proxy.ModelCooldownSnapshot, 0, len(items))
+		for _, item := range items {
+			if item.MemberID == id {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+	if model := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("model"))); model != "" {
+		filtered := make([]proxy.ModelCooldownSnapshot, 0, len(items))
+		for _, item := range items {
+			if item.Model == model {
 				filtered = append(filtered, item)
 			}
 		}

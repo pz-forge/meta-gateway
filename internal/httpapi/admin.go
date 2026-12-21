@@ -56,6 +56,9 @@ type AdminHandler struct {
 	// Nil in unit tests that don't exercise those endpoints.
 	replayProxy     ReplayProxy
 	rateLimitSource RateLimitSource
+	// modelCooldownSource lists active model-scoped cooldowns (nil in tests
+	// that don't exercise the endpoint).
+	modelCooldownSource ModelCooldownSource
 	// memberHealthClearer resets the relay's in-memory failure streaks when an
 	// operator clears a route member's health (nil in tests that don't need it).
 	memberHealthClearer MemberHealthClearer
@@ -235,6 +238,7 @@ func (h *AdminHandler) Register(r chi.Router) {
 	r.Get("/sessions", h.listSessions)
 	// Last observed upstream rate-limit headers per channel/model.
 	r.Get("/rate-limits", h.listRateLimits)
+	r.Get("/model-cooldowns", h.listModelCooldowns)
 	// Routing decision audit trail.
 	r.Get("/decision-snapshot", h.decisionSnapshot)
 	// Model-not-found blacklist.
