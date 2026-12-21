@@ -56,7 +56,8 @@ function statusLabel(locale: Locale, value: string | boolean): string {
   // Probe failures now keep the upstream HTTP status ("upstream_status_502");
   // show it inside the same sentence instead of leaking the raw token.
   const withCode = /^upstream_status_(\d{3})$/.exec(normalized);
-  if (withCode) return translate(locale, "status.upstream_status_code", { code: withCode[1] ?? "" });
+  if (withCode)
+    return translate(locale, "status.upstream_status_code", { code: withCode[1] ?? "" });
   return String(value);
 }
 
