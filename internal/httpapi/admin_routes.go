@@ -434,6 +434,14 @@ func (h *AdminHandler) clearRouteMemberHealth(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	// Clearing only the DB rows left the relay's in-memory streaks intact: the
+	// next account_error jumped straight back to the doubled penalty, a
+	// transport failure lost its first-failure exemption, and a model-scoped
+	// cooldown kept the member parked until it expired on its own. Drop them
+	// together with the rows they mirror.
+	if h.memberHealthClearer != nil {
+		h.memberHealthClearer.ClearMemberRuntime(id, member.ChannelID, accountError)
+	}
 	updated, err := h.db.RouteMember.GetByID(id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -447,9 +455,23 @@ func (h *AdminHandler) deleteRouteMember(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	member, err := h.db.RouteMember.GetByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if member == nil {
+		writeError(w, http.StatusNotFound, "route member not found")
+		return
+	}
 	if err := h.db.RouteMember.Delete(id); err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	// route_members.id is AUTOINCREMENT, so nothing will ever reuse this id;
+	// drop its in-memory streaks/cooldowns instead of leaving them to expire.
+	if h.memberHealthClearer != nil {
+		h.memberHealthClearer.ClearMemberRuntime(id, member.ChannelID, false)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

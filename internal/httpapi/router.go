@@ -927,6 +927,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	// service, which is constructed before the handlers above.
 	adminHandler.SetReplayProxy(proxyService)
 	adminHandler.SetRateLimitSource(proxyService)
+	adminHandler.SetMemberHealthClearer(proxyService)
 	if pluginService != nil {
 		// A router plugin's match_models make a model name reachable that has
 		// no route of its own ("auto"): list it so clients can discover it.

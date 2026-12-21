@@ -26,11 +26,23 @@ type RateLimitSource interface {
 	RateLimitSnapshots() []proxy.RateLimitSnapshot
 }
 
+// MemberHealthClearer drops the relay's in-memory failure streaks and
+// model-scoped cooldowns for a route member. Clearing only the DB rows left
+// those streaks alive, so the next failure resumed the old penalty and the
+// "clear health" action looked like a no-op.
+type MemberHealthClearer interface {
+	ClearMemberRuntime(memberID, channelID int64, accountError bool)
+}
+
 // SetReplayProxy wires the relay service for the admin replay endpoint.
 func (h *AdminHandler) SetReplayProxy(p ReplayProxy) { h.replayProxy = p }
 
 // SetRateLimitSource wires the observed rate-limit source for the admin API.
 func (h *AdminHandler) SetRateLimitSource(src RateLimitSource) { h.rateLimitSource = src }
+
+// SetMemberHealthClearer wires the relay service so clearing a route member's
+// health also resets its in-memory failure streaks.
+func (h *AdminHandler) SetMemberHealthClearer(c MemberHealthClearer) { h.memberHealthClearer = c }
 
 // getProxyLogBody returns the captured request/response bodies for one proxy
 // log row (if capture was enabled for that request).

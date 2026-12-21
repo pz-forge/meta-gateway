@@ -56,6 +56,9 @@ type AdminHandler struct {
 	// Nil in unit tests that don't exercise those endpoints.
 	replayProxy     ReplayProxy
 	rateLimitSource RateLimitSource
+	// memberHealthClearer resets the relay's in-memory failure streaks when an
+	// operator clears a route member's health (nil in tests that don't need it).
+	memberHealthClearer MemberHealthClearer
 	// connectionMu serializes the site-reuse/create/rollback sequence. Without
 	// it, two simultaneous creates for a new base URL could let one failed
 	// rollback delete the other request's newly attached credentials/channels.

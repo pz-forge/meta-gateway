@@ -142,6 +142,28 @@ func (s *Service) resetAccountErrorFails(channelID int64) {
 	delete(s.accountFails, channelID)
 }
 
+// ClearMemberRuntime drops the in-memory routing state that mirrors a route
+// member's persisted health. The admin "clear health" action used to clear only
+// the DB rows, so the next failure resumed the old streaks: an account_error
+// jumped straight back to the doubled penalty instead of the 30m base, a
+// transport failure lost its first-failure exemption, and a model-scoped
+// cooldown kept the member parked for that model until it expired on its own —
+// the button looked like it had not worked. accountError tells the caller that
+// the cleared row's last error was an account-level failure, whose cooldown is
+// channel-wide, so the channel's account-error streak is released too.
+func (s *Service) ClearMemberRuntime(memberID, channelID int64, accountError bool) {
+	if s == nil {
+		return
+	}
+	if memberID > 0 {
+		s.resetTransportFails(memberID)
+		s.clearMemberModelCooldowns(memberID)
+	}
+	if accountError && channelID > 0 {
+		s.resetAccountErrorFails(channelID)
+	}
+}
+
 // recordChannelFailure increments the channel consecutive-failure counter and
 // auto-disables the channel once the threshold is reached.
 func (s *Service) recordChannelFailure(channelID int64) {

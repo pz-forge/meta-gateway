@@ -119,6 +119,20 @@ func (s *Service) clearModelCooldown(memberID int64, model string) {
 	delete(s.modelCooldowns, key)
 }
 
+// clearMemberModelCooldowns drops every model-scoped cooldown held for a member.
+func (s *Service) clearMemberModelCooldowns(memberID int64) {
+	if memberID <= 0 {
+		return
+	}
+	s.paramMu.Lock()
+	defer s.paramMu.Unlock()
+	for key := range s.modelCooldowns {
+		if key.MemberID == memberID {
+			delete(s.modelCooldowns, key)
+		}
+	}
+}
+
 // maxOutputTokensFor returns the learned output-token ceiling for a model (0 =
 // unknown).
 func (s *Service) maxOutputTokensFor(model string) int {
