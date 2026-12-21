@@ -61,8 +61,9 @@ var validOperators = map[string]bool{
 }
 
 // delivery is the subset of the webhook notifier the evaluator needs.
+// SendAlertResult carries the delivery diagnosis stored in alert_events.
 type delivery interface {
-	SendAlert(ctx context.Context, level webhook.AlertLevel, title, message string) bool
+	SendAlertResult(ctx context.Context, level webhook.AlertLevel, title, message string) webhook.AlertResult
 }
 
 // Service evaluates alert rules on a tick.
@@ -188,9 +189,13 @@ func (s *Service) Tick(ctx context.Context) {
 		delivered := false
 		deliveryErr := ""
 		if s.notifier != nil {
-			delivered = s.notifier.SendAlert(ctx, webhook.AlertLevel(rule.Level), fmt.Sprintf("告警规则: %s", rule.Name), message)
+			res := s.notifier.SendAlertResult(ctx, webhook.AlertLevel(rule.Level), fmt.Sprintf("告警规则: %s", rule.Name), message)
+			delivered = res.Delivered
 			if !delivered {
-				deliveryErr = "delivery_failed"
+				deliveryErr = res.Reason
+				if deliveryErr == "" {
+					deliveryErr = "delivery_failed"
+				}
 			}
 		} else {
 			deliveryErr = "no_notifier"
@@ -213,8 +218,8 @@ func (s *Service) Tick(ctx context.Context) {
 		} else {
 			s.lastEvent[rule.ID] = *event
 		}
-		log.Printf("alerts: rule %q fired metric=%s value=%.3f threshold=%s %.3f delivered=%v",
-			rule.Name, rule.Metric, value, rule.Operator, rule.Threshold, delivered)
+		log.Printf("alerts: rule %q fired metric=%s value=%.3f threshold=%s %.3f delivered=%v reason=%q",
+			rule.Name, rule.Metric, value, rule.Operator, rule.Threshold, delivered, deliveryErr)
 	}
 }
 

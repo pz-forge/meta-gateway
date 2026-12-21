@@ -18,9 +18,13 @@ type recordingNotifier struct {
 }
 
 func (n *recordingNotifier) SendAlert(_ context.Context, _ webhook.AlertLevel, title string, message string) bool {
+	return n.SendAlertResult(context.Background(), webhook.AlertInfo, title, message).Delivered
+}
+
+func (n *recordingNotifier) SendAlertResult(_ context.Context, _ webhook.AlertLevel, title string, message string) webhook.AlertResult {
 	n.alerts = append(n.alerts, "alert")
 	n.messages = append(n.messages, title+"\n"+message)
-	return true
+	return webhook.AlertResult{Delivered: true}
 }
 
 func TestOperatorEvaluation(t *testing.T) {

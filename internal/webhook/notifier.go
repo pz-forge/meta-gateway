@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/smtp"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,11 +131,27 @@ const (
 	AlertError   AlertLevel = "error"
 )
 
+// AlertResult reports the outcome of a SendAlert attempt. Reason is empty on
+// success and otherwise carries a short per-channel diagnosis (e.g.
+// "telegram: HTTP 400: ..." or "cooldown_suppressed") so callers can persist
+// why an alert was not delivered instead of a generic "delivery_failed".
+type AlertResult struct {
+	Delivered bool
+	Reason    string
+}
+
 // SendAlert delivers a titled alert to every configured channel (webhook,
 // bark, serverchan, telegram, smtp) with content-signature cooldown. Returns
 // true when at least one channel accepted delivery. Failures are logged, never
 // propagated.
 func (n *Notifier) SendAlert(ctx context.Context, level AlertLevel, title, message string) bool {
+	return n.SendAlertResult(ctx, level, title, message).Delivered
+}
+
+// SendAlertResult is SendAlert plus a short diagnosis of why nothing was
+// delivered. A cooldown-suppressed alert is reported separately from a real
+// failure so alert_events does not label an intentional skip as an error.
+func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title, message string) AlertResult {
 	n.mu.Lock()
 	cfg := n.alert
 	cooldown := time.Duration(cfg.CooldownSeconds) * time.Second
@@ -144,46 +161,53 @@ func (n *Notifier) SendAlert(ctx context.Context, level AlertLevel, title, messa
 		now := n.now()
 		if last, ok := n.alertSent[sig]; ok && now.Sub(last) < cooldown {
 			n.mu.Unlock()
-			return false
+			return AlertResult{Reason: "cooldown_suppressed"}
 		}
 	}
 	cfgURL := n.url // legacy single-webhook channel still applies
 	n.mu.Unlock()
 
 	delivered := &atomic.Bool{}
+	var reasonsMu sync.Mutex
+	var reasons []string
 	var wg sync.WaitGroup
-	send := func(name string, fn func() bool) {
+	send := func(name string, fn func() error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if fn() {
+			if err := fn(); err == nil {
 				delivered.Store(true)
+				return
+			} else {
+				reasonsMu.Lock()
+				reasons = append(reasons, name+": "+clipReason(err.Error()))
+				reasonsMu.Unlock()
 			}
 		}()
 	}
 
 	if cfgURL != "" || cfg.WebhookURL != "" {
-		send("webhook", func() bool {
+		send("webhook", func() error {
 			return n.deliverWebhook(ctx, cfgURL, cfg.WebhookURL, level, title, message)
 		})
 	}
 	if cfg.BarkURL != "" {
-		send("bark", func() bool {
+		send("bark", func() error {
 			return n.deliverBark(ctx, cfg.BarkURL, title, message)
 		})
 	}
 	if cfg.ServerChanKey != "" {
-		send("serverchan", func() bool {
+		send("serverchan", func() error {
 			return n.deliverServerChan(ctx, cfg.ServerChanKey, title, message)
 		})
 	}
 	if cfg.TelegramBotToken != "" && cfg.TelegramChatID != "" {
-		send("telegram", func() bool {
+		send("telegram", func() error {
 			return n.deliverTelegram(ctx, cfg.TelegramBotToken, cfg.TelegramChatID, title, message)
 		})
 	}
 	if cfg.SMTPHost != "" && cfg.SMTPTo != "" {
-		send("smtp", func() bool {
+		send("smtp", func() error {
 			return n.deliverSMTP(cfg, title, message)
 		})
 	}
@@ -204,10 +228,28 @@ func (n *Notifier) SendAlert(ctx context.Context, level AlertLevel, title, messa
 		}
 		n.mu.Unlock()
 	}
-	return delivered.Load()
+	if delivered.Load() {
+		return AlertResult{Delivered: true}
+	}
+	if len(reasons) == 0 {
+		return AlertResult{Reason: "no_channel"}
+	}
+	sort.Strings(reasons)
+	return AlertResult{Reason: clipReason(strings.Join(reasons, "; "))}
 }
 
-func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL string, level AlertLevel, title, message string) bool {
+// clipReason keeps a delivery diagnosis short enough for alert_events rows and
+// the dashboard panel.
+func clipReason(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	const maxRunes = 240
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
+func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL string, level AlertLevel, title, message string) error {
 	target := alertURL
 	if target == "" {
 		target = legacyURL
@@ -219,89 +261,93 @@ func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL strin
 		"timestamp": n.now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
-		return false
+		return fmt.Errorf("encode payload: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
-		return false
+		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "meta-gateway-alert/1")
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: webhook %s: %v", title, err)
-		return false
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		log.Printf("alert: webhook %s: HTTP %d: %s", title, resp.StatusCode, errBody(resp))
-		return false
+		body := errBody(resp)
+		log.Printf("alert: webhook %s: HTTP %d: %s", title, resp.StatusCode, body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 	}
-	return true
+	return nil
 }
 
-func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message string) bool {
+func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message string) error {
 	target := strings.TrimRight(barkURL, "/") + "/" + url.PathEscape(title) + "/" + url.PathEscape(message)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return false
+		return fmt.Errorf("build request: %w", err)
 	}
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: bark %s: %v", title, err)
-		return false
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		log.Printf("alert: bark %s: HTTP %d: %s", title, resp.StatusCode, errBody(resp))
-		return false
+		body := errBody(resp)
+		log.Printf("alert: bark %s: HTTP %d: %s", title, resp.StatusCode, body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 	}
-	return true
+	return nil
 }
 
-func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message string) bool {
+func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message string) error {
 	form := url.Values{}
 	form.Set("title", title)
 	form.Set("desp", message)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://sctapi.ftqq.com/"+key+".send", strings.NewReader(form.Encode()))
 	if err != nil {
-		return false
+		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: serverchan %s: %v", title, err)
-		return false
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		log.Printf("alert: serverchan %s: HTTP %d: %s", title, resp.StatusCode, errBody(resp))
-		return false
+		body := errBody(resp)
+		log.Printf("alert: serverchan %s: HTTP %d: %s", title, resp.StatusCode, body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 	}
-	return true
+	return nil
 }
 
-func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title, message string) bool {
+func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title, message string) error {
 	payload, _ := json.Marshal(map[string]any{
 		"chat_id": chatID,
 		"text":    title + "\n" + message,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+botToken+"/sendMessage", bytes.NewReader(payload))
 	if err != nil {
-		return false
+		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: telegram %s: %v", title, err)
-		return false
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		log.Printf("alert: telegram %s: HTTP %d: %s", title, resp.StatusCode, errBody(resp))
-		return false
+		body := errBody(resp)
+		log.Printf("alert: telegram %s: HTTP %d: %s", title, resp.StatusCode, body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 	}
-	return true
+	return nil
 }
 
 // errBody returns a short, log-friendly excerpt of a failed response body
@@ -322,7 +368,7 @@ const (
 	smtpSessionTimeout = 15 * time.Second
 )
 
-func (n *Notifier) deliverSMTP(cfg AlertConfig, title, message string) bool {
+func (n *Notifier) deliverSMTP(cfg AlertConfig, title, message string) error {
 	port := cfg.SMTPPort
 	if port == 0 {
 		port = 587
@@ -336,49 +382,49 @@ func (n *Notifier) deliverSMTP(cfg AlertConfig, title, message string) bool {
 	conn, err := net.DialTimeout("tcp", addr, smtpDialTimeout)
 	if err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(smtpSessionTimeout))
 	client, err := smtp.NewClient(conn, cfg.SMTPHost)
 	if err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	defer client.Close()
 	if cfg.SMTPUser != "" || cfg.SMTPPassword != "" {
 		auth := smtp.PlainAuth("", cfg.SMTPUser, cfg.SMTPPassword, cfg.SMTPHost)
 		if err := client.Auth(auth); err != nil {
 			log.Printf("alert: smtp %s: %v", title, err)
-			return false
+			return err
 		}
 	}
 	if err := client.Mail(cfg.SMTPFrom); err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	if err := client.Rcpt(cfg.SMTPTo); err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	writer, err := client.Data()
 	if err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	if _, err := writer.Write([]byte(body)); err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	if err := writer.Close(); err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
 	if err := client.Quit(); err != nil {
 		log.Printf("alert: smtp %s: %v", title, err)
-		return false
+		return err
 	}
-	return true
+	return nil
 }
 
 // Event is the JSON payload delivered to the endpoint.
