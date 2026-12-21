@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/proxy"
 	"github.com/lan/meta-gateway/internal/store"
 )
@@ -73,5 +74,55 @@ func TestListModelCooldowns(t *testing.T) {
 	}
 	if want := `"items":[]`; !strings.Contains(resp.Body.String(), want) {
 		t.Fatalf("nil source body = %s, want %s", resp.Body.String(), want)
+	}
+}
+
+func TestListModelCooldownsIncludesChannelInfo(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	channel, err := db.Channel.Create(&domain.Channel{Name: "冷却渠道A", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := db.Route.Create(&domain.Route{ModelPattern: "gpt-x", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: channel, Priority: 10, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Date(2026, 12, 21, 12, 30, 0, 0, time.UTC)
+	h := &AdminHandler{db: db}
+	cooldown := proxy.ModelCooldownSnapshot{MemberID: member, Model: "gpt-x", Until: until, RemainingSeconds: 600}
+	h.SetModelCooldownSource(fakeCooldownSource{items: []proxy.ModelCooldownSnapshot{cooldown}})
+	router := chi.NewRouter()
+	router.Route("/admin", h.Register)
+
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/admin/model-cooldowns", nil))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			MemberID    int64  `json:"member_id"`
+			Model       string `json:"model"`
+			ChannelID   int64  `json:"channel_id"`
+			ChannelName string `json:"channel_name"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v body=%s", err, resp.Body.String())
+	}
+	if len(body.Items) != 1 {
+		t.Fatalf("items=%d, want 1: %s", len(body.Items), resp.Body.String())
+	}
+	got := body.Items[0]
+	if got.MemberID != member || got.ChannelID != channel || got.ChannelName != "冷却渠道A" {
+		t.Fatalf("unexpected enrichment: %+v", got)
 	}
 }

@@ -262,6 +262,14 @@ func (h *AdminHandler) listRateLimits(w http.ResponseWriter, r *http.Request) {
 // (member×model parking after an upstream "no available channel" style failure).
 // Without it that parking was visible only in relay logs, so the console showed
 // a healthy member while requests kept skipping it for one model.
+// modelCooldownItem adds the owning channel to a cooldown snapshot so an
+// operator can act on it straight away instead of looking up member_id.
+type modelCooldownItem struct {
+	proxy.ModelCooldownSnapshot
+	ChannelID   int64  `json:"channel_id"`
+	ChannelName string `json:"channel_name"`
+}
+
 func (h *AdminHandler) listModelCooldowns(w http.ResponseWriter, r *http.Request) {
 	items := []proxy.ModelCooldownSnapshot{}
 	if h.modelCooldownSource != nil {
@@ -290,5 +298,24 @@ func (h *AdminHandler) listModelCooldowns(w http.ResponseWriter, r *http.Request
 		}
 		items = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	names := make(map[int64]string)
+	if h.db != nil {
+		if channels, err := h.db.Channel.List(); err == nil {
+			for _, channel := range channels {
+				names[channel.ID] = channel.Name
+			}
+		}
+	}
+	out := make([]modelCooldownItem, 0, len(items))
+	for _, item := range items {
+		view := modelCooldownItem{ModelCooldownSnapshot: item}
+		if h.db != nil {
+			if member, err := h.db.RouteMember.GetByID(item.MemberID); err == nil && member != nil {
+				view.ChannelID = member.ChannelID
+				view.ChannelName = names[member.ChannelID]
+			}
+		}
+		out = append(out, view)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
