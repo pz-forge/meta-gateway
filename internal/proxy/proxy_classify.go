@@ -457,6 +457,38 @@ func isRequestShapedClientError(status int) bool {
 	return false
 }
 
+// requestShapedConsensusChannels is how many distinct channels must reject a
+// request with the identical request-shaped 4xx text before the exhausted walk
+// treats the request itself as the problem and stops early. Two channels can
+// still diverge (a gateway may reject a parameter another accepts), so the bar
+// sits at three distinct sites.
+const requestShapedConsensusChannels = 3
+
+// requestShapedErrorKey condenses an upstream request-shaped 4xx body into a
+// stable comparison key: the JSON error message when present, HTML tags and
+// control characters stripped, per-request ids removed, whitespace folded and
+// lower-cased. An empty string means the body carried no comparable text and
+// the rejection cannot be counted toward consensus.
+func requestShapedErrorKey(status int, body []byte) string {
+	if status == 0 || len(body) == 0 {
+		return ""
+	}
+	detail := strings.TrimSpace(string(body))
+	if detail == "" {
+		return ""
+	}
+	if message := jsonErrorMessage(detail); message != "" {
+		detail = message
+	}
+	detail = sanitizeErrorBriefText(detail)
+	detail = stripVolatileErrorRefs(detail)
+	detail = strings.ToLower(detail)
+	if detail == "" {
+		return ""
+	}
+	return strconv.Itoa(status) + "|" + truncateRunes(detail, 160)
+}
+
 // isConnectionPhaseTransportError reports whether a transport failure happened
 // while establishing the connection (DNS, TCP dial, proxy CONNECT, TLS
 // handshake) — before any HTTP request bytes reached the upstream. Such a

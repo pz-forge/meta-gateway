@@ -197,6 +197,14 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	}
 	var clientErr *clientErrorSnapshot
 	var clientErrMeta *AttemptMeta
+	// Request-shaped 4xx consensus: an invalid request body is rejected the
+	// same way by every upstream it reaches. Track which distinct channels
+	// answered the identical request-shaped 4xx so the exhausted walk can stop
+	// instead of replaying the same rejected body through every remaining
+	// channel (production: one "field messages is required" request walked 12
+	// channels / 15 attempts over ~16s before returning the same 400).
+	shapedRejections := make(map[string]map[int64]struct{})
+	shapedStop := false
 	// finishAfterWalk picks the response once the walk has no more candidates
 	// to try: a request-shaped 4xx outweighs a trailing 5xx/transport failure,
 	// and its attempt row is promoted so the console, delivery bookkeeping and
@@ -1485,6 +1493,20 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				body:         body,
 			}
 			clientErrMeta = meta
+			if exhaustFailover {
+				if key := requestShapedErrorKey(result.StatusCode, body); key != "" {
+					seen := shapedRejections[key]
+					if seen == nil {
+						seen = make(map[int64]struct{})
+						shapedRejections[key] = seen
+					}
+					seen[candidate.Channel.ID] = struct{}{}
+					if len(seen) >= requestShapedConsensusChannels {
+						shapedStop = true
+						log.Printf("proxy: request-shaped %d rejected identically by %d channels — the request itself is invalid, stopping the walk (request_id=%s model=%s)", result.StatusCode, len(seen), req.RequestID, req.Model)
+					}
+				}
+			}
 		}
 		if last != nil && last.Body != nil {
 			_ = last.Body.Close()
@@ -1495,6 +1517,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		if result.Body != nil {
 			_ = result.Body.Close()
 		}
+		if shapedStop {
+			break
+		}
+	}
+	if shapedStop {
+		// Every channel asked so far rejected the same request body for the
+		// same reason; a fallback model would only reject it again, so return
+		// the 4xx already held instead of replaying the walk.
+		return finishAfterWalk(last, lastMeta)
 	}
 	if res, meta, ok := s.tryModelFallbacks(ctx, &req, lastMeta); ok {
 		if last != nil && last.Body != nil {
