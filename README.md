@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 169 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 170 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.96.0 | **给「渠道 × 模型」内存表加上限，防止客户端乱传 model 名把内存撑大**：`errorEMA`、`latencyEMA`（路由评分用的失败率/延迟 EWMA）与 `rateLimits`（上游限流响应头观测，每行带完整 header map）都以 `(channel, model)` 为 key，而 model 在路由没有上游映射时就是客户端请求里的原始字符串。这些表此前只增不删，渠道删除、模型改名或客户端循环发送随手编的 model 名（上游 404 也会走到 `observeError` 与 `observeRateLimitHeaders`）都会让旧 key 永久滞留。修复：新增 `trimChannelModelStats`，表超过 4096 条时随机丢掉一半（Go map 遍历顺序随机，不会偏向某个渠道或模型）；`rateLimits` 单独上限 1024 条，超限时先删 `ObservedAt` 超过 24h 的旧快照，仍超再减半。三张表只喂路由启发式评分与运维观测，裁掉最多少几条旧样本，不影响请求成功与否。测试：新增 `TestObserveErrorAndLatencyBoundTrackedModels`、`TestObserveRateLimitHeadersBoundsSnapshots`、`TestRateLimitSnapshotsDropStaleObservations` |
 | v4.95.0 | **非流式→流式合成保留 finish_reason 并为 tool_calls 补 index**：`synthesizeStreamFromCompletion` 原先把末帧 `finish_reason` 硬编码成 `"stop"`，上游返回 `tool_calls` / `length` / `content_filter` 时客户端会误判；且直接把非流式 `message.tool_calls`（无 `index` 字段）塞进 delta，OpenAI SDK 按 index 累积并行工具调用时会全部并到 0 号。现保留上游 `finish_reason`（空则默认 `stop`），并给每个 tool_call 复制补 `index=i`（不修改原 map）。另：`POST /admin/models/unify/batches/{id}/undo` 对不存在批次由 400 校验错误改为 404 `unify batch not found`（先 `GetUnifyBatch` 预检，与 ops/前轮只读接口语义一致）；修正 `aggregateChatStream` 被 `usageHasAnyCount` 挤走错位的文档注释。测试：新增 `TestSynthesizeStreamFromCompletionToolCalls`（两个并行 tool_call 的 index 为 0/1、finish_reason 保留 `tool_calls`），`TestAdminReadMissingParentResourceReturn404` 增补 undo 404 断言 |
 | v4.94.1 | **流式聚合忽略零值占位 usage 帧**：部分 OpenAI 兼容上游会在真实 usage 帧之后（或之前）再发一个 `usage: {prompt_tokens:0, completion_tokens:0, total_tokens:0}` 占位帧，`aggregateChatStream` 原先无条件 `usage = chunk.Usage`，后到的全零帧会把已收集的真实 token 数覆盖成 0，导致「强制流式上游 + 非流式客户端」拼出的 chat.completion 丢 usage；现仅在尚未有 usage 或新帧至少含一个正 token 计数（`usageHasAnyCount`：prompt/completion/total/input/output）时替换，真实计数不被占位帧冲掉。测试：新增 `TestAggregateChatStreamZeroPlaceholderUsage`（占位帧在前/在后两种顺序均保留真实计数）。来源：对标 Menci/Floway PR #943 的零占位 usage 问题 |
 | v4.94.0 | **继续补齐只读子资源缺失父资源的 404 语义**：`GET /admin/models/unify/batches/{id}/ops` 对不存在的批次原先返回 `200 null`（`var result []domain.UnifyOp` 未初始化），同时存在批次无操作时也是 `null` 而非 `[]`，现改为缺失批次 404 `unify batch not found`、存在批次空结果返回 `[]`（`store.GetUnifyBatch` 复用 `getUnifyBatch`）；`GET /admin/proxy-logs/{id}/body` 对不存在的日志原先返回 200 `{"available":false}`，与“日志存在但未采集正文”无法区分，现先查 `ProxyLogStore.Exists(id)`，缺失返回 404 `proxy log not found`、存在但未采集仍 200 `available:false`。测试：`TestAdminReadMissingParentResourceReturn404` 增补两个新断言 |

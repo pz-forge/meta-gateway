@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+const (
+	// maxRateLimitSnapshots bounds the observation-only rate-limit table. Each
+	// snapshot keeps the raw header map, so one row costs far more than a plain
+	// EWMA sample; a lower cap than maxChannelModelStats keeps the table small.
+	maxRateLimitSnapshots = 1024
+	// rateLimitSnapshotTTL is how long an untouched snapshot stays useful.
+	rateLimitSnapshotTTL = 24 * time.Hour
+)
+
 // RateLimitSnapshot is the last observed upstream rate-limit telemetry for one
 // (channel, model) pair. It is observation only: the relay never throttles
 // requests from these values, it just keeps them visible to operators.
@@ -72,7 +81,30 @@ func (s *Service) observeRateLimitHeaders(channelID int64, model string, header 
 		s.rateLimits = make(map[channelModel]RateLimitSnapshot)
 	}
 	s.rateLimits[key] = snap
+	s.trimRateLimitsLocked(snap.ObservedAt)
 	s.rateLimitMu.Unlock()
+}
+
+// trimRateLimitsLocked keeps the observation-only snapshot table bounded. It
+// first drops snapshots older than rateLimitSnapshotTTL, then halves whatever is
+// left when the table is still above maxRateLimitSnapshots. The model key comes
+// from the client when a route has no upstream mapping, so without this the
+// table would grow for the life of the process. Caller must hold rateLimitMu.
+func (s *Service) trimRateLimitsLocked(now time.Time) {
+	if len(s.rateLimits) <= maxRateLimitSnapshots {
+		return
+	}
+	for key, snap := range s.rateLimits {
+		if now.Sub(snap.ObservedAt) > rateLimitSnapshotTTL {
+			delete(s.rateLimits, key)
+		}
+	}
+	for key := range s.rateLimits {
+		if len(s.rateLimits) <= maxRateLimitSnapshots/2 {
+			break
+		}
+		delete(s.rateLimits, key)
+	}
 }
 
 // RateLimitSnapshots returns the latest observed rate-limit telemetry for every

@@ -626,6 +626,31 @@ func (s *Service) SetLatencyAware(enabled bool) {
 	s.latencyAware.Store(enabled)
 }
 
+// maxChannelModelStats bounds the (channel, model) tables that hold routing
+// heuristics and upstream telemetry (error/latency EWMA, rate-limit snapshots).
+// The model key is the client-supplied string whenever a route has no upstream
+// mapping, so an authenticated client cycling through made-up model names would
+// otherwise grow these tables for the life of the process. They only feed
+// heuristic scores and operator-facing telemetry, so trimming them never changes
+// which request succeeds — it only forgets stale samples.
+const maxChannelModelStats = 4096
+
+// trimChannelModelStats halves a (channel, model) keyed table once it exceeds
+// maxChannelModelStats. Go randomizes map iteration order, so the dropped keys
+// are an arbitrary sample instead of a hot spot. Callers must hold the mutex
+// that guards the table.
+func trimChannelModelStats[V any](table map[channelModel]V) {
+	if len(table) <= maxChannelModelStats {
+		return
+	}
+	for key := range table {
+		if len(table) <= maxChannelModelStats/2 {
+			break
+		}
+		delete(table, key)
+	}
+}
+
 // ChannelErrorRate returns the EWMA failure propensity (0..1) for a channel on
 // a model, false when no failure has been observed yet. Fresh channels score 0.
 func (s *Service) ChannelErrorRate(channelID int64, model string) (float64, bool) {
@@ -650,6 +675,7 @@ func (s *Service) observeError(channelID int64, model string) {
 	previous, ok := s.errorEMA[key]
 	if !ok {
 		s.errorEMA[key] = 0.5
+		trimChannelModelStats(s.errorEMA)
 		return
 	}
 	// EWMA toward 1: new = 0.5*1 + 0.5*previous.
@@ -694,6 +720,7 @@ func (s *Service) observeLatency(channelID int64, model string, latencyMs int) {
 	previous, ok := s.latencyEMA[key]
 	if !ok {
 		s.latencyEMA[key] = float64(latencyMs)
+		trimChannelModelStats(s.latencyEMA)
 		return
 	}
 	// EWMA with alpha 0.2: new = 0.2*sample + 0.8*previous.
