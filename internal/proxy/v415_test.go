@@ -60,6 +60,14 @@ func TestFallbackErrorBrief(t *testing.T) {
 		{`{"error":{"message":"This model only supports text input"}}`, "modality_rejected"},
 		{`{"error":{"message":"{\"bad\":1}"}}`, `{"bad":1}`},
 		{"line one\n\nline two", "line one line two"},
+		// Per-request identifiers must not fragment the brief: the same failure
+		// with two different request ids has to collapse to one label.
+		{"invalid_request Invalid request parameters (request id: 202612211143389880817378268d9d6DvIxNZls)", "invalid_request Invalid request parameters"},
+		{"invalid_request Invalid request parameters (request id: 202612211120011636115488268d9d6s792vi2Z)", "invalid_request Invalid request parameters"},
+		{"invalid_request field messages is required (request id: 202612181607177198812478268d9d6a4RIa54n)", "invalid_request field messages is required"},
+		{"upstream said request_id=abc123def and stopped", "upstream said and stopped"},
+		{`{"error":"max_tokens (1048576) exceeds model's maximum output tokens (393216) for model deepseek-v4.1-flash:1017 (ref: 6f0a)"}`, "max_tokens (1048576) exceeds model's maximum output tokens (393216) for model deepseek-v4.1-flash:1017"},
+		{`{"error":"invalid_request field messages is required"}`, "invalid_request field messages is required"},
 	}
 	longDetail := strings.Repeat("超长错误信息", 30)
 	cases = append(cases, struct {

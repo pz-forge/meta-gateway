@@ -15,6 +15,14 @@ const errorBriefMaxRunes = 120
 
 var htmlTagPattern = regexp.MustCompile(`<[^>]*>`)
 
+// volatileRefPattern matches per-request identifiers that upstreams append to
+// error bodies, e.g. "(request id: 202612211143389880817378268d9d6DvIxNZls)" or
+// "request_id=abc". They change on every call, so keeping them in error_brief
+// splits one repeated failure into many single-hit entries in the top-failing
+// brief aggregation and alert summaries. The raw id still lives in
+// proxy_logs.error_detail, so removing it from the short label loses nothing.
+var volatileRefPattern = regexp.MustCompile(`(?i)[\(（\[]?\s*\b(?:request[\s_-]?id|req[\s_-]?id|trace[\s_-]?id|span[\s_-]?id|correlation[\s_-]?id|ref)\s*[:=]\s*[^\s\)）\]]+\s*[\)）\]]?`)
+
 // errorBriefForAttempt picks the short label stored in proxy_logs.error_brief.
 // Retryable/transport failures keep their classification category; non-retryable
 // 4xx responses used to leave error_brief empty even though error_detail had a
@@ -47,6 +55,7 @@ func fallbackErrorBrief(detail string) string {
 		detail = message
 	}
 	detail = sanitizeErrorBriefText(detail)
+	detail = stripVolatileErrorRefs(detail)
 	if detail == "" {
 		return ""
 	}
@@ -61,18 +70,47 @@ func jsonErrorMessage(detail string) string {
 		return ""
 	}
 	var body struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Message string `json:"message"`
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(detail), &body); err != nil {
 		return ""
 	}
-	if msg := strings.TrimSpace(body.Error.Message); msg != "" {
+	if msg := errorFieldMessage(body.Error); msg != "" {
 		return msg
 	}
 	return strings.TrimSpace(body.Message)
+}
+
+// errorFieldMessage reads the "error" field of an upstream envelope. Most
+// upstreams nest {"error":{"message":"..."}}, but some send the message as a
+// bare string {"error":"..."}; without this the brief kept the whole raw JSON
+// blob instead of the readable message.
+func errorFieldMessage(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		return strings.TrimSpace(obj.Message)
+	}
+	return ""
+}
+
+// stripVolatileErrorRefs removes per-request identifiers from a brief so a
+// repeated failure keeps one stable label across calls.
+func stripVolatileErrorRefs(text string) string {
+	if text == "" || !volatileRefPattern.MatchString(text) {
+		return text
+	}
+	text = volatileRefPattern.ReplaceAllString(text, " ")
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func sanitizeErrorBriefText(text string) string {
