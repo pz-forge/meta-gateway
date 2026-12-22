@@ -97,11 +97,12 @@ func (s *Service) recordChannelRateLimit(req Request, channelID int64, model str
 	s.observeError(channelID, model)
 }
 
-// transportPenalty implements the jitter exemption for transport failures
-// (connection refused, TLS, timeouts): the FIRST failure of a consecutive
-// streak earns no member cooldown, while a repeat inside the same streak
-// (no success in between) earns the full one. The error-aware score already
-// deprioritizes the channel from the first failure on.
+// transportPenalty implements the jitter exemption for fast transport failures
+// (connection refused, TLS, DNS): the FIRST failure of a consecutive streak
+// earns no member cooldown, while a repeat inside the same streak (no success
+// in between) earns the full one. The error-aware score already deprioritizes
+// the channel from the first failure on. Slow timeouts are handled separately
+// by slowTransportPenalty — they are not jitter.
 func (s *Service) transportPenalty(memberID int64, base time.Duration) time.Duration {
 	s.transportMu.Lock()
 	defer s.transportMu.Unlock()
@@ -109,6 +110,48 @@ func (s *Service) transportPenalty(memberID int64, base time.Duration) time.Dura
 		return 0
 	}
 	return base
+}
+
+// slowTransportThreshold is where a transport failure stops looking like
+// jitter and starts looking like a timeout: the attempt already sat on a
+// header or per-attempt patience window this long. Production transport
+// failures are 60-180s timeouts ("http2: timeout awaiting response headers")
+// or millisecond connection refusals; a 7-day sample had 28 timeouts >=30s
+// against a single refusal at 134ms.
+const slowTransportThreshold = 30 * time.Second
+
+// slowTransportMaxCooldown caps the slow-timeout escalation, matching the
+// model-scoped pair cap so a member that keeps timing out cannot be re-hit
+// every base cooldown for hours on end.
+const slowTransportMaxCooldown = 30 * time.Minute
+
+// isSlowTransportResult reports whether a transport failure took long enough
+// to be a timeout rather than a quick connection blip.
+func isSlowTransportResult(result *relay.Result) bool {
+	return result != nil && result.LatencyMs > 0 && time.Duration(result.LatencyMs)*time.Millisecond >= slowTransportThreshold
+}
+
+// slowTransportPenalty returns the member cooldown for a transport failure that
+// already cost the client a long timeout window. The jitter exemption does not
+// apply: waiting 60-180s for a timeout is exactly the cost the next request
+// must not pay again. The first slow failure earns the base cooldown and each
+// further consecutive slow failure doubles it, capped at
+// slowTransportMaxCooldown; a success resets the streak via resetTransportFails.
+func (s *Service) slowTransportPenalty(memberID int64, base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	s.transportMu.Lock()
+	fails := s.transportFails[memberID]
+	s.transportMu.Unlock()
+	d := base
+	for i := 0; i < fails && d < slowTransportMaxCooldown; i++ {
+		d *= 2
+	}
+	if d > slowTransportMaxCooldown {
+		d = slowTransportMaxCooldown
+	}
+	return d
 }
 
 // observeTransportFailure advances the member's consecutive transport-failure

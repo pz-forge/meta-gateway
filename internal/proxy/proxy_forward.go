@@ -1319,7 +1319,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					s.observeAccountError(result.StatusCode)
 				}
 				if category == "transport" {
-					penalty = s.transportPenalty(candidate.Member.ID, cooldown)
+					if isSlowTransportResult(result) {
+						// A timeout that already burned 30s+ must not be
+						// re-hit right away: skip the first-failure
+						// exemption and escalate on consecutive timeouts.
+						penalty = s.slowTransportPenalty(candidate.Member.ID, cooldown)
+						log.Printf("proxy: slow transport failure, cooling member=%d for %s (latency_ms=%d, request_id=%s)", candidate.Member.ID, penalty, result.LatencyMs, req.RequestID)
+					} else {
+						penalty = s.transportPenalty(candidate.Member.ID, cooldown)
+					}
 					s.observeTransportFailure(candidate.Member.ID)
 				}
 				// A model-scoped outage ("当前分组 default 下对于模型 X 无可用渠道")
