@@ -1174,6 +1174,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				s.decayError(candidate.Channel.ID, req.UpstreamModel)
 				s.recordMemberSuccess(candidate.Channel.ID)
 				s.resetTransportFails(candidate.Member.ID)
+				s.resetGatewayTimeoutFails(candidate.Member.ID)
 				s.resetAccountErrorFails(candidate.Channel.ID)
 				if s.latencyAware.Load() && result.LatencyMs > 0 {
 					s.observeLatency(candidate.Channel.ID, req.UpstreamModel, result.LatencyMs)
@@ -1329,6 +1330,22 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						penalty = s.transportPenalty(candidate.Member.ID, cooldown)
 					}
 					s.observeTransportFailure(candidate.Member.ID)
+				}
+				// A gateway timeout answer (524/522/504 with result.Err == nil)
+				// means the edge only gave up after the origin sat on the whole
+				// attempt window: production 524s take ~125s. That is the same
+				// cost as a slow transport timeout, so the first slow one already
+				// earns the escalation base instead of the bare retry-after
+				// default, and consecutive slow timeouts double the member
+				// cooldown (capped at 30m) so the next request does not pay the
+				// whole window again. A successful relay clears the streak via
+				// resetGatewayTimeoutFails.
+				if isSlowGatewayTimeoutResult(result) {
+					if p := s.slowGatewayTimeoutPenalty(candidate.Member.ID, cooldown); p > penalty {
+						penalty = p
+					}
+					s.observeGatewayTimeoutFailure(candidate.Member.ID)
+					log.Printf("proxy: slow gateway timeout, cooling member=%d for %s (status=%d, latency_ms=%d, request_id=%s)", candidate.Member.ID, penalty, result.StatusCode, result.LatencyMs, req.RequestID)
 				}
 				// A model-scoped outage ("当前分组 default 下对于模型 X 无可用渠道")
 				// says nothing about the channel's other models: cool only this

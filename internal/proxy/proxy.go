@@ -189,6 +189,13 @@ type Service struct {
 	// half hour; a successful relay clears the streak.
 	accountMu    sync.Mutex
 	accountFails map[int64]int
+	// gatewayTimeoutFails tracks consecutive slow gateway timeouts (524/522/504
+	// that already burned 30s+ before the edge answered) per member. Same shape
+	// as transportFails: the first slow timeout earns the base cooldown (the
+	// client already paid the whole upstream wait window) and each repeat
+	// doubles it; a successful relay clears the streak.
+	gatewayTimeoutMu    sync.Mutex
+	gatewayTimeoutFails map[int64]int
 	// sticky is the optional session-affinity store; nil disables sticky routing.
 	sticky atomic.Pointer[routing.StickyStore]
 	// catalogPriceEstimate enables costing from the latest catalog reference

@@ -173,6 +173,68 @@ func (s *Service) resetTransportFails(memberID int64) {
 	delete(s.transportFails, memberID)
 }
 
+// gatewayTimeoutMaxCooldown caps the slow gateway-timeout escalation, matching
+// the slow-transport cap so a member whose origin keeps sitting on the whole
+// attempt window cannot be re-hit every base cooldown for hours on end.
+const gatewayTimeoutMaxCooldown = 30 * time.Minute
+
+// isSlowGatewayTimeoutResult reports whether the edge answered with a gateway
+// timeout (504/522/524) only after the origin sat on a long attempt window.
+// Production 524s take ~125s before the edge gives up (proxy_logs channel 32,
+// member 1367); a fast gateway timeout (immediate edge rejection) keeps the
+// plain retry-after cooldown.
+func isSlowGatewayTimeoutResult(result *relay.Result) bool {
+	return result != nil && result.Err == nil && isGatewayTimeoutStatus(result.StatusCode) &&
+		result.LatencyMs > 0 && time.Duration(result.LatencyMs)*time.Millisecond >= slowTransportThreshold
+}
+
+// slowGatewayTimeoutPenalty returns the member cooldown for a gateway timeout
+// that already cost the client the whole attempt window. Like
+// slowTransportPenalty there is no first-hit exemption: the wait has already
+// been paid. The first slow timeout earns the base cooldown and each further
+// consecutive one doubles it, capped at gatewayTimeoutMaxCooldown; a success
+// resets the streak via resetGatewayTimeoutFails.
+//
+// The cooldown stays member-scoped on purpose: a channel can front several
+// upstream models and only the model that timed out was observed to hang, so
+// the whole channel is not parked. Each sibling variant keeps its own streak
+// and escalates by itself if the origin really is slow for everything.
+func (s *Service) slowGatewayTimeoutPenalty(memberID int64, base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	s.gatewayTimeoutMu.Lock()
+	fails := s.gatewayTimeoutFails[memberID]
+	s.gatewayTimeoutMu.Unlock()
+	d := base
+	for i := 0; i < fails && d < gatewayTimeoutMaxCooldown; i++ {
+		d *= 2
+	}
+	if d > gatewayTimeoutMaxCooldown {
+		d = gatewayTimeoutMaxCooldown
+	}
+	return d
+}
+
+// observeGatewayTimeoutFailure advances the member's consecutive slow
+// gateway-timeout streak (cleared by resetGatewayTimeoutFails on success).
+func (s *Service) observeGatewayTimeoutFailure(memberID int64) {
+	s.gatewayTimeoutMu.Lock()
+	defer s.gatewayTimeoutMu.Unlock()
+	if s.gatewayTimeoutFails == nil {
+		s.gatewayTimeoutFails = make(map[int64]int)
+	}
+	s.gatewayTimeoutFails[memberID]++
+}
+
+// resetGatewayTimeoutFails clears the member's slow gateway-timeout streak after
+// a successful relay.
+func (s *Service) resetGatewayTimeoutFails(memberID int64) {
+	s.gatewayTimeoutMu.Lock()
+	defer s.gatewayTimeoutMu.Unlock()
+	delete(s.gatewayTimeoutFails, memberID)
+}
+
 // accountErrorMaxCooldown caps the escalating account-level cooldown.
 const accountErrorMaxCooldown = 24 * time.Hour
 
@@ -224,6 +286,7 @@ func (s *Service) ClearMemberRuntime(memberID, channelID int64, accountError boo
 	}
 	if memberID > 0 {
 		s.resetTransportFails(memberID)
+		s.resetGatewayTimeoutFails(memberID)
 		s.clearMemberModelCooldowns(memberID)
 	}
 	if accountError && channelID > 0 {
