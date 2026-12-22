@@ -63,6 +63,58 @@ func isModelScopedUnavailable(status int, text string) bool {
 	return false
 }
 
+// modelScopedMaxCooldown caps the escalating cooldown for a model-scoped
+// outage ("No available channel for model X under group Y").
+const modelScopedMaxCooldown = 30 * time.Minute
+
+// modelScopedPenalty advances the (member, model) consecutive model-scoped
+// failure streak and returns the cooldown to apply for this failure: the first
+// hit keeps the base cooldown, every repeat doubles it up to
+// modelScopedMaxCooldown. A group-level gap usually outlives the 30s base
+// cooldown — in production channel 33 × deepseek-v4.1-flash failed this way for
+// days — so a fixed window re-picked the pair every 30 seconds and burned an
+// upstream attempt per request. The streak is reset by a successful relay for
+// that pair (clearModelCooldown) or when the operator clears the member's
+// runtime state (clearMemberModelCooldowns).
+func (s *Service) modelScopedPenalty(memberID int64, model string, base time.Duration) time.Duration {
+	if memberID <= 0 || base <= 0 {
+		return base
+	}
+	key := memberModel{MemberID: memberID, Model: normalizeCooldownModel(model)}
+	if key.Model == "" {
+		return base
+	}
+	now := s.now()
+	s.paramMu.Lock()
+	defer s.paramMu.Unlock()
+	if s.modelScopedFails == nil {
+		s.modelScopedFails = make(map[memberModel]int)
+	}
+	// Opportunistic sweep so the streak map does not grow without bound: drop
+	// streaks of pairs that hold no active cooldown (and are not the pair that
+	// is failing right now, whose expired window is exactly what we escalate).
+	if len(s.modelScopedFails) > 256 {
+		for k := range s.modelScopedFails {
+			if k == key {
+				continue
+			}
+			if until, ok := s.modelCooldowns[k]; !ok || !until.After(now) {
+				delete(s.modelScopedFails, k)
+			}
+		}
+	}
+	s.modelScopedFails[key]++
+	n := s.modelScopedFails[key]
+	penalty := base
+	for i := 1; i < n && penalty < modelScopedMaxCooldown; i++ {
+		penalty *= 2
+		if penalty > modelScopedMaxCooldown {
+			penalty = modelScopedMaxCooldown
+		}
+	}
+	return penalty
+}
+
 func (s *Service) recordModelCooldown(memberID int64, model string, penalty time.Duration) {
 	if memberID <= 0 || penalty <= 0 {
 		return
@@ -119,6 +171,7 @@ func (s *Service) clearModelCooldown(memberID int64, model string) {
 	s.paramMu.Lock()
 	defer s.paramMu.Unlock()
 	delete(s.modelCooldowns, key)
+	delete(s.modelScopedFails, key)
 }
 
 // clearMemberModelCooldowns drops every model-scoped cooldown held for a member.
@@ -131,6 +184,11 @@ func (s *Service) clearMemberModelCooldowns(memberID int64) {
 	for key := range s.modelCooldowns {
 		if key.MemberID == memberID {
 			delete(s.modelCooldowns, key)
+		}
+	}
+	for key := range s.modelScopedFails {
+		if key.MemberID == memberID {
+			delete(s.modelScopedFails, key)
 		}
 	}
 }

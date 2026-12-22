@@ -1,0 +1,89 @@
+package proxy
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/lan/meta-gateway/internal/relay"
+)
+
+// A model-scoped outage ("No available channel for model X under group Y")
+// usually outlives the 30s base cooldown: in production channel 33 ×
+// deepseek-v4.1-flash kept failing this way for days, so a fixed window picked
+// the pair again every 30 seconds and burned one upstream attempt per request.
+// Repeated failures of the same (member, model) must therefore escalate the
+// cooldown (base → 2x → 4x … capped at 30m), and a successful relay or an
+// operator reset must clear the streak.
+func TestModelScopedCooldownEscalatesAcrossRepeatedOutages(t *testing.T) {
+	errFrame := "data: " + `{"error":{"message":"No available channel for model model under group Rice (retry)","type":"new_api_error","code":"get_channel_failed"}}` + "\n\n"
+	okStream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusOK, errFrame), response(http.StatusOK, okStream),
+		response(http.StatusOK, errFrame), response(http.StatusOK, okStream),
+		response(http.StatusOK, errFrame), response(http.StatusOK, okStream),
+	}}
+	service, _, highMember, _ := setupProxy(t, upstream)
+	now := time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return now }
+	send := func(id string) {
+		t.Helper()
+		result := service.ChatCompletions(context.Background(), Request{RequestID: id, Model: "model",
+			Body: []byte(`{"model":"model","stream":true}`), Stream: true})
+		if result.Err != nil || result.StatusCode != http.StatusOK {
+			t.Fatalf("%s: unexpected result: %+v", id, result)
+		}
+		_ = result.Body.Close()
+	}
+	// setupProxy builds the service with a 1 minute base cooldown.
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		send(fmt.Sprintf("req-escalate-%d", i))
+		var until time.Time
+		for _, snap := range service.ModelCooldowns() {
+			if snap.MemberID == highMember && snap.Model == "model" {
+				until = snap.Until
+			}
+		}
+		if !until.Equal(now.Add(want)) {
+			t.Fatalf("hit %d: cooling until %v, want %v", i+1, until, now.Add(want))
+		}
+		// The failed high member plus one successful failover to the low member.
+		if len(upstream.calls) != 2*(i+1) {
+			t.Fatalf("hit %d: %d upstream calls, want %d", i+1, len(upstream.calls), 2*(i+1))
+		}
+		now = now.Add(want + time.Second)
+	}
+}
+
+func TestModelScopedPenaltyEscalatesAndResets(t *testing.T) {
+	service := &Service{now: func() time.Time { return time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC) }}
+	base := 30 * time.Second
+	want := []time.Duration{
+		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
+		8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute,
+	}
+	for i, w := range want {
+		if got := service.modelScopedPenalty(7, "m", base); got != w {
+			t.Fatalf("hit %d = %s, want %s", i+1, got, w)
+		}
+	}
+	// A different model on the same member has its own streak.
+	if got := service.modelScopedPenalty(7, "other", base); got != base {
+		t.Fatalf("other model = %s, want base %s", got, base)
+	}
+	// A successful relay for the pair clears the streak.
+	service.modelScopedPenalty(7, "m", base)
+	service.clearModelCooldown(7, "m")
+	if got := service.modelScopedPenalty(7, "m", base); got != base {
+		t.Fatalf("after success = %s, want base %s", got, base)
+	}
+	// Clearing the member runtime resets every streak for that member.
+	service.modelScopedPenalty(7, "m", base)
+	service.modelScopedPenalty(7, "other", base)
+	service.clearMemberModelCooldowns(7)
+	if got := service.modelScopedPenalty(7, "m", base); got != base {
+		t.Fatalf("after member clear = %s, want base %s", got, base)
+	}
+}

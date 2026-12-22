@@ -239,6 +239,9 @@ type Service struct {
 	paramMu         sync.Mutex
 	maxOutputTokens map[string]int
 	modelCooldowns  map[memberModel]time.Time
+	// modelScopedFails counts consecutive model-scoped failures per
+	// (member, model) so the cooldown can escalate; guarded by paramMu.
+	modelScopedFails map[memberModel]int
 	rateLimitMu     sync.Mutex
 	rateLimits      map[channelModel]RateLimitSnapshot
 }

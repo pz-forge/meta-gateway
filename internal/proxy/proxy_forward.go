@@ -1337,9 +1337,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				}
 				if (result.Err == nil || streamErrorFrameFound) && isModelScopedUnavailable(result.StatusCode, modelScopedText) {
 					modelScoped = true
-					if penalty <= 0 {
-						penalty = cooldown
+					base := penalty
+					if base <= 0 {
+						base = cooldown
 					}
+					// Repeat failures of the same (member, model) escalate the
+					// cooldown (base → 2x → 4x … capped at 30m) so a long-lived
+					// group-level gap stops burning one upstream attempt every
+					// base window; a successful relay resets the streak.
+					penalty = s.modelScopedPenalty(candidate.Member.ID, req.UpstreamModel, base)
 					s.recordModelCooldown(candidate.Member.ID, req.UpstreamModel, penalty)
 					log.Printf("proxy: model-scoped failure, cooling member=%d model=%s for %s (request_id=%s)", candidate.Member.ID, req.UpstreamModel, penalty, req.RequestID)
 				} else if category == "account_error" {
