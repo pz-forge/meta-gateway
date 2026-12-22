@@ -58,7 +58,8 @@ type responseCache struct {
 	// cache-eligible requests that had to call upstream. saved* accumulates
 	// the token usage the cached response originally billed to upstream, i.e.
 	// an estimate of what a hit/coalesced replay avoided. skipped* explains why
-	// requests bypassed the cache. When a persistence sink is attached these
+	// requests bypassed the cache before the lookup; unstored* explains
+	// cache-eligible misses whose response never made it into the cache. When a persistence sink is attached these
 	// accumulate across restarts (loaded on startup, flushed periodically);
 	// startedAt still records when this generation of counters began, while
 	// persistedSince records when the cumulative window started.
@@ -71,6 +72,10 @@ type responseCache struct {
 	skippedSampling       uint64
 	skippedNoStore        uint64
 	skippedInvalid        uint64
+	unstoredError         uint64
+	unstoredStatus        uint64
+	unstoredOverflow      uint64
+	unstoredCanceled      uint64
 	startedAt             time.Time
 	// persistSince is when the cumulative window began; sink/lastSaved back the
 	// optional durability of the counters above (entries stay in memory).
@@ -117,6 +122,10 @@ func (c *responseCache) attachPersistence(sink responseCacheTotalsSink) {
 		c.skippedSampling += uint64(maxInt64(totals.SkippedSampling, 0))
 		c.skippedNoStore += uint64(maxInt64(totals.SkippedNoStore, 0))
 		c.skippedInvalid += uint64(maxInt64(totals.SkippedInvalid, 0))
+		c.unstoredError += uint64(maxInt64(totals.UnstoredError, 0))
+		c.unstoredStatus += uint64(maxInt64(totals.UnstoredStatus, 0))
+		c.unstoredOverflow += uint64(maxInt64(totals.UnstoredOverflow, 0))
+		c.unstoredCanceled += uint64(maxInt64(totals.UnstoredCanceled, 0))
 		if !totals.Since.IsZero() {
 			c.persistSince = totals.Since
 		}
@@ -156,6 +165,10 @@ func (c *responseCache) totalsLocked() store.ResponseCacheTotals {
 		SkippedSampling:       int64(c.skippedSampling),
 		SkippedNoStore:        int64(c.skippedNoStore),
 		SkippedInvalid:        int64(c.skippedInvalid),
+		UnstoredError:         int64(c.unstoredError),
+		UnstoredStatus:        int64(c.unstoredStatus),
+		UnstoredOverflow:      int64(c.unstoredOverflow),
+		UnstoredCanceled:      int64(c.unstoredCanceled),
 		Since:                 c.persistSince,
 	}
 }
@@ -170,6 +183,10 @@ func sameResponseCacheTotals(a, b store.ResponseCacheTotals) bool {
 		a.SkippedSampling == b.SkippedSampling &&
 		a.SkippedNoStore == b.SkippedNoStore &&
 		a.SkippedInvalid == b.SkippedInvalid &&
+		a.UnstoredError == b.UnstoredError &&
+		a.UnstoredStatus == b.UnstoredStatus &&
+		a.UnstoredOverflow == b.UnstoredOverflow &&
+		a.UnstoredCanceled == b.UnstoredCanceled &&
 		a.Since.Equal(b.Since)
 }
 
@@ -411,6 +428,29 @@ func (c *responseCache) recordMiss() {
 	c.mu.Unlock()
 }
 
+// recordUnstored explains a cache-eligible miss whose response was not stored,
+// so entries staying below misses is attributable instead of a mystery. The
+// reasons mirror the store branch in relay.go: "error" (upstream error or a
+// failed delivery), "status" (non-2xx response), "overflow" (body over the
+// capture cap) and "canceled" (client went away mid-stream).
+func (c *responseCache) recordUnstored(reason string) {
+	if c == nil || reason == "" {
+		return
+	}
+	c.mu.Lock()
+	switch reason {
+	case "error":
+		c.unstoredError++
+	case "status":
+		c.unstoredStatus++
+	case "overflow":
+		c.unstoredOverflow++
+	case "canceled":
+		c.unstoredCanceled++
+	}
+	c.mu.Unlock()
+}
+
 // recordSkip counts a request that bypassed the cache, grouped by reason
 // (see responseCacheDecision). Empty or unknown reasons are ignored.
 func (c *responseCache) recordSkip(reason string) {
@@ -451,6 +491,11 @@ type responseCacheStats struct {
 	SkippedNoStore        uint64  `json:"skipped_no_store"`
 	SkippedInvalid        uint64  `json:"skipped_invalid"`
 	SkippedTotal          uint64  `json:"skipped_total"`
+	UnstoredError         uint64  `json:"unstored_error"`
+	UnstoredStatus        uint64  `json:"unstored_status"`
+	UnstoredOverflow      uint64  `json:"unstored_overflow"`
+	UnstoredCanceled      uint64  `json:"unstored_canceled"`
+	UnstoredTotal         uint64  `json:"unstored_total"`
 }
 
 func (c *responseCache) snapshot() responseCacheStats {
@@ -487,6 +532,11 @@ func (c *responseCache) snapshot() responseCacheStats {
 		SkippedNoStore:        c.skippedNoStore,
 		SkippedInvalid:        c.skippedInvalid,
 		SkippedTotal:          c.skippedPath + c.skippedSampling + c.skippedNoStore + c.skippedInvalid,
+		UnstoredError:         c.unstoredError,
+		UnstoredStatus:        c.unstoredStatus,
+		UnstoredOverflow:      c.unstoredOverflow,
+		UnstoredCanceled:      c.unstoredCanceled,
+		UnstoredTotal:         c.unstoredError + c.unstoredStatus + c.unstoredOverflow + c.unstoredCanceled,
 	}
 }
 

@@ -1078,14 +1078,24 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 		h.streamErrorCallback(watchCtx, meta),
 		!imageEditShim,
 	)
-	if capture != nil && deliveryOutcome == "ok" && result != nil && result.Err == nil &&
-		capture.status >= 200 && capture.status < 300 && !capture.overflow {
-		contentType := w.Header().Get("Content-Type")
-		if contentType == "" && stream {
-			contentType = "text/event-stream"
+	if capture != nil && h.responseCache != nil {
+		switch {
+		case deliveryOutcome == "canceled":
+			h.responseCache.recordUnstored("canceled")
+		case result == nil || result.Err != nil:
+			h.responseCache.recordUnstored("error")
+		case capture.overflow:
+			h.responseCache.recordUnstored("overflow")
+		case capture.status < 200 || capture.status >= 300:
+			h.responseCache.recordUnstored("status")
+		default:
+			contentType := w.Header().Get("Content-Type")
+			if contentType == "" && stream {
+				contentType = "text/event-stream"
+			}
+			h.responseCache.put(cacheKey, capture.status, contentType, capture.buf.Bytes(), cacheTTL)
+			cachedEntry, _ = h.responseCache.get(cacheKey)
 		}
-		h.responseCache.put(cacheKey, capture.status, contentType, capture.buf.Bytes(), cacheTTL)
-		cachedEntry, _ = h.responseCache.get(cacheKey)
 	}
 	h.recordCapturedBody(bodyCap, deliveryOutcome, requestID, openAIPath, modelName, stream, body, result, meta)
 	if h.liveTrace != nil && requestID != "" {

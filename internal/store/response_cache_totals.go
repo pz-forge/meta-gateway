@@ -20,6 +20,13 @@ type ResponseCacheTotals struct {
 	SkippedSampling       int64
 	SkippedNoStore        int64
 	SkippedInvalid        int64
+	// Unstored* split the cache-eligible misses that were never stored:
+	// upstream error, non-2xx response, body over the capture cap, or a
+	// delivery the client canceled.
+	UnstoredError    int64
+	UnstoredStatus   int64
+	UnstoredOverflow int64
+	UnstoredCanceled int64
 	// Since is when the cumulative window started (zero when never written).
 	Since time.Time
 }
@@ -33,13 +40,16 @@ func (db *DB) LoadResponseCacheTotals() (ResponseCacheTotals, bool, error) {
 	)
 	err := db.QueryRow(`
 		SELECT hits, coalesced, misses, saved_prompt_tokens, saved_completion_tokens,
-		       skipped_path, skipped_sampling, skipped_no_store, skipped_invalid, since
+		       skipped_path, skipped_sampling, skipped_no_store, skipped_invalid,
+		       unstored_error, unstored_status, unstored_overflow, unstored_canceled, since
 		FROM response_cache_totals
 		WHERE id = 1`).Scan(
 		&totals.Hits, &totals.Coalesced, &totals.Misses,
 		&totals.SavedPromptTokens, &totals.SavedCompletionTokens,
 		&totals.SkippedPath, &totals.SkippedSampling,
-		&totals.SkippedNoStore, &totals.SkippedInvalid, &since,
+		&totals.SkippedNoStore, &totals.SkippedInvalid,
+		&totals.UnstoredError, &totals.UnstoredStatus,
+		&totals.UnstoredOverflow, &totals.UnstoredCanceled, &since,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ResponseCacheTotals{}, false, nil
@@ -65,8 +75,9 @@ func (db *DB) SaveResponseCacheTotals(totals ResponseCacheTotals) error {
 	_, err := db.Exec(`
 		INSERT INTO response_cache_totals
 			(id, hits, coalesced, misses, saved_prompt_tokens, saved_completion_tokens,
-			 skipped_path, skipped_sampling, skipped_no_store, skipped_invalid, since, updated_at)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+			 skipped_path, skipped_sampling, skipped_no_store, skipped_invalid,
+			 unstored_error, unstored_status, unstored_overflow, unstored_canceled, since, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
 		ON CONFLICT(id) DO UPDATE SET
 			hits = excluded.hits,
 			coalesced = excluded.coalesced,
@@ -77,12 +88,18 @@ func (db *DB) SaveResponseCacheTotals(totals ResponseCacheTotals) error {
 			skipped_sampling = excluded.skipped_sampling,
 			skipped_no_store = excluded.skipped_no_store,
 			skipped_invalid = excluded.skipped_invalid,
+			unstored_error = excluded.unstored_error,
+			unstored_status = excluded.unstored_status,
+			unstored_overflow = excluded.unstored_overflow,
+			unstored_canceled = excluded.unstored_canceled,
 			since = excluded.since,
 			updated_at = datetime('now')`,
 		totals.Hits, totals.Coalesced, totals.Misses,
 		totals.SavedPromptTokens, totals.SavedCompletionTokens,
 		totals.SkippedPath, totals.SkippedSampling,
-		totals.SkippedNoStore, totals.SkippedInvalid, since,
+		totals.SkippedNoStore, totals.SkippedInvalid,
+		totals.UnstoredError, totals.UnstoredStatus,
+		totals.UnstoredOverflow, totals.UnstoredCanceled, since,
 	)
 	return err
 }

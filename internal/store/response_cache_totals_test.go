@@ -27,6 +27,10 @@ func TestResponseCacheTotalsRoundTrip(t *testing.T) {
 		SkippedSampling:       3,
 		SkippedNoStore:        4,
 		SkippedInvalid:        5,
+		UnstoredError:         6,
+		UnstoredStatus:        7,
+		UnstoredOverflow:      8,
+		UnstoredCanceled:      9,
 		Since:                 since,
 	}
 	if err := db.SaveResponseCacheTotals(want); err != nil {
@@ -39,7 +43,9 @@ func TestResponseCacheTotalsRoundTrip(t *testing.T) {
 	if got.Hits != want.Hits || got.Coalesced != want.Coalesced || got.Misses != want.Misses ||
 		got.SavedPromptTokens != want.SavedPromptTokens || got.SavedCompletionTokens != want.SavedCompletionTokens ||
 		got.SkippedPath != want.SkippedPath || got.SkippedSampling != want.SkippedSampling ||
-		got.SkippedNoStore != want.SkippedNoStore || got.SkippedInvalid != want.SkippedInvalid {
+		got.SkippedNoStore != want.SkippedNoStore || got.SkippedInvalid != want.SkippedInvalid ||
+		got.UnstoredError != want.UnstoredError || got.UnstoredStatus != want.UnstoredStatus ||
+		got.UnstoredOverflow != want.UnstoredOverflow || got.UnstoredCanceled != want.UnstoredCanceled {
 		t.Fatalf("round trip mismatch: got %+v want %+v", got, want)
 	}
 	if !got.Since.Equal(since) {
