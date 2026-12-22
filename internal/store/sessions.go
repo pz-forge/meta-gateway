@@ -76,7 +76,7 @@ func (s *ProxyLogStore) ListSessions(f SessionFilter) ([]SessionSummary, int, er
 	// failure rules: client 400/422 and canceled/pending delivery do not count.
 	pageQuery := `SELECT session_key,
 		COUNT(DISTINCT request_id) AS req_count,
-		SUM(CASE WHEN merged_into IS NULL AND (status >= 400 OR error_brief <> '')
+		SUM(CASE WHEN merged_into IS NULL AND ` + failedDeliveryPredicate("") + `
 			AND ` + clientErrorPredicate + ` AND ` + canceledOutcomePredicate + ` THEN 1 ELSE 0 END) AS error_count,
 		GROUP_CONCAT(DISTINCT CASE WHEN channel_id > 0 THEN channel_id END) AS channel_ids,
 		GROUP_CONCAT(DISTINCT model) AS models,

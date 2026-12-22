@@ -251,9 +251,24 @@ const canceledOutcomePredicate = `COALESCE(completion_outcome, '') NOT IN ('canc
 // explicit status filters still find them.
 const clientErrorPredicate = `NOT (status IN (400, 422))`
 
+// failedDeliveryPredicate is the console's single definition of a failed relay
+// request: an HTTP error (>= 400) or a 2xx whose delivery broke before
+// finishing (completion_outcome = 'failed', e.g. a stream cut mid-answer or an
+// upstream error frame sent after bytes went out). The logs page marks exactly
+// these rows as failed, so the fail-rate alert, its detail lines and the
+// session error count all have to count them the same way; before this helper
+// they still looked at error_brief <> ” and silently skipped failed
+// deliveries that carried no brief. Callers add clientErrorPredicate (400/422)
+// and canceledOutcomePredicate as needed. prefix is a table alias plus dot
+// ("" or "l." or "pl.").
+func failedDeliveryPredicate(prefix string) string {
+	return "(" + prefix + "status >= 400 OR COALESCE(" + prefix + "completion_outcome, '') = 'failed')"
+}
+
 // FailRate returns (total, failed) relay requests since the given time.
-// Failed = status >= 400 or a non-empty error_brief, excluding client-canceled
-// requests and client-error responses (400/422, see clientErrorPredicate).
+// Failed = failedDeliveryPredicate (status >= 400 or a 2xx whose delivery
+// failed), excluding client-canceled requests and client-error responses
+// (400/422, see clientErrorPredicate).
 // The since bound is formatted to match proxy_logs.created_at
 // (datetime('now') = SQLite UTC "YYYY-MM-DD HH:MM:SS"); an RFC3339 bound would
 // string-compare greater than every row and silently return zeros.
@@ -262,7 +277,7 @@ func (s *ProxyLogStore) FailRate(since time.Time) (total, failed int) {
 	// request that failed over and then succeeded must read as one success here
 	// too. Counting raw rows made the two numbers disagree.
 	row := s.db.QueryRow(
-		`SELECT COUNT(*), COALESCE(SUM(CASE WHEN (status >= 400 OR error_brief <> '') AND `+clientErrorPredicate+` THEN 1 ELSE 0 END), 0)
+		`SELECT COUNT(*), COALESCE(SUM(CASE WHEN `+failedDeliveryPredicate("")+` AND `+clientErrorPredicate+` THEN 1 ELSE 0 END), 0)
 		 FROM proxy_logs WHERE created_at >= ? AND merged_into IS NULL AND `+canceledOutcomePredicate,
 		sqliteUTC(since),
 	)
@@ -279,7 +294,7 @@ type FailChannelStat struct {
 
 // TopFailingChannels returns the channels with the most failed relay requests
 // since the given time. Same counting rules as FailRate (merged attempts
-// excluded; failed = status >= 400 or non-empty error_brief). Feeds the detail
+// excluded; failed = failedDeliveryPredicate). Feeds the detail
 // lines of request_fail_rate alert notifications so an operator can see which
 // channel is producing the failures.
 func (s *ProxyLogStore) TopFailingChannels(since time.Time, limit int) ([]FailChannelStat, error) {
@@ -290,7 +305,7 @@ func (s *ProxyLogStore) TopFailingChannels(since time.Time, limit int) ([]FailCh
 		`SELECT l.channel_id, COALESCE(c.name, ''), COUNT(*) AS n
 		 FROM proxy_logs l LEFT JOIN channels c ON c.id = l.channel_id
 		 WHERE l.created_at >= ? AND l.merged_into IS NULL
-		   AND (l.status >= 400 OR l.error_brief <> '')
+		   AND `+failedDeliveryPredicate("l.")+`
 		   AND NOT (l.status IN (400, 422))
 		   AND COALESCE(l.completion_outcome, '') NOT IN ('canceled', 'pending')
 		 GROUP BY l.channel_id ORDER BY n DESC, l.channel_id LIMIT ?`,
@@ -328,7 +343,7 @@ func (s *ProxyLogStore) TopFailBriefs(since time.Time, limit int) ([]FailBriefSt
 		`SELECT COALESCE(NULLIF(error_brief, ''), 'HTTP ' || status) AS brief, COUNT(*) AS n
 		 FROM proxy_logs
 		 WHERE created_at >= ? AND merged_into IS NULL
-		   AND (status >= 400 OR error_brief <> '')
+		   AND `+failedDeliveryPredicate("")+`
 		   AND `+clientErrorPredicate+`
 		   AND `+canceledOutcomePredicate+`
 		 GROUP BY brief ORDER BY n DESC, brief LIMIT ?`,
@@ -554,7 +569,8 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 		// 200. Those rows are failures the operator wants to see under the same
 		// "failed" filter as 4xx/5xx ones.
 		where = append(where,
-			"((pl.status >= 400 AND NOT (pl.status IN (400, 422)) AND COALESCE(pl.completion_outcome, '') NOT IN ('canceled', 'pending')) OR (pl.status < 400 AND COALESCE(pl.completion_outcome, '') = 'failed'))")
+			failedDeliveryPredicate("pl.")+
+				" AND NOT (pl.status IN (400, 422)) AND COALESCE(pl.completion_outcome, '') NOT IN ('canceled', 'pending')")
 	}
 	if f.CacheHitOnly {
 		where = append(where, "pl.cache_hit = 1")
