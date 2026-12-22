@@ -85,6 +85,41 @@ func TestChannelDiagnosticsCountsRateLimited(t *testing.T) {
 	}
 }
 
+// TestChannelDiagnosticsCountsPostFirstByteStreamFailures: a 2xx stream that
+// breaks after the client already received text now carries an error_brief
+// (stream_interrupted for silent truncation, stream_error_frame for an upstream
+// error frame). Both must land in the stream-interruptions bucket instead of
+// only inflating Errors with no classification.
+func TestChannelDiagnosticsCountsPostFirstByteStreamFailures(t *testing.T) {
+	db := openDiagTestDB(t)
+	seed := func(req, brief string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, model, status, completion_outcome, error_brief, created_at) VALUES (?, 80, 's-model', 200, 'failed', ?, datetime('now'))`, req, brief); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("r-trunc", "stream_interrupted")
+	seed("r-frame", "stream_error_frame")
+
+	items, err := db.ChannelModelDiagnostics(80, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d model rows, want 1", len(items))
+	}
+	it := items[0]
+	if it.Errors != 2 {
+		t.Fatalf("errors = %d, want 2", it.Errors)
+	}
+	if it.StreamInterruptions != 2 {
+		t.Fatalf("stream_interruptions = %d, want 2", it.StreamInterruptions)
+	}
+	if it.LastErrorBrief != "stream_error_frame" {
+		t.Fatalf("last_error_brief = %q, want stream_error_frame", it.LastErrorBrief)
+	}
+}
+
 // TestChannelDiagnosticsReadsNewestRows proves the sampling cap keeps the most
 // recent rows for a channel instead of the oldest: with the cap lowered to 3
 // and three older successes plus one fresh failure, the failure must still show

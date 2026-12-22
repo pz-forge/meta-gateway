@@ -50,6 +50,10 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // RELAY_MAX_BODY_MB — a knob that cannot help a slow or interrupted upload.
   // Classed as network because the cause is the upload path, not the channel.
   body_read_timeout: "network",
+  // Upstream answered 200 on a streaming request but sent a protocol error
+  // frame after text had already reached the client. Recorded as a failed
+  // delivery with this brief so logs and channel diagnostics can classify it.
+  stream_error_frame: "network",
 
   // — Authentication / authorization —
   unauthorized: "auth",

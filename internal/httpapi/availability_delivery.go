@@ -266,6 +266,12 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 	req proxy.Request, meta *proxy.AttemptMeta, result *relay.Result, stream bool,
 	onUsage func(usage.Tokens, int, int, int64), onProgress func(int64), onStreamError func(), estimate ...bool) (outcome string) {
 	tracked := &observedWriter{ResponseWriter: w, sniffSSE: stream}
+	// injectedInterrupted is set when the stream_interrupted frame below is
+	// appended to the response. Our own frame contains `"error":{`, which the
+	// SSE sniffer would otherwise read back as an upstream protocol error frame
+	// and mislabel the failure as stream_error_frame instead of a silent
+	// truncation (stream_interrupted).
+	injectedInterrupted := false
 	deliveryStart := time.Now()
 	var body *observedBody
 	if result != nil && result.Body != nil {
@@ -282,7 +288,7 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		// read failures or cancels require it, so a silent truncation counted
 		// as ok).
 		terminal := tracked.sawTerminal.Load()
-		failedEvent := tracked.sawFailure.Load()
+		failedEvent := tracked.sawFailure.Load() && !injectedInterrupted
 		canceledErr := ctx != nil && errors.Is(ctx.Err(), context.Canceled) || tracked.writeErr != nil
 		completed := tracked.status >= 200 && tracked.status < 300 && result != nil && result.Err == nil &&
 			body != nil && !failedEvent && (!body.readFailed.Load() || terminal) && (!canceledErr || terminal) &&
@@ -372,6 +378,23 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			// canceled, rewrite those rows to 499 (Client Closed Request) and mark
 			// the brief as client_canceled. Mid-stream cancels keep their 200.
 			streamAnomaly := result != nil && result.StreamAnomaly
+			// A 2xx stream that failed after bytes already went out used to keep an
+			// empty error_brief: the logs page showed "200 / failed" with no reason,
+			// TopFailBriefs (which only lists rows with status >= 400 or a non-empty
+			// brief) skipped them, and the channel diagnostics never counted the
+			// worst case — truncation after the client already had partial text.
+			// Label the two post-first-byte failures so they are explainable and
+			// countable: an upstream protocol error frame, or a stream that ended
+			// without any terminal signal (the client got an appended
+			// stream_interrupted frame).
+			streamFailureBrief := ""
+			if outcome == "failed" && tracked.status >= 200 && tracked.status < 300 && tracked.sniffSSE && !streamAnomaly {
+				if failedEvent {
+					streamFailureBrief = "stream_error_frame"
+				} else if !terminal {
+					streamFailureBrief = "stream_interrupted"
+				}
+			}
 			_, err := h.db.Exec(`UPDATE proxy_logs
 				SET completion_outcome = ?, total_ms = ?,
 					first_byte_ms = MAX(COALESCE(first_byte_ms, 0), ?),
@@ -380,9 +403,9 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 							THEN completion_tokens / MAX(? / 1000.0, 0.01)
 						WHEN ? <> 'ok' THEN 0
 						ELSE tokens_per_second END,
-					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' WHEN ? THEN 'duplicate_reasoning_content' ELSE error_brief END,
+					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' WHEN ? THEN 'duplicate_reasoning_content' WHEN ? <> '' THEN ? ELSE error_brief END,
 					status = CASE WHEN ? = 'canceled' AND status >= 500 THEN 499 ELSE status END
-				WHERE id = ?`, outcome, totalMs, generationAnchor, outcome, generationWindow, float64(generationWindow), outcome, outcome, streamAnomaly, outcome, meta.AttemptLogID)
+				WHERE id = ?`, outcome, totalMs, generationAnchor, outcome, generationWindow, float64(generationWindow), outcome, outcome, streamAnomaly, streamFailureBrief, streamFailureBrief, outcome, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}
@@ -398,6 +421,7 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 	if stream && tracked.status >= 200 && tracked.status < 300 && !tracked.sawTerminal.Load() && !tracked.sawFailure.Load() &&
 		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) &&
 		(result == nil || !result.StreamAnomaly) {
+		injectedInterrupted = true
 		_, _ = tracked.Write(streamInterruptedFrame(req))
 	}
 	return

@@ -88,7 +88,7 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 				acc.item.HeaderTimeouts++
 			case brief == "stream_interrupted" && strings.Contains(strings.ToLower(detail), "first byte timeout"):
 				acc.item.FirstByteTimeouts++
-			case brief == "stream_interrupted":
+			case brief == "stream_interrupted" || brief == "stream_error_frame":
 				acc.item.StreamInterruptions++
 			case brief == "empty_response":
 				acc.item.EmptyResponses++

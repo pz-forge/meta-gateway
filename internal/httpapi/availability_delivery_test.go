@@ -115,6 +115,60 @@ func TestObservedDeliveryCountsTerminalSSEAsOKDespiteCancel(t *testing.T) {
 	}
 }
 
+// A 2xx stream that breaks after the client already received text was recorded
+// as failed with an empty error_brief: the logs page showed "200 / failed" with
+// no reason, TopFailBriefs skipped the row (status < 400 and empty brief) and
+// the channel diagnostics never counted it as a stream interruption. Label the
+// two post-first-byte failures without touching complete or client-canceled
+// streams.
+func TestObservedDeliveryLabelsPostFirstByteStreamFailures(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+	for _, tc := range []struct {
+		name, sse, wantOutcome, wantBrief string
+		canceled                          bool
+	}{
+		{"truncated", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "failed", "stream_interrupted", false},
+		{"error-frame", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}\n\n", "failed", "stream_error_frame", false},
+		{"client-cancel", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "canceled", "", true},
+		{"completed", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n", "ok", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: tc.name, ChannelID: 8, MemberID: 9, RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			handler.writeObservedUpstreamResult(rec, ctx, proxy.Request{RequestID: tc.name, Model: "alias", OpenAIPath: "chat/completions"},
+				&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+				&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.sse))}, true, nil, nil, nil)
+			var outcome, brief string
+			if err := db.QueryRow(`SELECT completion_outcome, COALESCE(error_brief,'') FROM proxy_logs WHERE request_id=?`, tc.name).Scan(&outcome, &brief); err != nil {
+				t.Fatal(err)
+			}
+			if outcome != tc.wantOutcome || brief != tc.wantBrief {
+				t.Fatalf("outcome=%s brief=%q, want %s/%q", outcome, brief, tc.wantOutcome, tc.wantBrief)
+			}
+			if tc.wantBrief == "stream_interrupted" && !strings.Contains(rec.Body.String(), "stream_interrupted") {
+				t.Fatalf("client should be told the stream was interrupted, body=%q", rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestSSETerminalSignal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
