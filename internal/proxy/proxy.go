@@ -196,6 +196,18 @@ type Service struct {
 	// doubles it; a successful relay clears the streak.
 	gatewayTimeoutMu    sync.Mutex
 	gatewayTimeoutFails map[int64]int
+	// slowTransportFails / slowTransportLast track slow transport timeouts
+	// (>= slowTransportThreshold) per member and when the last one happened. A
+	// single success does not wipe this streak while it is still inside
+	// slowTimeoutFailureWindow: production member 1370 alternates 180s timeouts
+	// with normal 200s (14:13/14:16/14:20/14:23), and a plain reset-on-success
+	// kept the streak at zero so every timeout restarted at the base cooldown.
+	slowTransportFails map[int64]int
+	slowTransportLast  map[int64]time.Time
+	// gatewayTimeoutLast records when the slow gateway-timeout streak was last
+	// advanced; the streak survives a success inside slowTimeoutFailureWindow
+	// for the same reason (member 1367 answers 200s between 125s 524s).
+	gatewayTimeoutLast map[int64]time.Time
 	// sticky is the optional session-affinity store; nil disables sticky routing.
 	sticky atomic.Pointer[routing.StickyStore]
 	// catalogPriceEstimate enables costing from the latest catalog reference

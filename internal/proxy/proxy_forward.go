@@ -1174,7 +1174,8 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				s.decayError(candidate.Channel.ID, req.UpstreamModel)
 				s.recordMemberSuccess(candidate.Channel.ID)
 				s.resetTransportFails(candidate.Member.ID)
-				s.resetGatewayTimeoutFails(candidate.Member.ID)
+				s.relaxSlowTransportStreak(candidate.Member.ID)
+				s.relaxGatewayTimeoutStreak(candidate.Member.ID)
 				s.resetAccountErrorFails(candidate.Channel.ID)
 				if s.latencyAware.Load() && result.LatencyMs > 0 {
 					s.observeLatency(candidate.Channel.ID, req.UpstreamModel, result.LatencyMs)
@@ -1326,10 +1327,11 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						// exemption and escalate on consecutive timeouts.
 						penalty = s.slowTransportPenalty(candidate.Member.ID, cooldown)
 						log.Printf("proxy: slow transport failure, cooling member=%d for %s (latency_ms=%d, request_id=%s)", candidate.Member.ID, penalty, result.LatencyMs, req.RequestID)
+						s.observeSlowTransportFailure(candidate.Member.ID)
 					} else {
 						penalty = s.transportPenalty(candidate.Member.ID, cooldown)
+						s.observeTransportFailure(candidate.Member.ID)
 					}
-					s.observeTransportFailure(candidate.Member.ID)
 				}
 				// A gateway timeout answer (524/522/504 with result.Err == nil)
 				// means the edge only gave up after the origin sat on the whole
@@ -1338,8 +1340,8 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// earns the escalation base instead of the bare retry-after
 				// default, and consecutive slow timeouts double the member
 				// cooldown (capped at 30m) so the next request does not pay the
-				// whole window again. A successful relay clears the streak via
-				// resetGatewayTimeoutFails.
+				// whole window again. A successful relay keeps the streak inside
+				// slowTimeoutFailureWindow (relaxGatewayTimeoutStreak).
 				if isSlowGatewayTimeoutResult(result) {
 					if p := s.slowGatewayTimeoutPenalty(candidate.Member.ID, cooldown); p > penalty {
 						penalty = p

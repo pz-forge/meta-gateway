@@ -99,7 +99,8 @@ func TestSlowGatewayTimeoutPenaltyEscalatesAndResets(t *testing.T) {
 		}
 		service.observeGatewayTimeoutFailure(7)
 	}
-	// A success resets the streak, so the next slow timeout is back at base.
+	// Clearing the member's health resets the streak, so the next slow
+	// timeout is back at base.
 	service.resetGatewayTimeoutFails(7)
 	if got := service.slowGatewayTimeoutPenalty(7, base); got != base {
 		t.Fatalf("slow penalty after reset = %v, want %v", got, base)

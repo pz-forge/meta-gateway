@@ -93,10 +93,11 @@ func TestSlowTransportPenaltyEscalatesAndFastPathStaysExempt(t *testing.T) {
 		if got := service.slowTransportPenalty(7, base); got != w {
 			t.Fatalf("slow penalty with %d prior fails = %v, want %v", i, got, w)
 		}
-		service.observeTransportFailure(7)
+		service.observeSlowTransportFailure(7)
 	}
-	// A success resets the streak, so the next slow failure is back at base.
-	service.resetTransportFails(7)
+	// Clearing the member's health resets the streak, so the next slow
+	// failure is back at base.
+	service.resetSlowTransportFails(7)
 	if got := service.slowTransportPenalty(7, base); got != base {
 		t.Fatalf("slow penalty after reset = %v, want %v", got, base)
 	}

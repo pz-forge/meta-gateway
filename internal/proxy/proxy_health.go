@@ -165,6 +165,15 @@ const slowTransportThreshold = 30 * time.Second
 // every base cooldown for hours on end.
 const slowTransportMaxCooldown = 30 * time.Minute
 
+// slowTimeoutFailureWindow keeps a slow-timeout streak alive across single
+// successes. Production member 1370 answers normal requests between 180s
+// timeouts (14:13/14:16/14:20/14:23 UTC) and member 1367 answers between 125s
+// 524s (21:08/21:11/21:15): clearing the streak on every success kept the
+// escalation at its base step, so the same member was re-hit and clients paid
+// the whole timeout window again. A streak older than this window is stale and
+// dropped.
+const slowTimeoutFailureWindow = 30 * time.Minute
+
 // isSlowTransportResult reports whether a transport failure took long enough
 // to be a timeout rather than a quick connection blip.
 func isSlowTransportResult(result *relay.Result) bool {
@@ -175,14 +184,18 @@ func isSlowTransportResult(result *relay.Result) bool {
 // already cost the client a long timeout window. The jitter exemption does not
 // apply: waiting 60-180s for a timeout is exactly the cost the next request
 // must not pay again. The first slow failure earns the base cooldown and each
-// further consecutive slow failure doubles it, capped at
-// slowTransportMaxCooldown; a success resets the streak via resetTransportFails.
+// further slow failure inside slowTimeoutFailureWindow doubles it, capped at
+// slowTransportMaxCooldown. Unlike the fast-transport streak, a single success
+// does not reset this one (see relaxSlowTransportStreak) so a flaky member
+// cannot keep restarting at the base step.
 func (s *Service) slowTransportPenalty(memberID int64, base time.Duration) time.Duration {
 	if base <= 0 {
 		return 0
 	}
+	now := s.now()
 	s.transportMu.Lock()
-	fails := s.transportFails[memberID]
+	s.pruneSlowTransportLocked(memberID, now)
+	fails := s.slowTransportFails[memberID]
 	s.transportMu.Unlock()
 	d := base
 	for i := 0; i < fails && d < slowTransportMaxCooldown; i++ {
@@ -192,6 +205,67 @@ func (s *Service) slowTransportPenalty(memberID int64, base time.Duration) time.
 		d = slowTransportMaxCooldown
 	}
 	return d
+}
+
+// pruneSlowTransportLocked drops a slow-transport streak older than
+// slowTimeoutFailureWindow, and sweeps the rest of the map once it grows past
+// the threshold so stale member IDs do not accumulate. Caller holds transportMu.
+func (s *Service) pruneSlowTransportLocked(memberID int64, now time.Time) {
+	if last, ok := s.slowTransportLast[memberID]; ok && now.Sub(last) > slowTimeoutFailureWindow {
+		delete(s.slowTransportFails, memberID)
+		delete(s.slowTransportLast, memberID)
+	}
+	if len(s.slowTransportLast) > 256 {
+		for id, at := range s.slowTransportLast {
+			if now.Sub(at) > slowTimeoutFailureWindow {
+				delete(s.slowTransportFails, id)
+				delete(s.slowTransportLast, id)
+			}
+		}
+	}
+}
+
+// observeSlowTransportFailure advances the member's slow-timeout streak. The
+// fast-transport streak keeps its reset-on-success semantics; this one survives
+// a success inside slowTimeoutFailureWindow so an interleaved healthy request
+// does not hand the next one the base cooldown again.
+func (s *Service) observeSlowTransportFailure(memberID int64) {
+	now := s.now()
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	if s.slowTransportFails == nil {
+		s.slowTransportFails = make(map[int64]int)
+	}
+	if s.slowTransportLast == nil {
+		s.slowTransportLast = make(map[int64]time.Time)
+	}
+	if last, ok := s.slowTransportLast[memberID]; ok && now.Sub(last) > slowTimeoutFailureWindow {
+		s.slowTransportFails[memberID] = 0
+	}
+	s.slowTransportFails[memberID]++
+	s.slowTransportLast[memberID] = now
+}
+
+// relaxSlowTransportStreak is called after a successful relay. It leaves a
+// recent slow-timeout streak alone (so the next slow failure keeps escalating)
+// and drops it once it is older than slowTimeoutFailureWindow.
+func (s *Service) relaxSlowTransportStreak(memberID int64) {
+	now := s.now()
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	if last, ok := s.slowTransportLast[memberID]; !ok || now.Sub(last) > slowTimeoutFailureWindow {
+		delete(s.slowTransportFails, memberID)
+		delete(s.slowTransportLast, memberID)
+	}
+}
+
+// resetSlowTransportFails clears the member's slow-transport streak outright
+// (the operator cleared the member's health).
+func (s *Service) resetSlowTransportFails(memberID int64) {
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	delete(s.slowTransportFails, memberID)
+	delete(s.slowTransportLast, memberID)
 }
 
 // observeTransportFailure advances the member's consecutive transport-failure
@@ -232,8 +306,11 @@ func isSlowGatewayTimeoutResult(result *relay.Result) bool {
 // that already cost the client the whole attempt window. Like
 // slowTransportPenalty there is no first-hit exemption: the wait has already
 // been paid. The first slow timeout earns the base cooldown and each further
-// consecutive one doubles it, capped at gatewayTimeoutMaxCooldown; a success
-// resets the streak via resetGatewayTimeoutFails.
+// slow one inside slowTimeoutFailureWindow doubles it, capped at
+// gatewayTimeoutMaxCooldown. A success does not reset a recent streak (see
+// relaxGatewayTimeoutStreak): production member 1367 answers 200s between
+// 125s 524s, and resetting on those kept the member being re-hit at the base
+// step over and over.
 //
 // The cooldown stays member-scoped on purpose: a channel can front several
 // upstream models and only the model that timed out was observed to hang, so
@@ -243,7 +320,9 @@ func (s *Service) slowGatewayTimeoutPenalty(memberID int64, base time.Duration) 
 	if base <= 0 {
 		return 0
 	}
+	now := s.now()
 	s.gatewayTimeoutMu.Lock()
+	s.pruneGatewayTimeoutLocked(memberID, now)
 	fails := s.gatewayTimeoutFails[memberID]
 	s.gatewayTimeoutMu.Unlock()
 	d := base
@@ -256,23 +335,64 @@ func (s *Service) slowGatewayTimeoutPenalty(memberID int64, base time.Duration) 
 	return d
 }
 
-// observeGatewayTimeoutFailure advances the member's consecutive slow
-// gateway-timeout streak (cleared by resetGatewayTimeoutFails on success).
+// pruneGatewayTimeoutLocked drops a slow gateway-timeout streak older than
+// slowTimeoutFailureWindow and sweeps the map once it grows past the threshold.
+// Caller holds gatewayTimeoutMu.
+func (s *Service) pruneGatewayTimeoutLocked(memberID int64, now time.Time) {
+	if last, ok := s.gatewayTimeoutLast[memberID]; ok && now.Sub(last) > slowTimeoutFailureWindow {
+		delete(s.gatewayTimeoutFails, memberID)
+		delete(s.gatewayTimeoutLast, memberID)
+	}
+	if len(s.gatewayTimeoutLast) > 256 {
+		for id, at := range s.gatewayTimeoutLast {
+			if now.Sub(at) > slowTimeoutFailureWindow {
+				delete(s.gatewayTimeoutFails, id)
+				delete(s.gatewayTimeoutLast, id)
+			}
+		}
+	}
+}
+
+// observeGatewayTimeoutFailure advances the member's slow gateway-timeout
+// streak and records when it happened; a streak older than
+// slowTimeoutFailureWindow starts over at one.
 func (s *Service) observeGatewayTimeoutFailure(memberID int64) {
+	now := s.now()
 	s.gatewayTimeoutMu.Lock()
 	defer s.gatewayTimeoutMu.Unlock()
 	if s.gatewayTimeoutFails == nil {
 		s.gatewayTimeoutFails = make(map[int64]int)
 	}
+	if s.gatewayTimeoutLast == nil {
+		s.gatewayTimeoutLast = make(map[int64]time.Time)
+	}
+	if last, ok := s.gatewayTimeoutLast[memberID]; ok && now.Sub(last) > slowTimeoutFailureWindow {
+		s.gatewayTimeoutFails[memberID] = 0
+	}
 	s.gatewayTimeoutFails[memberID]++
+	s.gatewayTimeoutLast[memberID] = now
 }
 
-// resetGatewayTimeoutFails clears the member's slow gateway-timeout streak after
-// a successful relay.
+// relaxGatewayTimeoutStreak is called after a successful relay. It keeps a
+// recent slow gateway-timeout streak alive (so the next slow timeout keeps
+// escalating) and drops it once it is older than slowTimeoutFailureWindow.
+func (s *Service) relaxGatewayTimeoutStreak(memberID int64) {
+	now := s.now()
+	s.gatewayTimeoutMu.Lock()
+	defer s.gatewayTimeoutMu.Unlock()
+	if last, ok := s.gatewayTimeoutLast[memberID]; !ok || now.Sub(last) > slowTimeoutFailureWindow {
+		delete(s.gatewayTimeoutFails, memberID)
+		delete(s.gatewayTimeoutLast, memberID)
+	}
+}
+
+// resetGatewayTimeoutFails clears the member's slow gateway-timeout streak
+// outright (the operator cleared the member's health).
 func (s *Service) resetGatewayTimeoutFails(memberID int64) {
 	s.gatewayTimeoutMu.Lock()
 	defer s.gatewayTimeoutMu.Unlock()
 	delete(s.gatewayTimeoutFails, memberID)
+	delete(s.gatewayTimeoutLast, memberID)
 }
 
 // accountErrorMaxCooldown caps the escalating account-level cooldown.
@@ -326,6 +446,7 @@ func (s *Service) ClearMemberRuntime(memberID, channelID int64, accountError boo
 	}
 	if memberID > 0 {
 		s.resetTransportFails(memberID)
+		s.resetSlowTransportFails(memberID)
 		s.resetGatewayTimeoutFails(memberID)
 		s.clearMemberModelCooldowns(memberID)
 	}
