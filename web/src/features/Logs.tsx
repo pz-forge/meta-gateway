@@ -20,6 +20,7 @@ import { EntityState } from "../components/EntityState";
 import { TelemetryStrip } from "../components/TelemetryStrip";
 import { TimeRangePicker, useUrlTimeRange } from "../components/TimeRangePicker";
 import { categorizeError } from "../errorCatalog";
+import { isFailedLog } from "../lib/logStatus";
 import {
   Button,
   DataTable,
@@ -213,16 +214,6 @@ function clientLabel(log: ProxyLog): string {
   const family = log.client_family ?? "";
   if (family && family !== "unknown") return family;
   return log.client_ua || family || "";
-}
-
-/**
- * A 2xx response can still be a failed delivery: a stream that broke after
- * bytes went out (completion_outcome = "failed", status 200). The API's
- * "failed" filter includes those rows, so the badge, the row tint and the
- * failed counter must agree with it instead of checking status >= 400 alone.
- */
-function isFailedLog(log: ProxyLog): boolean {
-  return log.status >= 400 || log.completion_outcome === "failed";
 }
 
 /**

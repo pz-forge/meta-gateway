@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { I18nProvider } from "../i18n";
@@ -13,7 +13,7 @@ function LocationProbe() {
 }
 
 /** Every endpoint the overview touches, so the range wiring is observable. */
-function renderDashboard(initialEntry = "/") {
+function renderDashboard(initialEntry = "/", recentLogs?: unknown[]) {
   const windowed: { path: string; params: URLSearchParams }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -71,7 +71,7 @@ function renderDashboard(initialEntry = "/") {
       } else if (path === "/admin/channels" || path === "/admin/downstream-keys") {
         body = [];
       } else if (path === "/admin/proxy-logs") {
-        body = [
+        body = recentLogs ?? [
           {
             id: 1,
             request_id: "req-1",
@@ -295,5 +295,43 @@ describe("member overview", () => {
       screen.queryByText("Clients call this URL with a downstream token."),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Replay/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("dashboard recent request tone", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem("meta-gateway.locale", "en");
+    localStorage.setItem("meta-gateway.admin-token", "test-token");
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  // A 200 recent request whose delivery failed (stream cut after bytes went
+  // out) must not look like a green success on the landing page.
+  it("tones a failed 200 delivery as a failure in the recent requests list", async () => {
+    const { container } = renderDashboard("/", [
+      {
+        id: 9,
+        request_id: "req-trunc",
+        channel_id: 1,
+        model: "trunc-model",
+        status: 200,
+        completion_outcome: "failed",
+        error_brief: "stream_interrupted",
+        latency_ms: 11583,
+        attempt: 1,
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    await screen.findByText("trunc-model");
+    const list = container.querySelector<HTMLElement>(".cockpit-log-list")!;
+    expect(list.querySelector(".cockpit-log-status.is-danger")).not.toBeNull();
+    expect(list.querySelector(".cockpit-log-status.is-ok")).toBeNull();
+    expect(within(list).getByText("Failed")).toBeInTheDocument();
+    expect(within(list).queryByText("200")).not.toBeInTheDocument();
   });
 });

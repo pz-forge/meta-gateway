@@ -395,6 +395,16 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 					streamFailureBrief = "stream_interrupted"
 				}
 			}
+			// Fill the (usually empty) error_detail for those rows too, so the
+			// expanded log row explains what happened instead of only naming the
+			// brief. Existing detail (e.g. an upstream error message) wins.
+			streamFailureDetail := ""
+			switch streamFailureBrief {
+			case "stream_interrupted":
+				streamFailureDetail = "upstream stream ended without a terminal signal; the client received a stream_interrupted frame"
+			case "stream_error_frame":
+				streamFailureDetail = "upstream sent a protocol error frame after partial stream output"
+			}
 			_, err := h.db.Exec(`UPDATE proxy_logs
 				SET completion_outcome = ?, total_ms = ?,
 					first_byte_ms = MAX(COALESCE(first_byte_ms, 0), ?),
@@ -404,8 +414,9 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 						WHEN ? <> 'ok' THEN 0
 						ELSE tokens_per_second END,
 					error_brief = CASE WHEN ? = 'canceled' AND status >= 500 THEN 'client_canceled' WHEN ? THEN 'duplicate_reasoning_content' WHEN ? <> '' THEN ? ELSE error_brief END,
+					error_detail = CASE WHEN ? <> '' AND COALESCE(error_detail, '') = '' THEN ? ELSE error_detail END,
 					status = CASE WHEN ? = 'canceled' AND status >= 500 THEN 499 ELSE status END
-				WHERE id = ?`, outcome, totalMs, generationAnchor, outcome, generationWindow, float64(generationWindow), outcome, outcome, streamAnomaly, streamFailureBrief, streamFailureBrief, outcome, meta.AttemptLogID)
+				WHERE id = ?`, outcome, totalMs, generationAnchor, outcome, generationWindow, float64(generationWindow), outcome, outcome, streamAnomaly, streamFailureBrief, streamFailureBrief, streamFailureDetail, streamFailureDetail, outcome, meta.AttemptLogID)
 			if err != nil {
 				log.Printf("availability: attempt completion: %v", err)
 			}

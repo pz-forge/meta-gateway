@@ -34,6 +34,7 @@ import { TimeRangePicker, describeRange, useUrlTimeRange } from "../components/T
 import { HourlyTrafficChart } from "../components/charts";
 import { Button, Page, Panel } from "../components/ui";
 import { formatCost, formatLatency, formatTokens, relativeTime } from "../lib/format";
+import { isFailedLog } from "../lib/logStatus";
 import { channelHealthState } from "./channelHealth";
 import { DashboardAura } from "../components/DashboardAura";
 import { GatewayPreview } from "../components/GatewayTransition";
@@ -772,7 +773,11 @@ export function DashboardView({
             ) : (
               <ul className="cockpit-log-list">
                 {recentLogs.map((log: ProxyLog) => {
-                  const tone = statusTone(log.status);
+                  // A 2xx row whose delivery failed (stream cut after bytes went
+                  // out) is not a green success: tone it as a failure and label
+                  // it like the logs page does.
+                  const failed = isFailedLog(log);
+                  const tone = failed && log.status < 400 ? "danger" : statusTone(log.status);
                   return (
                     <li key={log.id} className="cockpit-log-item">
                       <span className={`cockpit-log-status is-${tone}`} aria-hidden="true" />
@@ -793,7 +798,9 @@ export function DashboardView({
                         {(log.total_tokens ?? 0) > 0 ? (
                           <span className="mono-value">{formatTokens(log.total_tokens ?? 0)}</span>
                         ) : null}
-                        <span className={`badge badge-${tone}`}>{log.status}</span>
+                        <span className={`badge badge-${tone}`}>
+                          {failed && log.status < 400 ? t("status.failed") : log.status}
+                        </span>
                         <span className="mono-value">{log.latency_ms}ms</span>
                         <span className="cockpit-log-time">{relativeTime(log.created_at, t)}</span>
                       </div>

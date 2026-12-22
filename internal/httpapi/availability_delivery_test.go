@@ -155,12 +155,20 @@ func TestObservedDeliveryLabelsPostFirstByteStreamFailures(t *testing.T) {
 			handler.writeObservedUpstreamResult(rec, ctx, proxy.Request{RequestID: tc.name, Model: "alias", OpenAIPath: "chat/completions"},
 				&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
 				&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.sse))}, true, nil, nil, nil)
-			var outcome, brief string
-			if err := db.QueryRow(`SELECT completion_outcome, COALESCE(error_brief,'') FROM proxy_logs WHERE request_id=?`, tc.name).Scan(&outcome, &brief); err != nil {
+			var outcome, brief, detail string
+			if err := db.QueryRow(`SELECT completion_outcome, COALESCE(error_brief,''), COALESCE(error_detail,'') FROM proxy_logs WHERE request_id=?`, tc.name).Scan(&outcome, &brief, &detail); err != nil {
 				t.Fatal(err)
 			}
 			if outcome != tc.wantOutcome || brief != tc.wantBrief {
 				t.Fatalf("outcome=%s brief=%q, want %s/%q", outcome, brief, tc.wantOutcome, tc.wantBrief)
+			}
+			// The expanded log row shows error_detail, so the two labelled failures
+			// must carry an explanation while ok/canceled rows stay clean.
+			if tc.wantBrief != "" && detail == "" {
+				t.Fatalf("brief %q should come with an error_detail, got empty", brief)
+			}
+			if tc.wantBrief == "" && detail != "" {
+				t.Fatalf("outcome %s should not set error_detail, got %q", outcome, detail)
 			}
 			if tc.wantBrief == "stream_interrupted" && !strings.Contains(rec.Body.String(), "stream_interrupted") {
 				t.Fatalf("client should be told the stream was interrupted, body=%q", rec.Body.String())
