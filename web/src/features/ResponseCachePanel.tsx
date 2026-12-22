@@ -135,6 +135,20 @@ export function ResponseCachePanel() {
             </span>
             <span className="response-cache-hint">{t("cache.unstoredHint")}</span>
           </div>
+          <div className="response-cache-stat">
+            <span className="response-cache-value">{data?.stored ?? 0}</span>
+            <span className="response-cache-label">{t("cache.churn")}</span>
+            <span className="response-cache-hint">
+              {t("cache.churnBreakdown", {
+                stored: data?.stored ?? 0,
+                replaced: data?.replaced ?? 0,
+                expired: data?.evicted_expired ?? 0,
+                capacity: data?.evicted_capacity ?? 0,
+                cleared: data?.cleared ?? 0,
+              })}
+            </span>
+            <span className="response-cache-hint">{t("cache.churnHint")}</span>
+          </div>
         </div>
       )}
     </Panel>

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import { SessionProvider } from "../session";
@@ -34,6 +34,12 @@ const stats = (overrides: Record<string, unknown> = {}) => ({
   unstored_overflow: 3,
   unstored_canceled: 4,
   unstored_total: 10,
+  stored: 20,
+  replaced: 2,
+  evicted_expired: 9,
+  evicted_capacity: 6,
+  evicted_total: 15,
+  cleared: 0,
   since: "2026-12-21T20:50:46Z",
   ...overrides,
 });
@@ -68,6 +74,7 @@ describe("response cache panel", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
     localStorage.clear();
   });
@@ -81,6 +88,16 @@ describe("response cache panel", () => {
     );
     expect(screen.getByText("未落缓存")).toBeInTheDocument();
     expect(screen.getByText("10")).toBeInTheDocument();
+  });
+
+  it("explains entry churn so misses vs. entries can be reconciled", async () => {
+    setup(stats());
+    await waitFor(() =>
+      expect(
+        screen.getByText("写入 20 · 覆盖 2 · 过期淘汰 9 · 容量淘汰 6 · 手动清空 0"),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByText("条目周转")).toBeInTheDocument();
   });
 
   it("keeps the skipped breakdown in sync with the sampling knobs", async () => {

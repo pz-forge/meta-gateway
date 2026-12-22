@@ -76,7 +76,18 @@ type responseCache struct {
 	unstoredStatus        uint64
 	unstoredOverflow      uint64
 	unstoredCanceled      uint64
-	startedAt             time.Time
+	// Entry lifecycle counters for the current process generation (entries
+	// live in memory, so they reset together on restart and are deliberately
+	// not persisted). They close the accounting identity
+	// stored - replaced - evictedExpired - evictedCapacity - cleared == entries
+	// so "misses >> entries" is explained by churn (TTL expiry, LRU capacity,
+	// admin clears) instead of looking like a leak.
+	stored          uint64
+	replaced        uint64
+	evictedExpired  uint64
+	evictedCapacity uint64
+	cleared         uint64
+	startedAt       time.Time
 	// persistSince is when the cumulative window began; sink/lastSaved back the
 	// optional durability of the counters above (entries stay in memory).
 	persistSince time.Time
@@ -305,6 +316,7 @@ func (c *responseCache) get(key string) (*responseCacheEntry, bool) {
 	entry := el.Value.(*responseCacheEntry)
 	if !entry.expiresAt.After(c.now()) {
 		c.removeLocked(el)
+		c.evictedExpired++
 		return nil, false
 	}
 	c.order.MoveToFront(el)
@@ -322,12 +334,14 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 	now := c.now()
 	if el, ok := c.entries[key]; ok {
 		c.removeLocked(el)
+		c.replaced++
 	}
 	for el := c.order.Back(); el != nil; {
 		prev := el.Prev()
 		entry := el.Value.(*responseCacheEntry)
 		if !entry.expiresAt.After(now) {
 			c.removeLocked(el)
+			c.evictedExpired++
 		}
 		el = prev
 	}
@@ -337,6 +351,7 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 			break
 		}
 		c.removeLocked(back)
+		c.evictedCapacity++
 	}
 	entry := &responseCacheEntry{
 		key:         key,
@@ -348,6 +363,7 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 	}
 	entry.promptTokens, entry.completionTokens = extractUsageTokens(body)
 	c.entries[key] = c.order.PushFront(entry)
+	c.stored++
 }
 
 func (c *responseCache) removeLocked(el *list.Element) {
@@ -363,6 +379,7 @@ func (c *responseCache) clear() int {
 	n := len(c.entries)
 	c.entries = make(map[string]*list.Element)
 	c.order.Init()
+	c.cleared += uint64(n)
 	return n
 }
 
@@ -496,6 +513,16 @@ type responseCacheStats struct {
 	UnstoredOverflow      uint64  `json:"unstored_overflow"`
 	UnstoredCanceled      uint64  `json:"unstored_canceled"`
 	UnstoredTotal         uint64  `json:"unstored_total"`
+	// Entry lifecycle counters for the current process generation. They let an
+	// operator reconcile "misses far exceed entries" against churn instead of
+	// guessing: stored - replaced - evicted_expired - evicted_capacity -
+	// cleared == entries always holds within one process lifetime.
+	Stored          uint64 `json:"stored"`
+	Replaced        uint64 `json:"replaced"`
+	EvictedExpired  uint64 `json:"evicted_expired"`
+	EvictedCapacity uint64 `json:"evicted_capacity"`
+	EvictedTotal    uint64 `json:"evicted_total"`
+	Cleared         uint64 `json:"cleared"`
 }
 
 func (c *responseCache) snapshot() responseCacheStats {
@@ -537,6 +564,12 @@ func (c *responseCache) snapshot() responseCacheStats {
 		UnstoredOverflow:      c.unstoredOverflow,
 		UnstoredCanceled:      c.unstoredCanceled,
 		UnstoredTotal:         c.unstoredError + c.unstoredStatus + c.unstoredOverflow + c.unstoredCanceled,
+		Stored:                c.stored,
+		Replaced:              c.replaced,
+		EvictedExpired:        c.evictedExpired,
+		EvictedCapacity:       c.evictedCapacity,
+		EvictedTotal:          c.evictedExpired + c.evictedCapacity,
+		Cleared:               c.cleared,
 	}
 }
 

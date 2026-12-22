@@ -850,6 +850,11 @@ export const zh: Dict = {
   "cache.unstoredBreakdown":
     "上游错误 {error} · 非 2xx {status} · 正文超限 {overflow} · 客户端取消 {canceled}",
   "cache.unstoredHint": "已判定可缓存、但响应没存进缓存的次数（未命中与条目数的差额来源）。",
+  "cache.churn": "条目周转",
+  "cache.churnBreakdown":
+    "写入 {stored} · 覆盖 {replaced} · 过期淘汰 {expired} · 容量淘汰 {capacity} · 手动清空 {cleared}",
+  "cache.churnHint":
+    "本次进程启动以来的条目进出（重启归零，与条目数同步）；写入−覆盖−淘汰−清空=当前条目。",
   "cache.coalesced": "并发合并",
   "cache.coalescedHint":
     "同一请求同时到达时，跟随首个请求直接复用响应，未额外请求上游（不计入命中率）。",

@@ -2132,6 +2132,13 @@ export interface ResponseCacheStats {
   unstored_overflow: number;
   unstored_canceled: number;
   unstored_total: number;
+  /** Entry lifecycle for the current process generation. */
+  stored: number;
+  replaced: number;
+  evicted_expired: number;
+  evicted_capacity: number;
+  evicted_total: number;
+  cleared: number;
 }
 export interface ModelReplacementRequest {
   change_ids: number[];
