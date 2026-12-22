@@ -75,9 +75,30 @@ func StopBackground(ctx context.Context) {
 	}
 }
 
+// consoleCSP locks the console shell to same-origin scripts. It is the
+// backstop for the admin token kept in browser storage: even if a future
+// template slip injected markup, inline/external scripts would not run.
+//   - script-src 'self': the Vite build emits only external module scripts.
+//   - style-src keeps 'unsafe-inline' (React components set style attributes)
+//     plus Google Fonts, the only third-party stylesheet the shell loads.
+//   - img-src allows data:/blob: (image studio previews) and https: (plugin
+//     store logos), none of which can execute script.
+//   - frame-src 'self': plugin UIs are proxied on the same origin.
+const consoleCSP = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+	"font-src 'self' data: https://fonts.gstatic.com; " +
+	"img-src 'self' data: blob: https:; " +
+	"connect-src 'self'; " +
+	"frame-src 'self'; " +
+	"frame-ancestors 'none'; " +
+	"base-uri 'self'; " +
+	"form-action 'self'; " +
+	"object-src 'none'"
+
 // securityHeaders guards console/admin responses: no framing (clickjack),
-// no MIME sniffing, strict referrer, and no caching of any page that could
-// hold session data in the DOM.
+// no MIME sniffing, strict referrer, a restrictive CSP, and no caching of any
+// page that could hold session data in the DOM.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -85,6 +106,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", consoleCSP)
 		next.ServeHTTP(w, r)
 	})
 }

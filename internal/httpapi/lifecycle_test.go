@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -65,5 +66,40 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 		t.Fatalf("X-Frame-Options=%q want DENY", got)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatal("missing Content-Security-Policy")
+	}
+	for _, directive := range []string{
+		"default-src 'self'",
+		"script-src 'self'",
+		"object-src 'none'",
+		"frame-ancestors 'none'",
+		"base-uri 'self'",
+		"connect-src 'self'",
+		"frame-src 'self'",
+	} {
+		if !strings.Contains(csp, directive) {
+			t.Fatalf("CSP %q missing %q", csp, directive)
+		}
+	}
+	// Sources the console genuinely needs must stay allowed, otherwise the
+	// shell breaks (Google Fonts stylesheet/fonts, inline component styles,
+	// data/blob images, https plugin logos).
+	for _, allowed := range []string{
+		"https://fonts.googleapis.com",
+		"https://fonts.gstatic.com",
+		"'unsafe-inline'",
+		"data:",
+		"blob:",
+	} {
+		if !strings.Contains(csp, allowed) {
+			t.Fatalf("CSP %q missing allowed source %q", csp, allowed)
+		}
+	}
+	// The admin token lives in browser storage; never allow inline/eval script.
+	if strings.Contains(csp, "script-src 'self' 'unsafe-inline'") || strings.Contains(csp, "unsafe-eval") {
+		t.Fatalf("CSP %q weakens script-src", csp)
 	}
 }
