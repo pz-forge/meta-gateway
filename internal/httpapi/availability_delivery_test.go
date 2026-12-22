@@ -397,3 +397,51 @@ func TestObservedDeliveryNoTPSForCanceledStream(t *testing.T) {
 		t.Fatalf("tps=%.1f for outcome=%s, want 0 (total=%d first=%d)", tps, outcome, totalMs, firstByte)
 	}
 }
+
+// The dashboard usage summary and series read usage_records, which only had
+// the HTTP status. A 200 stream that broke mid-delivery was therefore counted
+// as a success there while the logs page showed it failed. The final outcome
+// is mirrored onto the metered row so both views agree.
+func TestObservedDeliveryMirrorsFailedOutcomeOntoUsageRecord(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+	for _, tc := range []struct {
+		name, sse, want string
+	}{
+		{"usage-broken", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "failed"},
+		{"usage-complete", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := db.Usage.Insert(&domain.UsageRecord{
+				RequestID: tc.name, ChannelID: 8, Model: "alias", Path: "chat/completions",
+				TotalTokens: 12, Status: 200,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: tc.name, ChannelID: 8, MemberID: 9,
+				RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler.writeObservedUpstreamResult(httptest.NewRecorder(), context.Background(),
+				proxy.Request{RequestID: tc.name, Model: "alias", OpenAIPath: "chat/completions"},
+				&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
+				&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.sse))}, true, nil, nil, nil)
+			var got string
+			if err := db.QueryRow(`SELECT completion_outcome FROM usage_records WHERE request_id=?`, tc.name).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("usage completion_outcome = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

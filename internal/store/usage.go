@@ -191,9 +191,9 @@ func (s *UsageStore) SummaryRange(scope UsageScope, since, until *time.Time) (do
 		COALESCE(SUM(total_tokens),0),
 		COALESCE(SUM(cache_read_tokens),0),
 		COALESCE(SUM(cache_creation_tokens),0),
-		COALESCE(SUM(CASE WHEN status >= 200 AND status < 300 THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN status >= 200 AND status < 300 AND COALESCE(completion_outcome, '') <> 'failed' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN status >= 400 AND status < 500 THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN status >= 500 OR (status >= 200 AND status < 300 AND COALESCE(completion_outcome, '') = 'failed') THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN status < 200 OR (status >= 300 AND status < 400) THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(cost),0)
 		FROM usage_records`
@@ -356,7 +356,7 @@ func (s *UsageStore) Series(scope UsageScope, since, until time.Time, buckets in
 	rows, err := s.db.Query(
 		`SELECT CAST((CAST(strftime('%s', created_at) AS INTEGER) - ?) / ? AS INTEGER) AS idx,
 			COUNT(*),
-			COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status >= 400 OR COALESCE(completion_outcome, '') = 'failed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(total_tokens), 0),
 			COALESCE(SUM(prompt_tokens), 0),
 			COALESCE(SUM(completion_tokens), 0),
@@ -431,7 +431,7 @@ func (s *UsageStore) TopModels(scope UsageScope, since, until *time.Time, limit 
 		`SELECT model, COUNT(*),
 			COALESCE(SUM(total_tokens), 0),
 			COALESCE(SUM(cost), 0),
-			COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN status >= 400 OR COALESCE(completion_outcome, '') = 'failed' THEN 1 ELSE 0 END), 0)
 		FROM usage_records
 		WHERE `+strings.Join(where, " AND ")+`
 		GROUP BY model

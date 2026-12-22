@@ -334,6 +334,17 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			UpstreamModel: upstream, GroupName: actualGroup, Path: req.OpenAIPath, Outcome: outcome, Status: tracked.status}); err != nil {
 			log.Printf("availability: final request: %v", err)
 		}
+		// usage_records only stores the HTTP status, so a delivery that got 200
+		// and then broke mid-stream used to count as a success in the usage
+		// summary and never showed up in the failed series, while the logs page
+		// already labels it failed. Mirror the final outcome onto the metered
+		// row so both views share one definition of "failed". Successful rows
+		// keep the default empty value and pay no extra write.
+		if outcome == "failed" {
+			if _, err := h.db.Exec(`UPDATE usage_records SET completion_outcome = 'failed' WHERE request_id = ? AND COALESCE(completion_outcome, '') <> 'failed'`, req.RequestID); err != nil {
+				log.Printf("availability: usage outcome: %v", err)
+			}
+		}
 		if meta != nil && meta.AttemptLogID > 0 {
 			// total_ms is the full client-visible duration, while latency_ms
 			// keeps its historical time-to-upstream-headers meaning for existing
