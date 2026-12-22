@@ -853,35 +853,39 @@ func TestStableFirstGraySplitAndPromotion(t *testing.T) {
 	}
 
 	// (b) Lower the promote bar and keep relaying until the draw hits the gray
-	// channel enough times to promote (RecordGraySuccess on 2xx).
+	// channel enough times to promote (RecordGraySuccess on 2xx). The 1/N draw
+	// is random per request, so a fixed 30-request window leaves a ~4% chance of
+	// drawing fewer than 3 gray hits (it did flake on CI); poll the channel
+	// state and stop as soon as the mark clears.
 	ed["stable_first_promote_requests"] = 3
 	adminPut(t, server.URL, "/admin/runtime-settings", ed)
-	for i := 0; i < 30; i++ {
-		relay()
-		logs = adminLogsGET(t, server.URL)
-		for _, entry := range logs {
-			if intField(t, entry, "channel_id") == int(gray.ID) && entry["cache_read_tokens"] == nil && entry["status"] != nil {
-				// any row proves traffic flowed; promotion state checked below
+	grayPromoted := func() bool {
+		channels := adminGET(t, server.URL, "/admin/channels")
+		arr, _ := channels.([]any)
+		for _, raw := range arr {
+			ch, ok := raw.(map[string]any)
+			if !ok || int64(ch["id"].(float64)) != gray.ID {
+				continue
 			}
+			sf, _ := ch["stable_first"].(bool)
+			return !sf // omitempty drops the field once the mark is cleared
+		}
+		return false
+	}
+	promoted := false
+	for i := 0; i < 80 && !promoted; i++ {
+		relay()
+		if i%5 == 4 {
+			promoted = grayPromoted()
 		}
 	}
-	// The gray channel must now be promoted: the stable_first mark cleared
-	// (omitempty removes the field from JSON when false).
+	if !promoted {
+		promoted = grayPromoted()
+	}
 	channels := adminGET(t, server.URL, "/admin/channels")
 	rawChannels, _ := json.Marshal(channels)
 	t.Logf("channels after promotion window: %s", rawChannels)
-	stillGray := false
-	if arr, ok := channels.([]any); ok {
-		for _, raw := range arr {
-			ch := raw.(map[string]any)
-			if int64(ch["id"].(float64)) == gray.ID {
-				if sf, ok := ch["stable_first"].(bool); ok && sf {
-					stillGray = true
-				}
-			}
-		}
-	}
-	if stillGray {
+	if !promoted {
 		t.Fatalf("gray channel was not promoted after hitting promote threshold")
 	}
 
