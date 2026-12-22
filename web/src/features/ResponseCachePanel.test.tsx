@@ -6,7 +6,10 @@ import { SessionProvider } from "../session";
 import { ResponseCachePanel } from "./ResponseCachePanel";
 
 const json = (body: unknown) =>
-  new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
 
 const stats = (overrides: Record<string, unknown> = {}) => ({
   enabled: true,

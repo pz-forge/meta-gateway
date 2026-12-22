@@ -849,8 +849,7 @@ export const zh: Dict = {
   "cache.unstored": "未落缓存",
   "cache.unstoredBreakdown":
     "上游错误 {error} · 非 2xx {status} · 正文超限 {overflow} · 客户端取消 {canceled}",
-  "cache.unstoredHint":
-    "已判定可缓存、但响应没存进缓存的次数（未命中与条目数的差额来源）。",
+  "cache.unstoredHint": "已判定可缓存、但响应没存进缓存的次数（未命中与条目数的差额来源）。",
   "cache.coalesced": "并发合并",
   "cache.coalescedHint":
     "同一请求同时到达时，跟随首个请求直接复用响应，未额外请求上游（不计入命中率）。",

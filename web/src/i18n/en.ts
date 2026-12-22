@@ -915,7 +915,8 @@ export const en: Dict = {
   "cache.skippedBreakdown":
     "sampling {sampling} · no-store {noStore} · ineligible path {path} · invalid {invalid}",
   "cache.allowSamplingOn": "Requests carrying sampling knobs may hit the cache.",
-  "cache.allowSamplingOff": "Sampling knobs (temperature>0 / top_p / top_k) bypass the cache by default.",
+  "cache.allowSamplingOff":
+    "Sampling knobs (temperature>0 / top_p / top_k) bypass the cache by default.",
   "cache.unstored": "Missed, not stored",
   "cache.unstoredBreakdown":
     "upstream error {error} · non-2xx {status} · body too large {overflow} · client canceled {canceled}",
