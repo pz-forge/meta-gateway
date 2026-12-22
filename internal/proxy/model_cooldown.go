@@ -67,15 +67,26 @@ func isModelScopedUnavailable(status int, text string) bool {
 // outage ("No available channel for model X under group Y").
 const modelScopedMaxCooldown = 30 * time.Minute
 
-// modelScopedPenalty advances the (member, model) consecutive model-scoped
-// failure streak and returns the cooldown to apply for this failure: the first
-// hit keeps the base cooldown, every repeat doubles it up to
+// modelScopedFailureWindow is how long a model-scoped failure stays part of
+// the pair's streak even when a later request succeeds. A member×model pair
+// can be flaky rather than dead: in production channel 33 member 1370 hit 65
+// "No available channel ... (retry)" error frames in 24h with 51 of the 64
+// gaps under 10 minutes, yet most of its requests still succeeded. Clearing
+// the streak on the first success reset escalation to the 30s base every
+// time, so each burst kept burning one upstream attempt per minute; keeping
+// the streak for this window lets a burst escalate (base → 2x → … → 30m) and
+// expire on its own once the pair has been quiet that long.
+const modelScopedFailureWindow = 30 * time.Minute
+
+// modelScopedPenalty advances the (member, model) model-scoped failure streak
+// and returns the cooldown to apply for this failure: the first hit keeps the
+// base cooldown, every repeat inside modelScopedFailureWindow doubles it up to
 // modelScopedMaxCooldown. A group-level gap usually outlives the 30s base
 // cooldown — in production channel 33 × deepseek-v4.1-flash failed this way for
 // days — so a fixed window re-picked the pair every 30 seconds and burned an
-// upstream attempt per request. The streak is reset by a successful relay for
-// that pair (clearModelCooldown) or when the operator clears the member's
-// runtime state (clearMemberModelCooldowns).
+// upstream attempt per request. The streak expires after
+// modelScopedFailureWindow without another failure, and operator resets
+// (ClearModelCooldown / clearMemberModelCooldowns) drop it immediately.
 func (s *Service) modelScopedPenalty(memberID int64, model string, base time.Duration) time.Duration {
 	if memberID <= 0 || base <= 0 {
 		return base
@@ -90,20 +101,32 @@ func (s *Service) modelScopedPenalty(memberID int64, model string, base time.Dur
 	if s.modelScopedFails == nil {
 		s.modelScopedFails = make(map[memberModel]int)
 	}
+	if s.modelScopedLastFailure == nil {
+		s.modelScopedLastFailure = make(map[memberModel]time.Time)
+	}
 	// Opportunistic sweep so the streak map does not grow without bound: drop
-	// streaks of pairs that hold no active cooldown (and are not the pair that
-	// is failing right now, whose expired window is exactly what we escalate).
+	// streaks that are past their window and hold no active cooldown (and are
+	// not the pair that is failing right now).
 	if len(s.modelScopedFails) > 256 {
 		for k := range s.modelScopedFails {
 			if k == key {
 				continue
 			}
+			if last, ok := s.modelScopedLastFailure[k]; ok && now.Sub(last) <= modelScopedFailureWindow {
+				continue
+			}
 			if until, ok := s.modelCooldowns[k]; !ok || !until.After(now) {
 				delete(s.modelScopedFails, k)
+				delete(s.modelScopedLastFailure, k)
 			}
 		}
 	}
-	s.modelScopedFails[key]++
+	if last, ok := s.modelScopedLastFailure[key]; !ok || now.Sub(last) > modelScopedFailureWindow {
+		s.modelScopedFails[key] = 1
+	} else {
+		s.modelScopedFails[key]++
+	}
+	s.modelScopedLastFailure[key] = now
 	n := s.modelScopedFails[key]
 	penalty := base
 	for i := 1; i < n && penalty < modelScopedMaxCooldown; i++ {
@@ -163,6 +186,23 @@ func (s *Service) isModelCooling(memberID int64, model string) bool {
 	return true
 }
 
+// releaseModelCooldown drops the active cooldown for a pair after a successful
+// relay but keeps its failure streak: a flaky pair that succeeds once and then
+// fails again inside modelScopedFailureWindow must continue escalating instead
+// of restarting at the base window. The streak expires on its own once the pair
+// has been quiet that long (see modelScopedPenalty).
+func (s *Service) releaseModelCooldown(memberID int64, model string) {
+	if memberID <= 0 {
+		return
+	}
+	key := memberModel{MemberID: memberID, Model: normalizeCooldownModel(model)}
+	s.paramMu.Lock()
+	defer s.paramMu.Unlock()
+	delete(s.modelCooldowns, key)
+}
+
+// clearModelCooldown drops the cooldown and the failure streak for a pair, so
+// the next failure starts again at the base window.
 func (s *Service) clearModelCooldown(memberID int64, model string) {
 	if memberID <= 0 {
 		return
@@ -172,6 +212,7 @@ func (s *Service) clearModelCooldown(memberID int64, model string) {
 	defer s.paramMu.Unlock()
 	delete(s.modelCooldowns, key)
 	delete(s.modelScopedFails, key)
+	delete(s.modelScopedLastFailure, key)
 }
 
 // ClearModelCooldown releases one member×model cooldown and resets its failure
@@ -194,6 +235,7 @@ func (s *Service) ClearModelCooldown(memberID int64, model string) bool {
 	_, streak := s.modelScopedFails[key]
 	delete(s.modelCooldowns, key)
 	delete(s.modelScopedFails, key)
+	delete(s.modelScopedLastFailure, key)
 	return cooled || streak
 }
 
@@ -212,6 +254,11 @@ func (s *Service) clearMemberModelCooldowns(memberID int64) {
 	for key := range s.modelScopedFails {
 		if key.MemberID == memberID {
 			delete(s.modelScopedFails, key)
+		}
+	}
+	for key := range s.modelScopedLastFailure {
+		if key.MemberID == memberID {
+			delete(s.modelScopedLastFailure, key)
 		}
 	}
 }

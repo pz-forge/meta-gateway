@@ -15,8 +15,10 @@ import (
 // deepseek-v4.1-flash kept failing this way for days, so a fixed window picked
 // the pair again every 30 seconds and burned one upstream attempt per request.
 // Repeated failures of the same (member, model) must therefore escalate the
-// cooldown (base → 2x → 4x … capped at 30m), and a successful relay or an
-// operator reset must clear the streak.
+// cooldown (base → 2x → 4x … capped at 30m). A single success releases the
+// active cooldown but keeps the recent-failure streak (flaky pairs fail again
+// inside the window), the streak expires after modelScopedFailureWindow of
+// quiet, and an operator reset clears it immediately.
 func TestModelScopedCooldownEscalatesAcrossRepeatedOutages(t *testing.T) {
 	errFrame := "data: " + `{"error":{"message":"No available channel for model model under group Rice (retry)","type":"new_api_error","code":"get_channel_failed"}}` + "\n\n"
 	okStream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
@@ -63,7 +65,8 @@ func TestModelScopedCooldownEscalatesAcrossRepeatedOutages(t *testing.T) {
 }
 
 func TestModelScopedPenaltyEscalatesAndResets(t *testing.T) {
-	service := &Service{now: func() time.Time { return time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC) }}
+	now := time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC)
+	service := &Service{now: func() time.Time { return now }}
 	base := 30 * time.Second
 	want := []time.Duration{
 		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
@@ -78,11 +81,26 @@ func TestModelScopedPenaltyEscalatesAndResets(t *testing.T) {
 	if got := service.modelScopedPenalty(7, "other", base); got != base {
 		t.Fatalf("other model = %s, want base %s", got, base)
 	}
-	// A successful relay for the pair clears the streak.
+	// A successful relay releases the active cooldown but keeps the streak, so
+	// a flaky pair that fails again inside the window keeps escalating.
+	service.recordModelCooldown(7, "m", time.Minute)
+	service.releaseModelCooldown(7, "m")
+	if service.isModelCooling(7, "m") {
+		t.Fatalf("releaseModelCooldown left the pair cooling")
+	}
+	if got := service.modelScopedPenalty(7, "m", base); got != modelScopedMaxCooldown {
+		t.Fatalf("failure after success inside window = %s, want %s", got, modelScopedMaxCooldown)
+	}
+	// Once the pair has been quiet beyond the window, the streak expires.
+	now = now.Add(modelScopedFailureWindow + time.Second)
+	if got := service.modelScopedPenalty(7, "m", base); got != base {
+		t.Fatalf("after quiet window = %s, want base %s", got, base)
+	}
+	// An explicit reset drops the streak immediately.
 	service.modelScopedPenalty(7, "m", base)
 	service.clearModelCooldown(7, "m")
 	if got := service.modelScopedPenalty(7, "m", base); got != base {
-		t.Fatalf("after success = %s, want base %s", got, base)
+		t.Fatalf("after clear = %s, want base %s", got, base)
 	}
 	// Clearing the member runtime resets every streak for that member.
 	service.modelScopedPenalty(7, "m", base)

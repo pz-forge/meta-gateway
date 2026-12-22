@@ -1222,7 +1222,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// usage block, the relay handler bills the estimate instead of zero.
 			result.PromptEstimate = estimatedPromptTokens
 			if !result.StreamAnomaly {
-				s.clearModelCooldown(candidate.Member.ID, effectiveModel)
+				s.releaseModelCooldown(candidate.Member.ID, effectiveModel)
 			}
 			return result, meta
 		}

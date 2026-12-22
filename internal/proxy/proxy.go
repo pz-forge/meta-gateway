@@ -239,11 +239,16 @@ type Service struct {
 	paramMu         sync.Mutex
 	maxOutputTokens map[string]int
 	modelCooldowns  map[memberModel]time.Time
-	// modelScopedFails counts consecutive model-scoped failures per
-	// (member, model) so the cooldown can escalate; guarded by paramMu.
+	// modelScopedFails counts recent model-scoped failures per (member, model)
+	// so the cooldown can escalate; guarded by paramMu. The streak survives a
+	// single success and only expires after modelScopedFailureWindow without
+	// another failure, so a burst of failures still escalates.
 	modelScopedFails map[memberModel]int
-	rateLimitMu      sync.Mutex
-	rateLimits       map[channelModel]RateLimitSnapshot
+	// modelScopedLastFailure is when each pair last hit a model-scoped
+	// failure (drives streak expiry); guarded by paramMu.
+	modelScopedLastFailure map[memberModel]time.Time
+	rateLimitMu            sync.Mutex
+	rateLimits             map[channelModel]RateLimitSnapshot
 }
 
 // channelModel scopes adaptive latency/error EWMA to one channel on one model,
