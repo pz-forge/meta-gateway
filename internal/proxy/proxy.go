@@ -242,8 +242,8 @@ type Service struct {
 	// modelScopedFails counts consecutive model-scoped failures per
 	// (member, model) so the cooldown can escalate; guarded by paramMu.
 	modelScopedFails map[memberModel]int
-	rateLimitMu     sync.Mutex
-	rateLimits      map[channelModel]RateLimitSnapshot
+	rateLimitMu      sync.Mutex
+	rateLimits       map[channelModel]RateLimitSnapshot
 }
 
 // channelModel scopes adaptive latency/error EWMA to one channel on one model,
