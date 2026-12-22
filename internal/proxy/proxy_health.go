@@ -71,6 +71,46 @@ func (s *Service) recordAccountError(req Request, channelID int64, model string,
 		log.Printf("proxy: record account error channel_id=%d: %v", channelID, err)
 	}
 	s.observeError(channelID, model)
+	s.alertAccountErrorOnce(channelID, model, cooldown)
+}
+
+// accountErrorStreak returns the channel's current consecutive account-error
+// count. accountErrorPenalty increments it while computing the cooldown that
+// recordAccountError is handed, so streak == 1 identifies the first failure of
+// a fresh outage.
+func (s *Service) accountErrorStreak(channelID int64) int {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	return s.accountFails[channelID]
+}
+
+// alertAccountErrorOnce tells the operator about an account-level failure the
+// first time it hits. An upstream 403 like "insufficient_user_quota" cools
+// every route member of the channel for 30 minutes and up, while the channel's
+// probe still answers OK (the probe does not hit the same quota) and none of
+// the alert-rule metrics (request fail rate, probe error, availability, model
+// change) carries an account_error signal. In production channel 33 hit exactly
+// this four times in one day and nothing surfaced it outside proxy_logs. Only
+// streak == 1 alerts (escalated repeats stay quiet and the operator already
+// knows); a success resets the streak via resetAccountErrorFails, so the next
+// fresh outage alerts again.
+func (s *Service) alertAccountErrorOnce(channelID int64, model string, cooldown time.Duration) {
+	if s.accountErrorStreak(channelID) != 1 {
+		return
+	}
+	notifier := s.notifier.Load()
+	if notifier == nil {
+		return
+	}
+	name := ""
+	if s.db != nil && s.db.Channel != nil {
+		if ch, err := s.db.Channel.GetByID(channelID); err == nil && ch != nil {
+			name = ch.Name
+		}
+	}
+	notifier.SendAlert(context.Background(), webhook.AlertWarning, "上游账号告警",
+		fmt.Sprintf("渠道 #%d (%s) 返回账户级错误，已冷却整个渠道 %s（触发模型 %s）。请检查上游账号余额/订阅额度；成功请求后会自动恢复。",
+			channelID, name, cooldown, model))
 }
 
 // recordChannelRateLimit cools every route member of the channel (all routes,
