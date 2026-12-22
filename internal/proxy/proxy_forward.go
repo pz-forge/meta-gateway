@@ -1100,6 +1100,23 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				if category == "account_error" {
 					break
 				}
+				// A model-scoped outage ("No available channel for model X
+				// under group Y") is a property of this key's upstream group,
+				// not a transient blip: re-sending to the same key cannot heal
+				// it. Move on to the next key (another key on the channel may
+				// sit in a group that does serve the model) or the next
+				// candidate, and let the channel-level branch cool only this
+				// (member, model) pair. This also covers the same rejection
+				// wrapped in a 200 stream error frame.
+				if result.Err == nil || streamErrorFrameFound {
+					scopedText := modelNotFoundText(result)
+					if streamErrorFrameFound {
+						scopedText = streamErrorFrameMessage
+					}
+					if isModelScopedUnavailable(result.StatusCode, scopedText) {
+						break
+					}
+				}
 				if keyAttempt >= keyRetries {
 					break
 				}
@@ -1308,7 +1325,17 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// A model-scoped outage ("当前分组 default 下对于模型 X 无可用渠道")
 				// says nothing about the channel's other models: cool only this
 				// (member, model) pair in memory instead of the whole channel.
-				if result.Err == nil && isModelScopedUnavailable(result.StatusCode, modelNotFoundText(result)) {
+				// The same rejection also arrives as a 200 stream that opens with
+				// an error frame ("No available channel for model X under group
+				// Y"): then result.Err is set and result.Body is nil, so the text
+				// has to come from streamErrorFrameMessage. Without this those
+				// frames fell through to the channel-wide branch and the pair kept
+				// being retried on every request.
+				modelScopedText := modelNotFoundText(result)
+				if streamErrorFrameFound {
+					modelScopedText = streamErrorFrameMessage
+				}
+				if (result.Err == nil || streamErrorFrameFound) && isModelScopedUnavailable(result.StatusCode, modelScopedText) {
 					modelScoped = true
 					if penalty <= 0 {
 						penalty = cooldown

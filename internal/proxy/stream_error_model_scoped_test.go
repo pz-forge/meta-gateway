@@ -1,0 +1,62 @@
+package proxy
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/lan/meta-gateway/internal/relay"
+)
+
+// A 200 SSE stream that opens with an error frame saying "No available channel
+// for model X under group Y" is the new-api way of reporting a model-scoped
+// outage. Before this fix the frame reached the failure bookkeeping with
+// result.Err set and result.Body nil, so the model-scoped branch (which
+// required result.Err == nil and read the text from the body) never ran: the
+// whole member was cooled and the pair kept being retried on every request.
+// It must cool only the hit (member, model) pair, like the same rejection
+// delivered as a plain HTTP body.
+func TestStreamErrorFrameModelScopedUnavailableCoolsOnlyThatModel(t *testing.T) {
+	errFrame := "data: " + `{"error":{"message":"No available channel for model deepseek-v4.1-flash-1214 under group Rice (retry)","type":"new_api_error","code":"get_channel_failed"}}` + "\n\n"
+	okStream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusOK, errFrame),
+		response(http.StatusOK, okStream),
+	}}
+	service, db, highMember, lowMember := setupProxy(t, upstream)
+
+	result := service.ChatCompletions(context.Background(), Request{
+		RequestID: "req-stream-frame-model-scoped",
+		Model:     "model",
+		Body:      []byte(`{"model":"model","stream":true}`),
+		Stream:    true,
+	})
+	if result.Err != nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	defer result.Body.Close()
+	if len(upstream.calls) != 2 {
+		t.Fatalf("calls = %d, want 2 (failover to the other channel)", len(upstream.calls))
+	}
+
+	hit, err := db.RouteMember.GetByID(highMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hit.CooldownUntil != nil {
+		t.Fatalf("model-scoped failure must not cool the whole member, got cooldown %v", hit.CooldownUntil)
+	}
+	if !service.isModelCooling(highMember, "model") {
+		t.Fatal("expected the hit (member, model) pair to be cooling")
+	}
+	low, err := db.RouteMember.GetByID(lowMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if low.CooldownUntil != nil {
+		t.Fatalf("low member should not be cooled, got %v", low.CooldownUntil)
+	}
+	if service.isModelCooling(lowMember, "model") {
+		t.Fatal("low member should not be model-cooled")
+	}
+}

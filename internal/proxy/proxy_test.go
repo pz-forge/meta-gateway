@@ -611,14 +611,14 @@ func TestRequestShapedClientErrorWinsOverTrailing5xx(t *testing.T) {
 	upstream := &queuedRelay{results: []*relay.Result{
 		response(http.StatusBadRequest, `{"error":{"message":"invalid_request field messages is required"}}`),
 		response(http.StatusServiceUnavailable, `{"error":{"message":"No available channel for model"}}`),
-		response(http.StatusServiceUnavailable, `{"error":{"message":"No available channel for model"}}`),
 	}}
 	service, db, _, _ := setupProxy(t, upstream)
 	result := service.ChatCompletions(context.Background(), Request{RequestID: "req-4xx-beats-5xx", Model: "model", Body: []byte(`{}`)})
 	defer result.Body.Close()
-	// Both candidates tried, including the low channel's same-key retry.
-	if len(upstream.calls) != 3 {
-		t.Fatalf("expected 3 calls, got %#v", upstream.calls)
+	// Both candidates tried; the low channel's model-scoped 503 moves straight
+	// on instead of burning a same-key retry that cannot heal a group-level gap.
+	if len(upstream.calls) != 2 {
+		t.Fatalf("expected 2 calls, got %#v", upstream.calls)
 	}
 	// The client must see the actionable 400, not the last candidate's 503.
 	if result.StatusCode != http.StatusBadRequest {
