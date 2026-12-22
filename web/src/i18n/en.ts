@@ -927,6 +927,7 @@ export const en: Dict = {
     "stored {stored} · replaced {replaced} · expired {expired} · evicted {capacity} · cleared {cleared}",
   "cache.churnHint":
     "Entry lifecycle since this process started (resets on restart, same as entries): stored - replaced - evicted - cleared = live entries.",
+  "cache.memoryHint": "{kb} KB cached · per-entry cap {cap} KB (larger replies are not stored)",
   "cache.coalesced": "Coalesced",
   "cache.coalescedHint":
     "Concurrent identical requests answered from the in-flight leader without another upstream call (excluded from hit rate).",

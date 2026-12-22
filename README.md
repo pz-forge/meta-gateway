@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 189 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 190 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.116.0 | **响应缓存可观测性补全：内存占用 `bytes` + 单条上限 `max_body_bytes`，并修正大错误页归因**：上一轮加了条目周转计数后，运营还是看不出缓存到底吃了多少内存、离「512 条 × 256KB」的硬上限还有多远；另外 `unstored_*` 归因顺序把「超大的 4xx/5xx 错误页」算成 `overflow`（其实是 status 不该缓存）。本次：`responseCache` 新增 `bytes` 字段（写入累加、淘汰/过期/清空扣减，`clear()` 归零），stats 暴露 `bytes` 与 `max_body_bytes`；`relay.go` 缓存落库分支把 `capture.status` 判定提到 `capture.overflow` 之前，`overflow` 只描述「成功响应但正文超上限」；控制台缓存面板「在存条目」卡补一行「正文占用 X KB · 单条上限 Y KB（超限不落缓存）」，中英双语同步。测试：`response_cache_churn_unit_test.go` 每步校验 bytes 与条目正文之和一致；新增 `v4116_test.go` 两例（8KB 502 错误页 → `unstored_status=1 / overflow=0`；成功响应 → `bytes == len(body)`、`max_body_bytes == 64KB`）；前端测试补占用文案断言。 |
 | v4.115.0 | **响应缓存补「条目周转」计数，让 misses 对不上 entries 有账可查**：第 70 轮排查生产缓存时发现 `misses 550 / entries 45 / unstored_total 仅 2` —— 差额只能靠猜（过期淘汰？LRU 容量淘汰？手动清空？）。这些以前全不计数，运营看到「miss 一大堆、条目只有几十」会怀疑缓存漏了。本次给 `responseCache` 加一组**进程内生命周期计数**（与 `entries` 同生命周期、重启归零，不落库）：`stored`（写入成功）、`replaced`（同 key 覆盖）、`evicted_expired`（TTL 过期淘汰：读时命中过期 + 写入时清扫）、`evicted_capacity`（超 `MAX_ENTRIES` 的 LRU 淘汰）、`cleared`（管理清空/失效），并可验证恒等式 `stored − replaced − evicted_expired − evicted_capacity − cleared == entries`。`GET /admin/response-cache/stats` 返回 `stored/replaced/evicted_expired/evicted_capacity/evicted_total/cleared`；控制台缓存面板新增「条目周转」卡（总数 + 明细 + 恒等式说明）。测试：新增 `internal/httpapi/response_cache_churn_unit_test.go`，逐条走完写入/覆盖/容量淘汰/读时过期/写入清扫/清空/超限拒存，每步断言恒等式与 stats 字段；前端 `ResponseCachePanel.test.tsx` 增 1 例（3 例全过）。 |
 | v4.114.0 | **响应缓存「未落缓存」原因接进控制台**：v4.113.0 在 `GET /admin/response-cache/stats` 加了 `unstored_error/status/overflow/canceled/total`，但前端 `ResponseCachePanel` 只显示旧的 `skipped_*`，新账本在控制台上看不见。本次把 5 个字段补进 `web/src/api/types.ts`，面板新增「未落缓存」统计卡（总数 + 四类明细：上游错误 / 非 2xx / 正文超限 / 客户端取消 + 说明），并把 `cache.skippedBreakdown` 的文案从「temperature {n}」改成「采样参数 {n}」（v4.112.0 起 `top_p`/`top_k` 也算采样，旧文案已不准），zh/en 两套 i18n 同步。测试：新增 `web/src/features/ResponseCachePanel.test.tsx` 2 例（渲染 unstored 总数与四类明细；skipped 明细文案与采样语义一致）。`internal/webui/dist` 不随仓库提交，由 CI 的 web-builder 阶段从 `web/` 重新构建进镜像。 |
 | v4.113.0 | **响应缓存补「没缓存的原因」计数**：缓存 stats 只有 `entries/hits/misses/skipped_*`，而生产实际是 ~345 miss 对 ~18 entries —— 除了解析层面的 skip（路径/采样/不缓存），还有大量「决策是 miss、但响应最后没进缓存」的情况（上游报错、非 2xx、正文超过 `RELAY_RESPONSE_CACHE_MAX_BODY_KB`、客户端中途取消），这些以前一律不计数，运营只能猜缓存是不是坏了。新增 4 个计数并随即持久化（迁移 169 给 `response_cache_totals` 加 `unstored_error/unstored_status/unstored_overflow/unstored_canceled`；启动并入、15s 脏 flush、停机 flush、`since` 语义不变），`GET /admin/response-cache/stats` 多返回四个细分计数与 `unstored_total`。分类顺序：客户端取消 → 上游错误 → 正文超限 → 非 2xx → 正常落缓存。测试：`internal/httpapi/v4113_test.go` 3 例（上游 500 记 `unstored_status` 且 entries 保持 0、超大正文记 `unstored_overflow`、正常请求 `unstored_total=0` 且 MISS→HIT），store 持久化测试补 4 字段往返断言。 |

@@ -1084,10 +1084,13 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 			h.responseCache.recordUnstored("canceled")
 		case result == nil || result.Err != nil:
 			h.responseCache.recordUnstored("error")
+		case capture.status < 200 || capture.status >= 300:
+			// Status is checked before size: a huge 4xx/5xx error page (e.g. a
+			// proxy HTML page) must not be attributed to "overflow", which is
+			// meant to describe successful responses too large to cache.
+			h.responseCache.recordUnstored("status")
 		case capture.overflow:
 			h.responseCache.recordUnstored("overflow")
-		case capture.status < 200 || capture.status >= 300:
-			h.responseCache.recordUnstored("status")
 		default:
 			contentType := w.Header().Get("Content-Type")
 			if contentType == "" && stream {

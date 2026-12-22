@@ -106,6 +106,12 @@ export function ResponseCachePanel() {
             </span>
             <span className="response-cache-label">{t("cache.entries")}</span>
             <span className="response-cache-hint">{t("cache.entriesHint")}</span>
+            <span className="response-cache-hint">
+              {t("cache.memoryHint", {
+                kb: Math.round((data?.bytes ?? 0) / 1024),
+                cap: Math.round((data?.max_body_bytes ?? 0) / 1024),
+              })}
+            </span>
           </div>
           <div className="response-cache-stat">
             <span className="response-cache-value">{data?.skipped_total ?? 0}</span>

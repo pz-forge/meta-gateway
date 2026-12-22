@@ -41,6 +41,8 @@ type cacheStatsView struct {
 	UnstoredCanceled uint64 `json:"unstored_canceled"`
 	UnstoredTotal    uint64 `json:"unstored_total"`
 	SkippedSampling  uint64 `json:"skipped_sampling"`
+	Bytes            int64  `json:"bytes"`
+	MaxBodyBytes     int64  `json:"max_body_bytes"`
 }
 
 func readCacheStats(t *testing.T, base string) cacheStatsView {

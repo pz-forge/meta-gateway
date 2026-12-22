@@ -87,7 +87,12 @@ type responseCache struct {
 	evictedExpired  uint64
 	evictedCapacity uint64
 	cleared         uint64
-	startedAt       time.Time
+	// bytes is the body payload currently held by live entries (sum of
+	// len(entry.body)). With maxEntries × maxBody as the hard ceiling, this is
+	// the number an operator needs to tell how close the cache is to its
+	// memory budget and why capacity eviction starts.
+	bytes     int64
+	startedAt time.Time
 	// persistSince is when the cumulative window began; sink/lastSaved back the
 	// optional durability of the counters above (entries stay in memory).
 	persistSince time.Time
@@ -364,12 +369,17 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 	entry.promptTokens, entry.completionTokens = extractUsageTokens(body)
 	c.entries[key] = c.order.PushFront(entry)
 	c.stored++
+	c.bytes += int64(len(entry.body))
 }
 
 func (c *responseCache) removeLocked(el *list.Element) {
 	entry := el.Value.(*responseCacheEntry)
 	delete(c.entries, entry.key)
 	c.order.Remove(el)
+	c.bytes -= int64(len(entry.body))
+	if c.bytes < 0 {
+		c.bytes = 0
+	}
 }
 
 // clear drops every cached response and returns how many entries were removed.
@@ -380,6 +390,7 @@ func (c *responseCache) clear() int {
 	c.entries = make(map[string]*list.Element)
 	c.order.Init()
 	c.cleared += uint64(n)
+	c.bytes = 0
 	return n
 }
 
@@ -523,6 +534,10 @@ type responseCacheStats struct {
 	EvictedCapacity uint64 `json:"evicted_capacity"`
 	EvictedTotal    uint64 `json:"evicted_total"`
 	Cleared         uint64 `json:"cleared"`
+	// Memory footprint of the live entries and the per-entry body cap that
+	// bounds it (entries × max_body_bytes is the worst case).
+	Bytes        int64 `json:"bytes"`
+	MaxBodyBytes int64 `json:"max_body_bytes"`
 }
 
 func (c *responseCache) snapshot() responseCacheStats {
@@ -570,6 +585,8 @@ func (c *responseCache) snapshot() responseCacheStats {
 		EvictedCapacity:       c.evictedCapacity,
 		EvictedTotal:          c.evictedExpired + c.evictedCapacity,
 		Cleared:               c.cleared,
+		Bytes:                 c.bytes,
+		MaxBodyBytes:          c.maxBody,
 	}
 }
 

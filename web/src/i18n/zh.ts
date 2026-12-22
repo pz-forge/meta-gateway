@@ -855,6 +855,7 @@ export const zh: Dict = {
     "写入 {stored} · 覆盖 {replaced} · 过期淘汰 {expired} · 容量淘汰 {capacity} · 手动清空 {cleared}",
   "cache.churnHint":
     "本次进程启动以来的条目进出（重启归零，与条目数同步）；写入−覆盖−淘汰−清空=当前条目。",
+  "cache.memoryHint": "正文占用 {kb} KB · 单条上限 {cap} KB（超限不落缓存）",
   "cache.coalesced": "并发合并",
   "cache.coalescedHint":
     "同一请求同时到达时，跟随首个请求直接复用响应，未额外请求上游（不计入命中率）。",

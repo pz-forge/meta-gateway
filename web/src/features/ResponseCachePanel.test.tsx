@@ -40,6 +40,8 @@ const stats = (overrides: Record<string, unknown> = {}) => ({
   evicted_capacity: 6,
   evicted_total: 15,
   cleared: 0,
+  bytes: 32768,
+  max_body_bytes: 262144,
   since: "2026-12-21T20:50:46Z",
   ...overrides,
 });
@@ -98,6 +100,9 @@ describe("response cache panel", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("条目周转")).toBeInTheDocument();
+    expect(
+      screen.getByText("正文占用 32 KB · 单条上限 256 KB（超限不落缓存）"),
+    ).toBeInTheDocument();
   });
 
   it("keeps the skipped breakdown in sync with the sampling knobs", async () => {

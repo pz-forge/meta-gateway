@@ -2139,6 +2139,9 @@ export interface ResponseCacheStats {
   evicted_capacity: number;
   evicted_total: number;
   cleared: number;
+  /** Body payload currently held by live entries, and the per-entry body cap. */
+  bytes: number;
+  max_body_bytes: number;
 }
 export interface ModelReplacementRequest {
   change_ids: number[];
