@@ -114,7 +114,11 @@ func New(db *store.DB, notifier delivery) *Service {
 		} else {
 			svc.lastEvent = events
 			for ruleID, ev := range events {
-				svc.lastRepeatKey[ruleID] = ev.Message
+				// An undelivered event never consumed the repeat window; leaving
+				// its key restored would suppress the retry after a restart.
+				if ev.Delivered {
+					svc.lastRepeatKey[ruleID] = ev.Message
+				}
 			}
 			// Several metrics use a content fingerprint as their repeat key
 			// instead of the rendered message (which embeds rolling counts,
@@ -123,7 +127,7 @@ func New(db *store.DB, notifier delivery) *Service {
 			// have absorbed on the very next Tick.
 			if rules, err := db.AlertRule.List(); err == nil {
 				for _, rule := range rules {
-					if ev, ok := events[rule.ID]; ok {
+					if ev, ok := events[rule.ID]; ok && ev.Delivered {
 						svc.lastRepeatKey[rule.ID] = svc.repeatKey(rule, ev.Message)
 					}
 				}
@@ -155,6 +159,11 @@ func (s *Service) Tick(ctx context.Context) {
 		}
 		if !evalOperator(rule.Operator, value, rule.Threshold) {
 			delete(s.sustainedSince, rule.ID)
+			// The rule stopped firing: the incident is over. Drop the repeat
+			// baseline too, otherwise a later outage of a channel that has since
+			// recovered looks like a subset of the old set and stays silent for
+			// the whole repeat_after_seconds window.
+			delete(s.lastRepeatKey, rule.ID)
 			continue
 		}
 		// Condition holds this tick: track its first-tick for sustained gating.
@@ -185,7 +194,6 @@ func (s *Service) Tick(ctx context.Context) {
 			}
 		}
 		s.lastFiredAt[rule.ID] = now
-		s.lastRepeatKey[rule.ID] = repeatKey
 		delivered := false
 		deliveryErr := ""
 		if s.notifier != nil {
@@ -217,6 +225,14 @@ func (s *Service) Tick(ctx context.Context) {
 			log.Printf("alerts: record event for rule %q: %v", rule.Name, err)
 		} else {
 			s.lastEvent[rule.ID] = *event
+		}
+		if delivered || s.notifier == nil {
+			s.lastRepeatKey[rule.ID] = repeatKey
+		} else {
+			// Delivery failed: do not let the repeat window swallow the retry.
+			// Clearing the baseline makes the next cooldown tick attempt delivery
+			// again (cooldown still bounds the retry rate).
+			delete(s.lastRepeatKey, rule.ID)
 		}
 		log.Printf("alerts: rule %q fired metric=%s value=%.3f threshold=%s %.3f delivered=%v reason=%q",
 			rule.Name, rule.Metric, value, rule.Operator, rule.Threshold, delivered, deliveryErr)
