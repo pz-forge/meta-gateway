@@ -7,7 +7,7 @@
 鉴权：`Authorization: Bearer <session_token>`，由 `POST /admin/session` 换取。`/admin/session` 本身与少数公开入口除外。
 除特别说明外，请求与响应都是 JSON；请求体上限由 `MAX_ADMIN_BODY_BYTES` 约束。
 
-共 **270** 条注册、**219** 个路径、Delete、Get、Patch、Post、Put 方法。
+共 **271** 条注册、**219** 个路径、Delete、Get、Patch、Post、Put 方法。
 
 ## /admin/(root) · 1 条
 
@@ -299,10 +299,11 @@
 | `Delete` | `/admin/model-capabilities/{name}` | deleteModelCapability |
 | `Put` | `/admin/model-capabilities/{name}` | upsertModelCapability |
 
-## /admin/model-cooldowns · 1 条
+## /admin/model-cooldowns · 2 条
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
+| `Delete` | `/admin/model-cooldowns` | deleteModelCooldown |
 | `Get` | `/admin/model-cooldowns` | listModelCooldowns |
 
 ## /admin/model-health · 1 条

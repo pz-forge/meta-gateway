@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,5 +125,68 @@ func TestListModelCooldownsIncludesChannelInfo(t *testing.T) {
 	got := body.Items[0]
 	if got.MemberID != member || got.ChannelID != channel || got.ChannelName != "冷却渠道A" {
 		t.Fatalf("unexpected enrichment: %+v", got)
+	}
+}
+
+type fakeCooldownClearer struct {
+	calls  []string
+	result bool
+}
+
+func (f *fakeCooldownClearer) ClearModelCooldown(memberID int64, model string) bool {
+	f.calls = append(f.calls, fmt.Sprintf("%d/%s", memberID, model))
+	return f.result
+}
+
+func TestDeleteModelCooldown(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := &AdminHandler{db: db}
+	clearer := &fakeCooldownClearer{result: true}
+	h.SetModelCooldownClearer(clearer)
+	router := chi.NewRouter()
+	router.Route("/admin", h.Register)
+
+	do := func(target string) (int, string) {
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodDelete, target, nil))
+		return resp.Code, resp.Body.String()
+	}
+
+	code, body := do("/admin/model-cooldowns?member_id=7&model=%20Model%20")
+	if code != http.StatusOK || !strings.Contains(body, `"cleared":true`) {
+		t.Fatalf("clear: code=%d body=%s", code, body)
+	}
+	if len(clearer.calls) != 1 || clearer.calls[0] != "7/Model" {
+		t.Fatalf("clearer calls = %v, want [7/Model]", clearer.calls)
+	}
+	clearer.result = false
+	code, body = do("/admin/model-cooldowns?member_id=7&model=gpt-x")
+	if code != http.StatusOK || !strings.Contains(body, `"cleared":false`) {
+		t.Fatalf("nothing to clear: code=%d body=%s", code, body)
+	}
+	for _, bad := range []string{
+		"/admin/model-cooldowns?model=gpt-x",
+		"/admin/model-cooldowns?member_id=abc&model=gpt-x",
+		"/admin/model-cooldowns?member_id=0&model=gpt-x",
+		"/admin/model-cooldowns?member_id=7",
+		"/admin/model-cooldowns?member_id=7&model=%20",
+	} {
+		if code, body := do(bad); code != http.StatusBadRequest {
+			t.Fatalf("%s: code=%d body=%s, want 400", bad, code, body)
+		}
+	}
+
+	// No clearer wired must not 500.
+	h2 := &AdminHandler{db: db}
+	r2 := chi.NewRouter()
+	r2.Route("/admin", h2.Register)
+	resp := httptest.NewRecorder()
+	r2.ServeHTTP(resp, httptest.NewRequest(http.MethodDelete, "/admin/model-cooldowns?member_id=7&model=gpt-x", nil))
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"cleared":false`) {
+		t.Fatalf("nil clearer: code=%d body=%s", resp.Code, resp.Body.String())
 	}
 }

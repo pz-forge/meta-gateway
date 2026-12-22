@@ -42,6 +42,15 @@ type ModelCooldownSource interface {
 // SetModelCooldownSource wires the model cooldown source for the admin API.
 func (h *AdminHandler) SetModelCooldownSource(src ModelCooldownSource) { h.modelCooldownSource = src }
 
+// ModelCooldownClearer releases one member×model cooldown and its failure
+// streak, e.g. right after an operator fixes the upstream model mapping.
+type ModelCooldownClearer interface {
+	ClearModelCooldown(memberID int64, model string) bool
+}
+
+// SetModelCooldownClearer wires the model cooldown clearer for the admin API.
+func (h *AdminHandler) SetModelCooldownClearer(c ModelCooldownClearer) { h.modelCooldownClearer = c }
+
 // SetReplayProxy wires the relay service for the admin replay endpoint.
 func (h *AdminHandler) SetReplayProxy(p ReplayProxy) { h.replayProxy = p }
 
@@ -318,4 +327,24 @@ func (h *AdminHandler) listModelCooldowns(w http.ResponseWriter, r *http.Request
 		out = append(out, view)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// deleteModelCooldown releases one member×model cooldown and resets its
+// failure streak. Query params: member_id (positive int), model (required).
+func (h *AdminHandler) deleteModelCooldown(w http.ResponseWriter, r *http.Request) {
+	memberID, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("member_id")), 10, 64)
+	if err != nil || memberID <= 0 {
+		writeError(w, http.StatusBadRequest, "member_id must be a positive integer")
+		return
+	}
+	model := strings.TrimSpace(r.URL.Query().Get("model"))
+	if model == "" {
+		writeError(w, http.StatusBadRequest, "model is required")
+		return
+	}
+	cleared := false
+	if h.modelCooldownClearer != nil {
+		cleared = h.modelCooldownClearer.ClearModelCooldown(memberID, model)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": cleared})
 }

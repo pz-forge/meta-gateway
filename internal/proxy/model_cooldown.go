@@ -174,6 +174,29 @@ func (s *Service) clearModelCooldown(memberID int64, model string) {
 	delete(s.modelScopedFails, key)
 }
 
+// ClearModelCooldown releases one member×model cooldown and resets its failure
+// streak. Operators need this after fixing the upstream mapping: the escalated
+// penalty can park the pair for up to 30 minutes, and the only other way to
+// release it was clearing the whole member's runtime state (which also resets
+// cooldowns for models that are actually healthy). It reports whether anything
+// was held for the pair.
+func (s *Service) ClearModelCooldown(memberID int64, model string) bool {
+	if s == nil || memberID <= 0 {
+		return false
+	}
+	key := memberModel{MemberID: memberID, Model: normalizeCooldownModel(model)}
+	if key.Model == "" {
+		return false
+	}
+	s.paramMu.Lock()
+	defer s.paramMu.Unlock()
+	_, cooled := s.modelCooldowns[key]
+	_, streak := s.modelScopedFails[key]
+	delete(s.modelCooldowns, key)
+	delete(s.modelScopedFails, key)
+	return cooled || streak
+}
+
 // clearMemberModelCooldowns drops every model-scoped cooldown held for a member.
 func (s *Service) clearMemberModelCooldowns(memberID int64) {
 	if memberID <= 0 {
@@ -199,6 +222,11 @@ type ModelCooldownSnapshot struct {
 	Model            string    `json:"model"`
 	Until            time.Time `json:"until"`
 	RemainingSeconds int       `json:"remaining_seconds"`
+	// Streak is the number of consecutive model-scoped failures recorded for
+	// this member×model pair. It explains why a cooldown is 30m instead of the
+	// base window (each repeat doubles it) and tells an operator whether the
+	// pair is a persistent upstream misconfiguration or a transient blip.
+	Streak int `json:"streak"`
 }
 
 // ModelCooldowns returns the model-scoped cooldowns that are still active at
@@ -224,6 +252,7 @@ func (s *Service) ModelCooldowns() []ModelCooldownSnapshot {
 			Model:            key.Model,
 			Until:            until.UTC(),
 			RemainingSeconds: int(math.Ceil(remaining.Seconds())),
+			Streak:           s.modelScopedFails[key],
 		})
 	}
 	s.paramMu.Unlock()

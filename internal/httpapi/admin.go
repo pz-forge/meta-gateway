@@ -65,6 +65,9 @@ type AdminHandler struct {
 	// modelCooldownSource lists active model-scoped cooldowns (nil in tests
 	// that don't exercise the endpoint).
 	modelCooldownSource ModelCooldownSource
+	// modelCooldownClearer releases one member×model cooldown on demand (nil in
+	// tests that don't exercise the endpoint).
+	modelCooldownClearer ModelCooldownClearer
 	// memberHealthClearer resets the relay's in-memory failure streaks when an
 	// operator clears a route member's health (nil in tests that don't need it).
 	memberHealthClearer MemberHealthClearer
@@ -263,6 +266,8 @@ func (h *AdminHandler) Register(r chi.Router) {
 	// Last observed upstream rate-limit headers per channel/model.
 	r.Get("/rate-limits", h.listRateLimits)
 	r.Get("/model-cooldowns", h.listModelCooldowns)
+	// Release one member×model cooldown (e.g. after fixing an upstream mapping).
+	r.Delete("/model-cooldowns", h.deleteModelCooldown)
 	// Routing decision audit trail.
 	r.Get("/decision-snapshot", h.decisionSnapshot)
 	// Model-not-found blacklist.

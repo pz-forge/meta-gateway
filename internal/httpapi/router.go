@@ -929,6 +929,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	adminHandler.SetRateLimitSource(proxyService)
 	adminHandler.SetMemberHealthClearer(proxyService)
 	adminHandler.SetModelCooldownSource(proxyService)
+	adminHandler.SetModelCooldownClearer(proxyService)
 	// Any admin write that changes routing/upstreams must also drop the exact
 	// response cache: entries are only valid for the routing that produced them.
 	adminHandler.SetResponseCacheInvalidator(func() { relayHandler.InvalidateResponseCache() })
