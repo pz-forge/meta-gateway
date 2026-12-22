@@ -913,9 +913,14 @@ export const en: Dict = {
   "cache.entriesHint": "Live entries in memory / capacity.",
   "cache.skipped": "Skipped requests",
   "cache.skippedBreakdown":
-    "temperature {sampling} · no-store {noStore} · ineligible path {path} · invalid {invalid}",
-  "cache.allowSamplingOn": "Sampled requests (temperature>0) may hit the cache.",
-  "cache.allowSamplingOff": "temperature>0 bypasses the cache by default.",
+    "sampling {sampling} · no-store {noStore} · ineligible path {path} · invalid {invalid}",
+  "cache.allowSamplingOn": "Requests carrying sampling knobs may hit the cache.",
+  "cache.allowSamplingOff": "Sampling knobs (temperature>0 / top_p / top_k) bypass the cache by default.",
+  "cache.unstored": "Missed, not stored",
+  "cache.unstoredBreakdown":
+    "upstream error {error} · non-2xx {status} · body too large {overflow} · client canceled {canceled}",
+  "cache.unstoredHint":
+    "Cache-eligible misses whose response never reached the cache (explains misses vs. entries).",
   "cache.coalesced": "Coalesced",
   "cache.coalescedHint":
     "Concurrent identical requests answered from the in-flight leader without another upstream call (excluded from hit rate).",

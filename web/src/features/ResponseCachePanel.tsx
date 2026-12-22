@@ -122,6 +122,19 @@ export function ResponseCachePanel() {
               {data?.allow_sampling ? t("cache.allowSamplingOn") : t("cache.allowSamplingOff")}
             </span>
           </div>
+          <div className="response-cache-stat">
+            <span className="response-cache-value">{data?.unstored_total ?? 0}</span>
+            <span className="response-cache-label">{t("cache.unstored")}</span>
+            <span className="response-cache-hint">
+              {t("cache.unstoredBreakdown", {
+                error: data?.unstored_error ?? 0,
+                status: data?.unstored_status ?? 0,
+                overflow: data?.unstored_overflow ?? 0,
+                canceled: data?.unstored_canceled ?? 0,
+              })}
+            </span>
+            <span className="response-cache-hint">{t("cache.unstoredHint")}</span>
+          </div>
         </div>
       )}
     </Panel>

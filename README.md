@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 187 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 188 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.114.0 | **响应缓存「未落缓存」原因接进控制台**：v4.113.0 在 `GET /admin/response-cache/stats` 加了 `unstored_error/status/overflow/canceled/total`，但前端 `ResponseCachePanel` 只显示旧的 `skipped_*`，新账本在控制台上看不见。本次把 5 个字段补进 `web/src/api/types.ts`，面板新增「未落缓存」统计卡（总数 + 四类明细：上游错误 / 非 2xx / 正文超限 / 客户端取消 + 说明），并把 `cache.skippedBreakdown` 的文案从「temperature {n}」改成「采样参数 {n}」（v4.112.0 起 `top_p`/`top_k` 也算采样，旧文案已不准），zh/en 两套 i18n 同步。测试：新增 `web/src/features/ResponseCachePanel.test.tsx` 2 例（渲染 unstored 总数与四类明细；skipped 明细文案与采样语义一致）。`internal/webui/dist` 不随仓库提交，由 CI 的 web-builder 阶段从 `web/` 重新构建进镜像。 |
 | v4.113.0 | **响应缓存补「没缓存的原因」计数**：缓存 stats 只有 `entries/hits/misses/skipped_*`，而生产实际是 ~345 miss 对 ~18 entries —— 除了解析层面的 skip（路径/采样/不缓存），还有大量「决策是 miss、但响应最后没进缓存」的情况（上游报错、非 2xx、正文超过 `RELAY_RESPONSE_CACHE_MAX_BODY_KB`、客户端中途取消），这些以前一律不计数，运营只能猜缓存是不是坏了。新增 4 个计数并随即持久化（迁移 169 给 `response_cache_totals` 加 `unstored_error/unstored_status/unstored_overflow/unstored_canceled`；启动并入、15s 脏 flush、停机 flush、`since` 语义不变），`GET /admin/response-cache/stats` 多返回四个细分计数与 `unstored_total`。分类顺序：客户端取消 → 上游错误 → 正文超限 → 非 2xx → 正常落缓存。测试：`internal/httpapi/v4113_test.go` 3 例（上游 500 记 `unstored_status` 且 entries 保持 0、超大正文记 `unstored_overflow`、正常请求 `unstored_total=0` 且 MISS→HIT），store 持久化测试补 4 字段往返断言。 |
 | v4.112.0 | **精确响应缓存的确定性判定补齐 `top_p`/`top_k`**：缓存用 `requestSampling` 判断"这个请求是不是确定性的"，此前只认 `temperature`（> 0 才算采样）。生产开着 `RELAY_ALLOW_SAMPLING=false`，语义是"只缓存确定性请求"，于是只带 `top_p: 0.9` / `top_k: 40`、不带 `temperature` 的请求会被当成确定性请求写进缓存，在 1 小时 TTL 内对同 body 请求反复回放同一次采样答案（客户端拿到的是旧答案，不是新采样），而且 `skipped_sampling` 计数不动，运营从面板上看不出这类跳过。修复：`requestSampling` 改为解析顶层 `temperature` / `top_p` / `top_k` —— `temperature > 0`、`top_p ∈ (0,1)`、`top_k > 0` 任一成立即视为采样请求，`allowSampling=false` 时按 `sampling` 跳过缓存；`top_p: 1`、`top_k: 0`、`temperature: 0` 仍算确定性（不误伤正常缓存）；只读顶层字段，messages 正文里出现的 `top_p` 字面量不会误判。无迁移、无新配置、无新路由。测试：`internal/httpapi/response_cache_unit_test.go` 补 6 例（`top_p` 0.9 / 1、`top_k` 40 / 0、`temperature` 0、正文含 `top_p` 字面量） |
 | v4.111.0 | **管理端改动路由/渠道/成员后自动清空精确响应缓存**：生产刚把响应缓存调到 `RELAY_RESPONSE_CACHE_SECONDS=3600`、`MAX_ENTRIES=512`，条目最长可存活 1 小时；但此前缓存**从不随管理端配置变更失效**（只有手动 `POST /admin/response-cache/clear` 才清），运营改完路由映射、禁用坏渠道、套 unify 批次后，同样的请求体在 1 小时内仍会回放旧路由/旧上游的回答，导致「明明改好了却还是老答案」。修复：① `response_cache.go` 新增 `RelayHandler.InvalidateResponseCache()`（清空 entries、保留累计计数器，nil 安全）；② `admin.go` 新增 `invalidateResponseCache` 回调 + `SetResponseCacheInvalidator` + `invalidateRoutingCaches()`（同时失效 `/v1/models` 快照与响应缓存）；③ 把 admin_channels / admin_routes / admin_aggregates / admin_connections / admin_model_changes / admin_ops / admin_unify 共 23 处 `modelsCache.Invalidate()` 换成 `invalidateRoutingCaches()`（后台 discovery 的刷新不动，避免定时刷新把缓存清空）；④ `router.go` 创建 relayHandler 后自动接线。无迁移、无新路由、无新配置。测试：`internal/httpapi/v4111_test.go` 2 例——PUT 渠道后同 body 请求不再 HIT 且回到上游、hits 计数保留；PUT 路由后同样失效 |

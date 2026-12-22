@@ -2126,6 +2126,12 @@ export interface ResponseCacheStats {
   skipped_no_store: number;
   skipped_invalid: number;
   skipped_total: number;
+  /** Cache-eligible misses whose response never reached the cache. */
+  unstored_error: number;
+  unstored_status: number;
+  unstored_overflow: number;
+  unstored_canceled: number;
+  unstored_total: number;
 }
 export interface ModelReplacementRequest {
   change_ids: number[];
