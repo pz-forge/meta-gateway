@@ -216,6 +216,16 @@ function clientLabel(log: ProxyLog): string {
 }
 
 /**
+ * A 2xx response can still be a failed delivery: a stream that broke after
+ * bytes went out (completion_outcome = "failed", status 200). The API's
+ * "failed" filter includes those rows, so the badge, the row tint and the
+ * failed counter must agree with it instead of checking status >= 400 alone.
+ */
+function isFailedLog(log: ProxyLog): boolean {
+  return log.status >= 400 || log.completion_outcome === "failed";
+}
+
+/**
  * The request chain, reconstructed after the fact: client token → ingress path
  * → route → channel → upstream URL. Every hop links to the object that owns it,
  * because "which token was this and where did it go" is the first question
@@ -953,7 +963,7 @@ export function LogsView({
   const visibleRows = slowOnly ? rows.filter((log) => log.latency_ms >= 5000) : rows;
   const pagination = useClientPagination(visibleRows, 20);
   const pageRows = pagination.pageItems;
-  const failedCount = visibleRows.filter((log) => log.status >= 400).length;
+  const failedCount = visibleRows.filter(isFailedLog).length;
 
   // Friendly, translatable label for a raw backend error category.
   const errorLabel = (raw?: string): string => {
@@ -1511,7 +1521,7 @@ export function LogsView({
                   return (
                     <Fragment key={log.id}>
                       <tr
-                        className={`${log.status >= 400 ? "row-failed" : ""} log-row-clickable${expandedRequest === log.request_id ? " is-expanded" : ""}`}
+                        className={`${isFailedLog(log) ? "row-failed" : ""} log-row-clickable${expandedRequest === log.request_id ? " is-expanded" : ""}`}
                         onClick={() =>
                           setExpandedRequest((current) =>
                             current === log.request_id ? null : log.request_id,
@@ -1595,12 +1605,10 @@ export function LogsView({
                         <td className="log-status-cell">
                           <span className="log-status-line">
                             <span
-                              className={`log-status-light${log.status >= 400 ? " is-bad" : log.status >= 300 ? " is-warn" : " is-ok"}`}
+                              className={`log-status-light${isFailedLog(log) ? " is-bad" : log.status >= 300 ? " is-warn" : " is-ok"}`}
                               aria-hidden="true"
                             />
-                            <StatusBadge
-                              value={log.status >= 400 ? "failed" : String(log.status)}
-                            />
+                            <StatusBadge value={isFailedLog(log) ? "failed" : String(log.status)} />
                             {log.coalesced ? (
                               <span className="badge" title={t("logsPage.coalescedHint")}>
                                 {t("logsPage.coalescedBadge")}

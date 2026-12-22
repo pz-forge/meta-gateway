@@ -19,7 +19,10 @@ type ProxyLogStore struct {
 // ProxyLogFilter selects a page of proxy logs for Admin list views.
 // Zero-value fields are ignored. SiteID matches via channels.site_id.
 // Status, when set, matches exactly. FailedOnly selects status >= 400
-// and is ignored when Status is set.
+// (excluding client errors 400/422 and canceled/pending rows) plus 2xx
+// responses whose delivery failed (completion_outcome = 'failed': a stream cut
+// off after bytes went out or an upstream error frame), and is ignored when
+// Status is set.
 type ProxyLogFilter struct {
 	SiteID    *int64
 	ChannelID *int64
@@ -545,7 +548,13 @@ func (s *ProxyLogStore) ListFilter(f ProxyLogFilter) ([]domain.ProxyLog, error) 
 		where = append(where, "pl.status = ?")
 		args = append(args, *f.Status)
 	} else if f.FailedOnly {
-		where = append(where, "pl.status >= 400", "NOT (pl.status IN (400, 422))", "COALESCE(pl.completion_outcome, '') NOT IN ('canceled', 'pending')")
+		// A 2xx response whose delivery failed (stream cut off before the
+		// terminal signal, or an upstream error frame after bytes went out) is
+		// recorded with completion_outcome='failed' while the HTTP status stays
+		// 200. Those rows are failures the operator wants to see under the same
+		// "failed" filter as 4xx/5xx ones.
+		where = append(where,
+			"((pl.status >= 400 AND NOT (pl.status IN (400, 422)) AND COALESCE(pl.completion_outcome, '') NOT IN ('canceled', 'pending')) OR (pl.status < 400 AND COALESCE(pl.completion_outcome, '') = 'failed'))")
 	}
 	if f.CacheHitOnly {
 		where = append(where, "pl.cache_hit = 1")

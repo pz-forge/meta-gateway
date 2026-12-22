@@ -931,4 +931,31 @@ describe("log billing explanation", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("raw-secret-snapshot")).not.toBeInTheDocument();
   });
+
+  // A 200 row whose delivery failed (stream cut off after bytes went out, or an
+  // upstream error frame) is a failure even though the HTTP status stayed 200.
+  // The API's "failed" filter lists those rows, so the badge, the row tint and
+  // the failed readout must agree with it instead of showing a green "200".
+  it("treats a 200 row with completion_outcome=failed as failed", async () => {
+    const { container } = renderLogs("/logs?status=failed", [
+      {
+        id: 7,
+        request_id: "req-trunc",
+        model: "trunc-model",
+        status: 200,
+        completion_outcome: "failed",
+        error_brief: "stream_interrupted",
+        latency_ms: 11583,
+        attempt: 1,
+      },
+    ]);
+    const model = await screen.findByText("trunc-model");
+    const row = model.closest("tr")!;
+    expect(within(row).getByText("Failed")).toBeInTheDocument();
+    expect(row.className).toContain("row-failed");
+    expect(within(row).queryByText("200")).not.toBeInTheDocument();
+    const strip = container.querySelector<HTMLElement>(".logs-overview")!;
+    const failedSegment = within(strip).getByText("Failed in view").closest(".telemetry-segment")!;
+    expect(failedSegment.textContent).toContain("1");
+  });
 });
