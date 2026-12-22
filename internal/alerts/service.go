@@ -178,7 +178,7 @@ func (s *Service) Tick(ctx context.Context) {
 		// Changed detail/value crosses the normal cooldown path.
 		repeatKey := s.repeatKey(rule, message)
 		if rule.RepeatAfterSeconds > 0 && fired {
-			if lastKey, ok := s.lastRepeatKey[rule.ID]; ok && lastKey == repeatKey {
+			if lastKey, ok := s.lastRepeatKey[rule.ID]; ok && repeatKeyUnchanged(rule.Metric, lastKey, repeatKey) {
 				if now.Sub(last) < time.Duration(rule.RepeatAfterSeconds)*time.Second {
 					continue
 				}
@@ -398,6 +398,38 @@ func (s *Service) repeatKey(rule store.AlertRule, message string) string {
 		return s.availabilityFingerprint(rule)
 	}
 	return message
+}
+
+// repeatKeyUnchanged reports whether the latest repeat key carries no new
+// information compared with the last notified one. For message-keyed metrics
+// it is plain equality. For the channel-set metrics a key that is a subset of
+// the last notified set is also unchanged: when a flaky channel recovers (or
+// ages out of the window) the set shrinks, and treating that as new content
+// re-paged every still-failing channel on the next cooldown — a known dead
+// channel then notified hourly despite repeat_after_seconds=86400. A newly
+// affected channel is not a subset, so it still fires immediately.
+func repeatKeyUnchanged(metric, lastKey, repeatKey string) bool {
+	if lastKey == repeatKey {
+		return true
+	}
+	switch metric {
+	case MetricModelChangeRemoved, MetricModelChangeRoutes, MetricChannelError, MetricChannelAvailability:
+	default:
+		return false
+	}
+	if lastKey == "" || repeatKey == "" {
+		return false
+	}
+	seen := make(map[string]struct{})
+	for _, id := range strings.Split(lastKey, "|") {
+		seen[id] = struct{}{}
+	}
+	for _, id := range strings.Split(repeatKey, "|") {
+		if _, ok := seen[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // computeMinAvailability returns the lowest per-channel availability over the
