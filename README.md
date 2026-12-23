@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 221 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 222 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.148.0 | **剩余 3 个管理端空列表也统一返回数组，并清掉重复注册的 runtime-settings 路由**：v4.147.0 修了 proxy-logs / keepalive events，本轮在空库上实测仍有 3 处返回 JSON `null` —— `GET /admin/usage`（`null`）、`GET /admin/checkin/logs`（`null`）、`GET /admin/models/unify/batches`（`{"batches":null,"deleted":null}`）；三处 handler 显式兜底成空切片，`empty_list_test.go` 扩到 5 个数组入口并新增 `TestEmptyUnifyBatchesListsReturnJSONArray` 校验两个字段均为 `[]`；顺带删除 `router.go` 里重复的 `NewRuntimeSettingsHandler(runtimeController).Register(adminGroup)`（同一组路由注册两次，chi 只保留第一份，属遗留无效代码）。 |
 | v4.147.0 | **管理端空列表统一返回 `[]` 而不是 `null`**：`GET /admin/proxy-logs` 无匹配（如 `q=zzzz`）和 `GET /admin/keepalive/events` 空表时 Go nil slice 被编码成 JSON `null`，控制台 `getList()` 容错但 `.[]` 风格 API 消费方会直接失败；两处 handler 显式兜底成空数组，新增 `TestEmptyAdminListsReturnJSONArray` 断言三个入口 body 为 `[]`；顺带修正 `TestProxyLogsFullTextQueryParam`（原来把响应解进带 `items` 的 struct，`null` 也能通过，掩盖了真实数组契约）。 |
 | v4.146.0 | **流式错误帧里「无可用渠道 / No available channel for model」现在归因为 `model_not_found`**：上游 new-api 在 SSE 错误帧里报模型在该分组无可用渠道时，`proxy_logs.error_brief` 一律记成 `stream_error_frame`，日志页只显示泛化的协议错误、TopFailBriefs 也跟普通协议错误混在一起；复用现有 `isModelScopedUnavailable` 谓词把它归为 `model_not_found`（配合 v4.145.0 的 `not_found` 类目），并给 `classifyErrorBriefText` 的 `model_not_found` needle 补上中英文「无可用渠道 / no available channel」措辞；模型级冷却路径不变。新增 `TestStreamErrorFrameModelScopedLogsModelNotFoundBrief` 与 `TestFallbackErrorBrief` 两条用例。 |
 | v4.145.0 | **控制台补上后端错误文本分类器会写出的两个分类**：`classifyErrorBriefText` 会把上游「模型不存在 / 仅支持文本」的 4xx 文本写成 `model_not_found` / `modality_rejected` 两个 `error_brief`，但 `web/src/errorCatalog.ts` 没有对应条目，日志页会把它们渲染成 `unknown` 通用兜底文案（写错模型映射、给纯文本模型发图时就会碰到）；补 `not_found` / `upstream_reject` 两个类目，并在 `internal/httpapi/error_catalog_sync_test.go` 新增 `TestConsoleClassifiesErrorBriefTextCategories` 直接解析分类表，防止以后新增 needle 分类再次漂移；`docs/reference/error-codes.md` 由 docsgen 重新生成（分类 110→112）。 |

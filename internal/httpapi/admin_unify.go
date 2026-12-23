@@ -752,6 +752,12 @@ func (h *AdminHandler) unifyBatches(w http.ResponseWriter, _ *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if batches == nil {
+		batches = []domain.UnifyBatch{}
+	}
+	if deleted == nil {
+		deleted = []domain.DeletedRoute{}
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Batches []domain.UnifyBatch   `json:"batches"`
 		Deleted []domain.DeletedRoute `json:"deleted"`

@@ -522,6 +522,9 @@ func (h *CheckinHandler) listLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list check-in logs")
 		return
 	}
+	if logs == nil {
+		logs = []domain.CheckinLog{}
+	}
 	writeJSON(w, http.StatusOK, logs)
 }
 

@@ -198,6 +198,9 @@ func (h *AdminHandler) listUsage(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if rows == nil {
+		rows = []domain.UsageRecord{}
+	}
 	writeJSON(w, http.StatusOK, rows)
 }
 

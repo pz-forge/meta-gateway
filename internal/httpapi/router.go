@@ -881,10 +881,9 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	recoveryCtx, recoveryCancel := context.WithCancel(context.Background())
 	RegisterStopper(recoveryCancel)
 	go discoveryService.RunRecoveryLoop(recoveryCtx)
-	// Re-apply the check-in schedule from effective runtime settings whenever the
-	// settings change; the check-in surface itself is always on now, so there is
-	// no module toggle left to react to.
-	NewRuntimeSettingsHandler(runtimeController).Register(adminGroup)
+	// The runtime-settings routes are already registered above via
+	// NewRuntimeSettingsHandler; registering them a second time here was a
+	// leftover no-op (chi kept the first handler).
 	r.Mount("/admin", adminGroup)
 
 	// Relay routes (v1)
