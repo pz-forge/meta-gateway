@@ -107,3 +107,21 @@ func TestAccountAdapterPropagatesRetryAfter(t *testing.T) {
 		t.Fatalf("RetryAfter=%v, want 7s", adapterErr.RetryAfter)
 	}
 }
+
+func TestRetryAfterFromHeaderCapped(t *testing.T) {
+	h := http.Header{}
+	for _, v := range []string{"999999999", "9223372037"} {
+		h.Set("Retry-After", v)
+		if got := retryAfterFromHeader(h); got != retryAfterMax {
+			t.Fatalf("Retry-After %q -> %s, want %s", v, got, retryAfterMax)
+		}
+	}
+	h.Set("Retry-After", time.Now().Add(72*time.Hour).UTC().Format(http.TimeFormat))
+	if got := retryAfterFromHeader(h); got != retryAfterMax {
+		t.Fatalf("far-future date -> %s, want %s", got, retryAfterMax)
+	}
+	h.Set("Retry-After", "12")
+	if got := retryAfterFromHeader(h); got != 12*time.Second {
+		t.Fatalf("12 -> %s, want 12s", got)
+	}
+}

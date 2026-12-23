@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 237 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 238 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.164.0 | **adapters 的 `retryAfterFromHeader` 同步加 24h 上限与溢出保护**：注释声称与 `proxy.retryAfterCooldown` 语义一致，但既没 24h 封顶也没先截断再乘 `time.Second`（>292 年值溢出），上游错误里的 `RetryAfter` 会原样带出；现在超过 `retryAfterMax=24h` 截断，测试补 999999999 / 9223372037 / 远未来日期 / 12s。 |
 | v4.163.0 | **`retryAfterCooldown` 秒数先截断再乘 `time.Second`（修 int64 溢出）**：`Retry-After: 9223372037` 这类 ~292 年以上的值乘以 1e9 会溢出成负数，导致整个提示被丢弃（只返回 base 冷却）；现在先截到 86400 再换算，测试补该用例。 |
 | v4.162.0 | **`retryAfterCooldown` 给上游 Retry-After 加 24h 上限**：此前上游返回超大秒数/远未来 HTTP-date 会把 member/channel 冷却到天级（乃至数年），等于安静地废掉渠道；现在 penalty 截到 <code>maxRetryAfterCooldown = 24h</code>（与 account_error 升级上限一致）；新增 <code>internal/proxy/retryafter_cap_test.go</code>。 |
 | v4.161.0 | **管理台 replay 响应头复用同一套净化**：<code>admin_extra.go</code> 的 replay 也回写 <code>Retry-After</code>（此前原样透传），抽出 <code>replayResponseHeaders()</code> 对 X-Request-Id 与 Retry-After 套用 relay 同款校验；测试补 <code>TestReplayResponseHeadersSanitizesRetryAfter</code>。 |
