@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 229 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 230 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.156.0 | **`model_changes` 的 `added` 行不再重复存整份新增列表（修 `/admin/models/changes` 10.6MB 响应）**：`RecordModelChanges` 把本轮 `additions` 写进每一行 `candidates_json`，但 `candidates` 只在 `removed` 行有意义（管理台把它当 remap 候选渲染 / 排序），生产 5495 行里 `added` 占绝大多数（`resolved+added` 2455 行就占 7.4MB / 合计 8.8MB 的 95%+），管理台模型页每 60s 轮询 `GET /admin/models/changes` 每次都要拖 10.6MB JSON；现在 `added` 行写入 `[]`、`listModelChanges` 对非 `removed` 行用 `CASE` 兜底屏蔽旧数据，并加迁移 `172_model_change_added_candidates.sql` 把历史 `added` 行的 `candidates_json` 清成 `[]`（生产库副本实测 2850 行，VACUUM 后 93.1MB→83.2MB，接口响应预计 ~10.6MB→~2MB）；新增 `internal/store/model_changes_added_candidates_test.go`（写入即 `[]`、JSON 编码为 `[]` 非 `null`、旧行经列表仍被屏蔽）。 |
 | v4.155.0 | **模型目录状态的嵌套空数组不再编码成 `null`**：`/admin/model-capabilities/catalog` 的 `status.state.errors` 生产实测返回 `null`（空列 → `splitNonEmpty` 返回 nil 切片），`/admin/model-capabilities/catalog/preview` 的 `errors` 与未命中条目的 `sources` 也是 `null`；而管理台 TS 类型写的是 `string[]`（`BillingRulePanel` 直接读 `status.sources.length`）。`splitNonEmpty` 改为永远返回非 nil 切片，`Preview()` 的 `problems` 与 `CatalogPreviewItem.Source` 也兜底成 `[]string{}`；新增 `internal/store/model_catalog_state_test.go`（保存空状态后 `sources`/`errors` 必须序列化为 `[]`）与 `TestPreviewEncodesEmptyListsAsArrays`（缺失模型 `sources:[]`、同步后缓存预览 `errors:[]`）。 |
 | v4.154.0 | **上游响应头 `X-Request-Id` 同样限长净化（128 字节 + 可打印 ASCII）**：v4.149.0 只限住了客户端请求头，上游返回的 `X-Request-Id` 仍被原样写进 `proxy_logs.upstream_request_id`（每次 attempt 一行）并经 `copyResponseHeaders` 直接回写客户端（管理端重放同理）；Go 客户端允许约 10 MiB 的响应头，一个异常/恶意上游即可让每条 attempt 日志和下游响应塞进超大任意字节。新增 `proxy.SanitizeUpstreamRequestID`（`TrimSpace` + `textclip.Bytes` 裁到 128 字节 + 全可打印 ASCII，否则丢弃），同时用于 `upstreamRequestID`、`copyResponseHeaders` 与 `admin_extra` 重放头；新增 `internal/proxy/upstream_request_id_sanitize_test.go` 与 `internal/httpapi/upstream_request_id_bound_test.go`（4096 字节上游 ID 只存/回 128 字节；中文 ID 既不回写也不入库）。 |
 | v4.153.0 | **模型目录骤减快照保护（discovery shrink guard）**：生产渠道 50（OrcaRouter）一天内记录 1085 次 added / 1254 次 removed 抖动（上游间歇返回截断目录），一次骤减就会批量写入 removal 变更并触发「上游模型被移除」告警；discovery 现在把「上一轮 ≥20 个模型、本轮不足一半」的快照当作 partial 处理一轮（`RefreshResult.ShrinkGuard=true` + 日志），旧快照保留、缺的模型不自增 miss_count，**下一轮仍是小列表就照常提交**（真实批量下线只延后一轮）；轻微收缩（40→30）与空列表保护（`SkippedEmpty`）逻辑不变；新增 `shrink_guard_test.go` 两用例（40→5 首轮被拦、次轮落地；40→30 立即接受）。 |

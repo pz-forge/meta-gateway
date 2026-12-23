@@ -105,7 +105,12 @@ func recordModelChanges(tx sqlExecutor, input ReconcileInput, old []string) erro
 				}
 				continue
 			}
-			if _, err := tx.Exec(`INSERT INTO model_changes(channel_id,model_name,kind,detected_at,candidates_json) VALUES(?,?,?,?,?)`, input.ChannelID, m, kind, input.CheckedAt.UTC().Format(time.RFC3339Nano), string(candidates)); err != nil {
+			// Additions carry no replacement candidates: candidates are the
+			// round's additions list, meaningful only for removals (offered as
+			// remap targets). Repeating it on every added row duplicated the
+			// whole list per row and dominated the list response (added rows
+			// were >95% of candidates_json in production).
+			if _, err := tx.Exec(`INSERT INTO model_changes(channel_id,model_name,kind,detected_at,candidates_json) VALUES(?,?,?,?,?)`, input.ChannelID, m, kind, input.CheckedAt.UTC().Format(time.RFC3339Nano), "[]"); err != nil {
 				return err
 			}
 		}
@@ -232,7 +237,10 @@ func changeMembers(q sqlExecutor) ([]ModelChangeMember, error) {
 }
 func listModelChanges(q sqlExecutor) (ModelChanges, error) {
 	out := ModelChanges{Items: []ModelChange{}}
-	rows, err := q.Query(`SELECT x.id,x.channel_id,c.name,x.model_name,x.kind,x.status,x.detected_at,x.candidates_json,x.miss_count,x.flap_count,x.partial_keys FROM model_changes x JOIN channels c ON c.id=x.channel_id ORDER BY x.id DESC`)
+	// Candidates are only meaningful for removals. Mask them for every other
+	// kind so rows written by older builds (which stored the whole additions
+	// list on each added row) cannot bloat the list payload.
+	rows, err := q.Query(`SELECT x.id,x.channel_id,c.name,x.model_name,x.kind,x.status,x.detected_at,CASE WHEN x.kind='removed' THEN x.candidates_json ELSE '[]' END,x.miss_count,x.flap_count,x.partial_keys FROM model_changes x JOIN channels c ON c.id=x.channel_id ORDER BY x.id DESC`)
 	if err != nil {
 		return out, err
 	}
