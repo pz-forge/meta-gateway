@@ -57,6 +57,8 @@ func TestFallbackErrorBrief(t *testing.T) {
 		{`<html><body>Insufficient quota available</body></html>`, "account_error"},
 		{`{"error":{"message":"未知模型 abc，请检查模型名称"}}`, "model_not_found"},
 		{`{"error":{"message":"gpt-x is not available for this group"}}`, "model_not_found"},
+		{`{"error":{"message":"No available channel for model deepseek-v4.1-flash-1214 under group Rice"}}`, "model_not_found"},
+		{"当前分组 default 下对于模型 deepseek-v4.1-flash 无可用渠道", "model_not_found"},
 		{`{"error":{"message":"This model only supports text input"}}`, "modality_rejected"},
 		{`{"error":{"message":"{\"bad\":1}"}}`, `{"bad":1}`},
 		{"line one\n\nline two", "line one line two"},

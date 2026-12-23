@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 219 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 220 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.146.0 | **流式错误帧里「无可用渠道 / No available channel for model」现在归因为 `model_not_found`**：上游 new-api 在 SSE 错误帧里报模型在该分组无可用渠道时，`proxy_logs.error_brief` 一律记成 `stream_error_frame`，日志页只显示泛化的协议错误、TopFailBriefs 也跟普通协议错误混在一起；复用现有 `isModelScopedUnavailable` 谓词把它归为 `model_not_found`（配合 v4.145.0 的 `not_found` 类目），并给 `classifyErrorBriefText` 的 `model_not_found` needle 补上中英文「无可用渠道 / no available channel」措辞；模型级冷却路径不变。新增 `TestStreamErrorFrameModelScopedLogsModelNotFoundBrief` 与 `TestFallbackErrorBrief` 两条用例。 |
 | v4.145.0 | **控制台补上后端错误文本分类器会写出的两个分类**：`classifyErrorBriefText` 会把上游「模型不存在 / 仅支持文本」的 4xx 文本写成 `model_not_found` / `modality_rejected` 两个 `error_brief`，但 `web/src/errorCatalog.ts` 没有对应条目，日志页会把它们渲染成 `unknown` 通用兜底文案（写错模型映射、给纯文本模型发图时就会碰到）；补 `not_found` / `upstream_reject` 两个类目，并在 `internal/httpapi/error_catalog_sync_test.go` 新增 `TestConsoleClassifiesErrorBriefTextCategories` 直接解析分类表，防止以后新增 needle 分类再次漂移；`docs/reference/error-codes.md` 由 docsgen 重新生成（分类 110→112）。 |
 | v4.144.0 | **浏览器调用方现在能读到响应缓存与丢工具回执头**：CORS 的 `Access-Control-Expose-Headers` 之前只列了 retry-after / x-request-id / x-meta-image-shim / x-meta-hook-decision，响应缓存的 `X-Meta-Cache`（HIT/MISS/COALESCED）、`X-Meta-Cache-Age` 以及参数自适应丢弃 tools 时回传的 `X-Meta-Dropped-Tools` 对 fetch 调用方不可见；同时把 `X-Meta-Cache-Control` 加进 preflight 兜底 Allow-Headers 列表。`internal/httpapi/cors.go` + `cors_test.go` |
 | v4.143.0 | **管理端列表接口的 limit 统一收口到 1..500**：`/admin/sessions`、`/admin/alert-rules/events`、`/admin/keepalive/events` 之前只拒绝 <=0，传 `limit=99999999` 会返回全表（生产实测 sessions 71KB/0.43s、alert events 139KB）；新增 `internal/httpapi/limit.go` 的 `parseBoundedLimit()`（缺省 50、上限 500、非法或越界返回 400），与 proxy-logs/usage/backup/checkin/jobs 的口径一致。新增 `TestAdminListLimitsAreBounded` 覆盖三个接口的 0/-1/99999999/abc 与正常值 |

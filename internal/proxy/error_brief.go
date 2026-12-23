@@ -155,6 +155,9 @@ func classifyErrorBriefText(text string) string {
 		{"model_not_found", []string{
 			"model_not_found", "未知模型", "模型不存在", "不支持该模型", "unknown model",
 			"no such model", "is not available for this group", "does not exist",
+			"no available channel", "no available channels", "no available provider",
+			"no available providers", "no available upstream", "no healthy upstream for this model",
+			"无可用渠道", "没有可用渠道", "暂无可用渠道", "无可用上游", "无可用节点", "暂时没有可用的渠道",
 		}},
 	}
 	for _, p := range patterns {

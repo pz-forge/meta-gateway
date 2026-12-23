@@ -1065,6 +1065,16 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					retryable = true
 					if isAccountLevelError(result.StatusCode, streamErrorFrameMessage) {
 						category = "account_error"
+					} else if isModelScopedUnavailable(result.StatusCode, streamErrorFrameMessage) {
+						// "No available channel for model X under group Y" is
+						// new-api reporting a missing model for this account;
+						// a plain 4xx body with the same text is logged as
+						// model_not_found by classifyErrorBriefText. Attribute
+						// the frame the same way so the console shows the
+						// not_found class and TopFailBriefs groups both
+						// deliveries of the outage together. The cooldown path
+						// below still keys off the same predicate.
+						category = "model_not_found"
 					}
 				}
 				// Image replay gate (opt-in only). Every failure is re-judged once
