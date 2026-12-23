@@ -20,7 +20,33 @@ import (
 	"github.com/lan/meta-gateway/internal/adapters"
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/relay"
+	"github.com/lan/meta-gateway/internal/textclip"
 )
+
+// UpstreamRequestIDLimit caps the upstream-supplied X-Request-Id the same way
+// requestIDLimit caps the client-supplied one: the header is persisted per
+// attempt (proxy_logs.upstream_request_id) and echoed back to clients, and an
+// upstream response header can be up to the HTTP client's ~10 MiB header
+// budget, so one misbehaving upstream could otherwise bloat every attempt row
+// and put arbitrary bytes into our responses.
+const UpstreamRequestIDLimit = 128
+
+// SanitizeUpstreamRequestID returns the upstream X-Request-Id clipped to
+// UpstreamRequestIDLimit bytes on a rune boundary when it is printable ASCII;
+// anything else (empty, non-ASCII, control characters) is rejected with "".
+func SanitizeUpstreamRequestID(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	value, _ = textclip.Bytes(value, UpstreamRequestIDLimit)
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c < 0x21 || c > 0x7e {
+			return ""
+		}
+	}
+	return value
+}
 
 // upstreamRequestID reads the upstream x-request-id header for the attempt.
 // A nil result header (adapter-local failures) yields an empty string.
@@ -28,7 +54,7 @@ func upstreamRequestID(result *relay.Result) string {
 	if result == nil || result.Header == nil {
 		return ""
 	}
-	return strings.TrimSpace(result.Header.Get("X-Request-Id"))
+	return SanitizeUpstreamRequestID(result.Header.Get("X-Request-Id"))
 }
 
 // classifyForChannel is classify plus the channel's retry_config: custom

@@ -166,6 +166,11 @@ func (h *AdminHandler) replayProxyLog(w http.ResponseWriter, r *http.Request) {
 		if result.Header != nil {
 			for _, k := range []string{"Content-Type", "X-Request-Id", "X-Meta-Channel", "Retry-After"} {
 				if v := result.Header.Get(k); v != "" {
+					if k == "X-Request-Id" {
+						if v = proxy.SanitizeUpstreamRequestID(v); v == "" {
+							continue
+						}
+					}
 					headers[k] = v
 				}
 			}

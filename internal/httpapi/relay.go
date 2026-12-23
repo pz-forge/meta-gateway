@@ -1656,10 +1656,17 @@ func copySSEWithKeepalive(w http.ResponseWriter, body io.Reader, idle time.Durat
 }
 
 func copyResponseHeaders(dst, src http.Header, stream bool) {
-	for _, key := range []string{"Content-Type", "Cache-Control", "Content-Encoding", "Retry-After", "X-Request-Id"} {
+	for _, key := range []string{"Content-Type", "Cache-Control", "Content-Encoding", "Retry-After"} {
 		if value := src.Get(key); value != "" {
 			dst.Set(key, value)
 		}
+	}
+	// Echo the upstream request id for cross-referencing, but only after the
+	// same printable-ASCII + 128-byte bound applied to client-supplied ids:
+	// this value is also persisted per attempt and written straight into
+	// client responses, so an upstream must not be able to pick its bytes.
+	if value := proxy.SanitizeUpstreamRequestID(src.Get("X-Request-Id")); value != "" {
+		dst.Set("X-Request-Id", value)
 	}
 	// Surface the endpoint the gateway actually called. Custom-path passthrough
 	// (POST /v1/<anything>) forwards a path the client chose, and a channel's
