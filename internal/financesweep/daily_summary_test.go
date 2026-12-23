@@ -305,8 +305,9 @@ func TestDailySummaryRecordsFailedDeliveryAsFailedJobRun(t *testing.T) {
 	summary.now = func() time.Time { return now }
 	summary.runOnce(context.Background())
 
-	if got := atomic.LoadInt32(&hits); got != 1 {
-		t.Fatalf("webhook hits = %d, want 1", got)
+	// The notifier retries a transient 5xx once before giving up.
+	if got := atomic.LoadInt32(&hits); got != 2 {
+		t.Fatalf("webhook hits = %d, want 2 (initial attempt + one retry)", got)
 	}
 	runs, err := db.RecentJobRunsFiltered(store.JobRunFilter{Job: dailySummaryJobName, Limit: 1})
 	if err != nil {

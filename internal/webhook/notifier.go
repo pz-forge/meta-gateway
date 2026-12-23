@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -175,14 +176,30 @@ func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := fn(); err == nil {
+			err := fn()
+			var retryable retryableDeliveryError
+			if err != nil && errors.As(err, &retryable) && ctx.Err() == nil {
+				// A transient failure (connection reset, upstream 5xx, 429)
+				// used to lose the alert permanently: alert_events stored
+				// delivered=false + delivery_error and nothing ever retried it
+				// (production hit this with a Telegram TCP reset). Wait briefly
+				// and try once more; permanent errors such as HTTP 400 "chat not
+				// found" are not retried.
+				select {
+				case <-ctx.Done():
+				case <-time.After(deliveryRetryDelay):
+				}
+				if ctx.Err() == nil {
+					err = fn()
+				}
+			}
+			if err == nil {
 				delivered.Store(true)
 				return
-			} else {
-				reasonsMu.Lock()
-				reasons = append(reasons, name+": "+clipReason(err.Error()))
-				reasonsMu.Unlock()
 			}
+			reasonsMu.Lock()
+			reasons = append(reasons, name+": "+clipReason(err.Error()))
+			reasonsMu.Unlock()
 		}()
 	}
 
@@ -238,6 +255,22 @@ func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title,
 	return AlertResult{Reason: clipReason(strings.Join(reasons, "; "))}
 }
 
+// deliveryRetryDelay is how long SendAlertResult waits before the single retry
+// of a transient delivery failure.
+const deliveryRetryDelay = 500 * time.Millisecond
+
+// retryableDeliveryError marks a delivery failure worth retrying once:
+// connection-level errors and upstream 5xx/429 responses. Permanent failures
+// (bad token, chat not found, malformed payload) are returned unwrapped.
+type retryableDeliveryError struct{ err error }
+
+func (e retryableDeliveryError) Error() string { return e.err.Error() }
+func (e retryableDeliveryError) Unwrap() error { return e.err }
+
+func retryableDeliveryStatus(status int) bool {
+	return status >= 500 || status == http.StatusTooManyRequests
+}
+
 // clipReason keeps a delivery diagnosis short enough for alert_events rows and
 // the dashboard panel.
 func clipReason(s string) string {
@@ -272,13 +305,17 @@ func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL strin
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: webhook %s: %v", title, err)
-		return err
+		return retryableDeliveryError{err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: webhook %s: HTTP %d: %s", title, resp.StatusCode, body)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		if retryableDeliveryStatus(resp.StatusCode) {
+			return retryableDeliveryError{httpErr}
+		}
+		return httpErr
 	}
 	return nil
 }
@@ -292,13 +329,17 @@ func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message stri
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: bark %s: %v", title, err)
-		return err
+		return retryableDeliveryError{err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: bark %s: HTTP %d: %s", title, resp.StatusCode, body)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		if retryableDeliveryStatus(resp.StatusCode) {
+			return retryableDeliveryError{httpErr}
+		}
+		return httpErr
 	}
 	return nil
 }
@@ -315,13 +356,17 @@ func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message st
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: serverchan %s: %v", title, err)
-		return err
+		return retryableDeliveryError{err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: serverchan %s: HTTP %d: %s", title, resp.StatusCode, body)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		if retryableDeliveryStatus(resp.StatusCode) {
+			return retryableDeliveryError{httpErr}
+		}
+		return httpErr
 	}
 	return nil
 }
@@ -339,13 +384,17 @@ func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title,
 	resp, err := n.client.Do(req)
 	if err != nil {
 		log.Printf("alert: telegram %s: %v", title, err)
-		return err
+		return retryableDeliveryError{err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: telegram %s: HTTP %d: %s", title, resp.StatusCode, body)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
+		if retryableDeliveryStatus(resp.StatusCode) {
+			return retryableDeliveryError{httpErr}
+		}
+		return httpErr
 	}
 	return nil
 }
