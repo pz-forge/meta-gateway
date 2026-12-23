@@ -653,7 +653,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			if limit := s.maxOutputTokensFor(effectiveModel); limit > 0 {
 				if clamped, changed := applyMaxOutputTokenLimit(requestBody, limit); changed {
 					requestBody = clamped
-					log.Printf("proxy: clamped max output tokens to learned limit %d (request_id=%s channel=%d model=%s)", limit, req.RequestID, candidate.Channel.ID, effectiveModel)
+					log.Printf("proxy: clamped max output tokens to limit %d (request_id=%s channel=%d model=%s)", limit, req.RequestID, candidate.Channel.ID, effectiveModel)
 				}
 			}
 		}

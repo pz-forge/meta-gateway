@@ -323,8 +323,49 @@ func (s *Service) maxOutputTokensFor(model string) int {
 		return 0
 	}
 	s.paramMu.Lock()
-	defer s.paramMu.Unlock()
-	return s.maxOutputTokens[key]
+	limit := s.maxOutputTokens[key]
+	s.paramMu.Unlock()
+	if limit > 0 {
+		return limit
+	}
+	return s.hydrateMaxOutputTokens(model, key)
+}
+
+// hydrateMaxOutputTokens restores a persisted output-token ceiling after a
+// restart. learnMaxOutputTokens writes the ceiling to
+// model_capabilities.max_output_tokens, but the in-memory map starts empty in
+// every new process, so without this the learned limit was forgotten on each
+// deploy and the next oversized request paid another 400 plus retries. Only
+// learned (upstream rejection) and manual (operator) rows are trusted: catalog
+// limits are not a direct agreement with this upstream. Resolved values are
+// cached in the in-memory map like locally learned ones.
+func (s *Service) hydrateMaxOutputTokens(model, key string) int {
+	if s.db == nil || s.db.ModelCapability == nil {
+		return 0
+	}
+	name := strings.TrimSpace(model)
+	if name == "" {
+		return 0
+	}
+	capability := s.cachedCapability(name)
+	if capability == nil || capability.MaxOutputTokens <= 0 {
+		return 0
+	}
+	switch domain.NormalizeCapabilitySource(capability.Source) {
+	case domain.CapabilitySourceLearned, domain.CapabilitySourceManual:
+	default:
+		return 0
+	}
+	limit := capability.MaxOutputTokens
+	s.paramMu.Lock()
+	if s.maxOutputTokens == nil {
+		s.maxOutputTokens = make(map[string]int)
+	}
+	if s.maxOutputTokens[key] == 0 {
+		s.maxOutputTokens[key] = limit
+	}
+	s.paramMu.Unlock()
+	return limit
 }
 
 // learnMaxOutputTokens remembers and persists an output-token ceiling learned
