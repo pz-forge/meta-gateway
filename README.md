@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 228 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 229 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.155.0 | **模型目录状态的嵌套空数组不再编码成 `null`**：`/admin/model-capabilities/catalog` 的 `status.state.errors` 生产实测返回 `null`（空列 → `splitNonEmpty` 返回 nil 切片），`/admin/model-capabilities/catalog/preview` 的 `errors` 与未命中条目的 `sources` 也是 `null`；而管理台 TS 类型写的是 `string[]`（`BillingRulePanel` 直接读 `status.sources.length`）。`splitNonEmpty` 改为永远返回非 nil 切片，`Preview()` 的 `problems` 与 `CatalogPreviewItem.Source` 也兜底成 `[]string{}`；新增 `internal/store/model_catalog_state_test.go`（保存空状态后 `sources`/`errors` 必须序列化为 `[]`）与 `TestPreviewEncodesEmptyListsAsArrays`（缺失模型 `sources:[]`、同步后缓存预览 `errors:[]`）。 |
 | v4.154.0 | **上游响应头 `X-Request-Id` 同样限长净化（128 字节 + 可打印 ASCII）**：v4.149.0 只限住了客户端请求头，上游返回的 `X-Request-Id` 仍被原样写进 `proxy_logs.upstream_request_id`（每次 attempt 一行）并经 `copyResponseHeaders` 直接回写客户端（管理端重放同理）；Go 客户端允许约 10 MiB 的响应头，一个异常/恶意上游即可让每条 attempt 日志和下游响应塞进超大任意字节。新增 `proxy.SanitizeUpstreamRequestID`（`TrimSpace` + `textclip.Bytes` 裁到 128 字节 + 全可打印 ASCII，否则丢弃），同时用于 `upstreamRequestID`、`copyResponseHeaders` 与 `admin_extra` 重放头；新增 `internal/proxy/upstream_request_id_sanitize_test.go` 与 `internal/httpapi/upstream_request_id_bound_test.go`（4096 字节上游 ID 只存/回 128 字节；中文 ID 既不回写也不入库）。 |
 | v4.153.0 | **模型目录骤减快照保护（discovery shrink guard）**：生产渠道 50（OrcaRouter）一天内记录 1085 次 added / 1254 次 removed 抖动（上游间歇返回截断目录），一次骤减就会批量写入 removal 变更并触发「上游模型被移除」告警；discovery 现在把「上一轮 ≥20 个模型、本轮不足一半」的快照当作 partial 处理一轮（`RefreshResult.ShrinkGuard=true` + 日志），旧快照保留、缺的模型不自增 miss_count，**下一轮仍是小列表就照常提交**（真实批量下线只延后一轮）；轻微收缩（40→30）与空列表保护（`SkippedEmpty`）逻辑不变；新增 `shrink_guard_test.go` 两用例（40→5 首轮被拦、次轮落地；40→30 立即接受）。 |
 | v4.152.0 | **登录/管理端/团队登录等 IP 限流键按 IPv6 /64 分桶**：此前用 `ClientIP(r).String()` 做 key，而单个家宽/VPS 通常手握整个 /64，攻击者在自己的 /64 里轮换源地址就能绕过每源限流并消耗共享的全局登录上限（600 次/分），把正常登录一起拖下水；新增 `ClientIPBucket(r)`（`Unmap()` 后 IPv6 取 `Prefix(64)`，IPv4 仍逐地址），替换 `session.go`、`team_auth.go`、`operator_profile.go` 与审计失败限流 4 处 key，访问日志里的 `client_ip` 仍记完整真实地址；新增 `clientip_bucket_test.go` 3 个用例（同 /64 同桶、不同 /64 不同桶、IPv4-mapped 还原 IPv4）。 |

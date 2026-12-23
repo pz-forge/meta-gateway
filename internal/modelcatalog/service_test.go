@@ -2,6 +2,7 @@ package modelcatalog
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -418,5 +419,47 @@ func TestFetchReportsSkippedRowsWithoutFailingTheSource(t *testing.T) {
 	}
 	if len(preview.Errors) != 1 || !strings.Contains(preview.Errors[0], "row(s) skipped") {
 		t.Errorf("preview errors = %v, want the skip notice", preview.Errors)
+	}
+}
+
+// The preview JSON contract declares errors/sources as string[]; nil slices
+// used to come back as null when there were no problems or the model was
+// missing from every catalog.
+func TestPreviewEncodesEmptyListsAsArrays(t *testing.T) {
+	service, _ := newTestService(t)
+
+	preview, err := service.Preview(context.Background(), []string{"no-such-model-xyz"}, DefaultPolicy)
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if preview.Errors == nil {
+		t.Fatal("preview.Errors is nil; JSON would encode null")
+	}
+	item := findItem(t, preview, "no-such-model-xyz")
+	if item.Found {
+		t.Fatal("unexpectedly found missing model")
+	}
+	if item.Source == nil {
+		t.Fatal("item.Source is nil for a missing model; JSON would encode null")
+	}
+	blob, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(blob), `"errors":null`) || strings.Contains(string(blob), `"sources":null`) {
+		t.Fatalf("null array in preview JSON: %s", blob)
+	}
+
+	// Cached previews (planning from stored entries after a sync) start from a
+	// nil problem list too and must still encode [].
+	if _, err := service.Sync(context.Background(), []string{"gpt-5"}, DefaultPolicy); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	cached, err := service.Preview(context.Background(), []string{"gpt-5"}, DefaultPolicy)
+	if err != nil {
+		t.Fatalf("cached preview: %v", err)
+	}
+	if cached.Errors == nil {
+		t.Fatal("cached preview.Errors is nil; JSON would encode null")
 	}
 }

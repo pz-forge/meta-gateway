@@ -243,6 +243,11 @@ func (s *Service) plan(models []string, entries []Entry, policy Policy, problems
 	for _, entry := range entries {
 		index[entry.Model] = entry
 	}
+	// JSON contracts declare errors/sources as string[], never null: an absent
+	// problem list must still encode as [].
+	if problems == nil {
+		problems = []string{}
+	}
 	preview := &domain.CatalogPreview{
 		Sources:       s.Sources(),
 		Errors:        problems,
@@ -261,11 +266,11 @@ func (s *Service) plan(models []string, entries []Entry, policy Policy, problems
 		}
 		seen[model] = struct{}{}
 		preview.Requested++
-		item := domain.CatalogPreviewItem{Model: model}
+		item := domain.CatalogPreviewItem{Model: model, Source: []string{}}
 		entry, found := index[model]
 		if found {
 			item.Found = true
-			item.Source = entry.Sources
+			item.Source = append(item.Source, entry.Sources...)
 			preview.Matched++
 		} else {
 			preview.Missing++

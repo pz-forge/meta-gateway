@@ -78,7 +78,10 @@ func (s *ModelCatalogStore) SaveCatalogState(state *domain.CatalogSyncState) err
 }
 
 // splitNonEmpty splits a comma- or newline-separated column into trimmed parts,
-// dropping empties so a blank column yields a nil slice rather than [""].
+// dropping empties. It always returns a non-nil slice: the callers put the
+// result straight into JSON responses (CatalogSyncState.sources / .errors), and
+// a nil slice would render as `null` where the console's TypeScript types
+// declare `string[]` — `status.sources.length` in BillingRulePanel would throw.
 func splitNonEmpty(value string) []string {
 	fields := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == '\n' })
 	out := make([]string, 0, len(fields))
@@ -86,9 +89,6 @@ func splitNonEmpty(value string) []string {
 		if trimmed := strings.TrimSpace(field); trimmed != "" {
 			out = append(out, trimmed)
 		}
-	}
-	if len(out) == 0 {
-		return nil
 	}
 	return out
 }
