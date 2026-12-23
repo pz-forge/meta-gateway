@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lan/meta-gateway/internal/textclip"
 )
 
 const maxCheckinResponseBytes = 2 << 20
@@ -256,8 +258,8 @@ func redactCheckinDetail(message string) string {
 		return ""
 	}
 	const maxLen = 240
-	if len(trimmed) > maxLen {
-		trimmed = trimmed[:maxLen] + "…"
+	if cut, clipped := textclip.Bytes(trimmed, maxLen); clipped {
+		trimmed = cut + "…"
 	}
 	// Drop common secret-looking fragments if an upstream echoes them.
 	lower := strings.ToLower(trimmed)

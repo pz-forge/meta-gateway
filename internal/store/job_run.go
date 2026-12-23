@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/lan/meta-gateway/internal/textclip"
 )
 
 // JobRun is one persisted execution record of a background job. Only compact
@@ -35,8 +37,10 @@ func (s *DB) RecordJobRun(job string, started time.Time, duration time.Duration,
 	if runErr != nil {
 		status = "failed"
 		errText = runErr.Error()
-		if len(errText) > jobRunErrorMaxBytes {
-			errText = errText[:jobRunErrorMaxBytes]
+		// Clip on a UTF-8 boundary: Chinese job errors would otherwise end in
+		// a broken rune and show up as U+FFFD in /admin/jobs.
+		if cut, clipped := textclip.Bytes(errText, jobRunErrorMaxBytes); clipped {
+			errText = cut
 		}
 	}
 	summaryJSON := ""

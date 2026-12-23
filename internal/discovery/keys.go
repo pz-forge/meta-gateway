@@ -9,6 +9,7 @@ import (
 
 	"github.com/lan/meta-gateway/internal/adapters"
 	"github.com/lan/meta-gateway/internal/domain"
+	"github.com/lan/meta-gateway/internal/textclip"
 )
 
 const (
@@ -189,8 +190,8 @@ func (s *Service) testOneKey(ctx context.Context, adapter adapters.ModelAdapter,
 // page cannot arrive in the drawer.
 func trimmedMessage(message string) string {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(message, "\n", " "))
-	if len(trimmed) > keyTestMessage {
-		return trimmed[:keyTestMessage] + "…"
+	if cut, clipped := textclip.Bytes(trimmed, keyTestMessage); clipped {
+		return cut + "…"
 	}
 	return trimmed
 }

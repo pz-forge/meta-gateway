@@ -12,6 +12,7 @@ import (
 
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/outbound"
+	"github.com/lan/meta-gateway/internal/textclip"
 )
 
 // Defaults for a route-free check. They mirror the probe package's: a real
@@ -210,8 +211,8 @@ func (s *Service) DirectChat(ctx context.Context, channelID int64, model string,
 		drained, _ := io.ReadAll(io.LimitReader(res.Body, directTestDrainLimit))
 		_ = res.Body.Close()
 		detail = strings.TrimSpace(string(drained))
-		if len(detail) > directTestDetailLimit {
-			detail = detail[:directTestDetailLimit] + "…"
+		if cut, clipped := textclip.Bytes(detail, directTestDetailLimit); clipped {
+			detail = cut + "…"
 		}
 	}
 
