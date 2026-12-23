@@ -164,16 +164,7 @@ func (h *AdminHandler) replayProxyLog(w http.ResponseWriter, r *http.Request) {
 	if result != nil {
 		status = result.StatusCode
 		if result.Header != nil {
-			for _, k := range []string{"Content-Type", "X-Request-Id", "X-Meta-Channel", "Retry-After"} {
-				if v := result.Header.Get(k); v != "" {
-					if k == "X-Request-Id" {
-						if v = proxy.SanitizeUpstreamRequestID(v); v == "" {
-							continue
-						}
-					}
-					headers[k] = v
-				}
-			}
+			headers = replayResponseHeaders(result.Header)
 		}
 		if result.Body != nil {
 			const maxReplayBody = 128 << 10
@@ -347,4 +338,28 @@ func (h *AdminHandler) deleteModelCooldown(w http.ResponseWriter, r *http.Reques
 		cleared = h.modelCooldownClearer.ClearModelCooldown(memberID, model)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": cleared})
+}
+
+// replayResponseHeaders picks the upstream headers an admin replay shows,
+// applying the same sanitisation as the relay path (request id and Retry-After).
+func replayResponseHeaders(src http.Header) map[string]string {
+	headers := map[string]string{}
+	for _, k := range []string{"Content-Type", "X-Request-Id", "X-Meta-Channel", "Retry-After"} {
+		v := src.Get(k)
+		if v == "" {
+			continue
+		}
+		switch k {
+		case "X-Request-Id":
+			if v = proxy.SanitizeUpstreamRequestID(v); v == "" {
+				continue
+			}
+		case "Retry-After":
+			if v = upstreamRetryAfter(v); v == "" {
+				continue
+			}
+		}
+		headers[k] = v
+	}
+	return headers
 }

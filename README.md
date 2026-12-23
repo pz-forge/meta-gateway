@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 234 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 235 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.161.0 | **管理台 replay 响应头复用同一套净化**：<code>admin_extra.go</code> 的 replay 也回写 <code>Retry-After</code>（此前原样透传），抽出 <code>replayResponseHeaders()</code> 对 X-Request-Id 与 Retry-After 套用 relay 同款校验；测试补 <code>TestReplayResponseHeadersSanitizesRetryAfter</code>。 |
 | v4.160.0 | **上游 `Retry-After` 回写前做语法/范围校验**：`copyResponseHeaders` 此前把上游 `Retry-After` 原样写给客户端；现在只接受整数秒（负数/非法丢弃，>86400 截到 86400）或 HTTP-date，其余丢弃；新增 `upstream_retry_after_test.go`。 |
 | v4.159.0 | **`IgnoreFlappingModelChanges` 也扫描 `added` 行**：GC 里把 `flap_count >= 阈值` 的历史 pending 行刷成 `ignored`，此前 SQL 只匹配 `kind='removed'`（v4.158.0 起 added 行也有 flap_count，旧 pending added 行会残留）；测试补一段：把 ignored added 改回 pending 后 sweep 能清掉（ignored=1）。 |
 | v4.158.0 | **`model_changes` 的 `added` 行也做抖动抑制（修抖动渠道 pending 队列永不清空）**：removed 行此前已有 `flap_count >= 2 → ignored` 的抑制，但 added 行永远写 `pending`；生产 ch50（OrcaRouter，模型列表来回变）10 天累积 5709 行里 1507 条 resolved added + 164 条 pending，模型每回来一次就再挂一条 pending；现在 added 行走同一个 `flapCount()`，达到阈值写 `ignored` 并记录 `flap_count`/`partial_keys`（首次/单次新增仍为 `pending`，审计行保留）；新测试 `internal/store/model_changes_added_flap_test.go`（振荡 3 次后最新 added 为 ignored 且 flap>=2、无 pending 残留）。 |
