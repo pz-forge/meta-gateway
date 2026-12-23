@@ -13,6 +13,7 @@ import (
 	"github.com/lan/meta-gateway/internal/proxy"
 	"github.com/lan/meta-gateway/internal/relay"
 	"github.com/lan/meta-gateway/internal/store"
+	"github.com/lan/meta-gateway/internal/textclip"
 	"github.com/lan/meta-gateway/internal/usage"
 )
 
@@ -414,6 +415,13 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 					streamFailureBrief = "stream_error_frame"
 				} else if !terminal {
 					streamFailureBrief = "stream_interrupted"
+				} else {
+					// Terminal event was seen but the attempt still resolved as
+					// failed (result.Err was set after the last chunk, e.g. a
+					// post-stream adapter step). Without this branch those rows
+					// stayed as "200 / failed" with an empty brief, skipped by
+					// TopFailBriefs and channel diagnostics.
+					streamFailureBrief = "stream_delivery_error"
 				}
 			}
 			// Fill the (usually empty) error_detail for those rows too, so the
@@ -425,6 +433,15 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 				streamFailureDetail = "upstream stream ended without a terminal signal; the client received a stream_interrupted frame"
 			case "stream_error_frame":
 				streamFailureDetail = "upstream sent a protocol error frame after partial stream output"
+			case "stream_delivery_error":
+				streamFailureDetail = "stream reached its terminal event but the attempt carried an error after delivery"
+				if result != nil && result.Err != nil {
+					if cut, clipped := textclip.Bytes(result.Err.Error(), 300); clipped {
+						streamFailureDetail += ": " + cut + "…"
+					} else {
+						streamFailureDetail += ": " + cut
+					}
+				}
 			}
 			_, err := h.db.Exec(`UPDATE proxy_logs
 				SET completion_outcome = ?, total_ms = ?,

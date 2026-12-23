@@ -54,6 +54,11 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // frame after text had already reached the client. Recorded as a failed
   // delivery with this brief so logs and channel diagnostics can classify it.
   stream_error_frame: "network",
+  // Upstream 200 stream reached its terminal event ([DONE]/finish_reason) yet
+  // the attempt still carried an error afterwards (e.g. a post-stream adapter
+  // step failed). Before this key those rows were "200 / failed" with an empty
+  // brief and never showed up in TopFailBriefs or diagnostics.
+  stream_delivery_error: "network",
 
   // — Authentication / authorization —
   unauthorized: "auth",
