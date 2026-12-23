@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 232 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 233 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.159.0 | **`IgnoreFlappingModelChanges` 也扫描 `added` 行**：GC 里把 `flap_count >= 阈值` 的历史 pending 行刷成 `ignored`，此前 SQL 只匹配 `kind='removed'`（v4.158.0 起 added 行也有 flap_count，旧 pending added 行会残留）；测试补一段：把 ignored added 改回 pending 后 sweep 能清掉（ignored=1）。 |
 | v4.158.0 | **`model_changes` 的 `added` 行也做抖动抑制（修抖动渠道 pending 队列永不清空）**：removed 行此前已有 `flap_count >= 2 → ignored` 的抑制，但 added 行永远写 `pending`；生产 ch50（OrcaRouter，模型列表来回变）10 天累积 5709 行里 1507 条 resolved added + 164 条 pending，模型每回来一次就再挂一条 pending；现在 added 行走同一个 `flapCount()`，达到阈值写 `ignored` 并记录 `flap_count`/`partial_keys`（首次/单次新增仍为 `pending`，审计行保留）；新测试 `internal/store/model_changes_added_flap_test.go`（振荡 3 次后最新 added 为 ignored 且 flap>=2、无 pending 残留）。 |
 | v4.157.0 | **`GET /admin/models/changes` 支持 `status`/`kind`/`limit` 过滤（此前参数被静默忽略，一律返回全量 5495 行）**：可选的 `status`（`pending|resolved|ignored|applied|all`）、`kind`（`added|removed|all`）、`limit`（最新 N 行，1..5000，按 id DESC）；无参数时行为与之前完全一致（管理台前端不传参、零影响），`summary` 始终按全集统计、过滤结果为空时 `items` 编码为 `[]`；非法枚举/越界 `limit` 返回 400；脚本/看板不再需要为查 387 条 pending 拖 2MB 全量（`?status=pending` 只 ~200KB）；新增 `internal/httpapi/admin_model_changes_filter_test.go`（status/kind/limit/组合/空结果 `[]`/非法参数 400/`summary` 不变）。 |
 | v4.156.0 | **`model_changes` 的 `added` 行不再重复存整份新增列表（修 `/admin/models/changes` 10.6MB 响应）**：`RecordModelChanges` 把本轮 `additions` 写进每一行 `candidates_json`，但 `candidates` 只在 `removed` 行有意义（管理台把它当 remap 候选渲染 / 排序），生产 5495 行里 `added` 占绝大多数（`resolved+added` 2455 行就占 7.4MB / 合计 8.8MB 的 95%+），管理台模型页每 60s 轮询 `GET /admin/models/changes` 每次都要拖 10.6MB JSON；现在 `added` 行写入 `[]`、`listModelChanges` 对非 `removed` 行用 `CASE` 兜底屏蔽旧数据，并加迁移 `172_model_change_added_candidates.sql` 把历史 `added` 行的 `candidates_json` 清成 `[]`（生产库副本实测 2850 行，VACUUM 后 93.1MB→83.2MB，接口响应预计 ~10.6MB→~2MB）；新增 `internal/store/model_changes_added_candidates_test.go`（写入即 `[]`、JSON 编码为 `[]` 非 `null`、旧行经列表仍被屏蔽）。 |

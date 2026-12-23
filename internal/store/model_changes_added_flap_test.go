@@ -52,4 +52,16 @@ func TestAddedModelChangeFlapSuppressed(t *testing.T) {
 			t.Fatalf("flapping model still pending: %+v", item)
 		}
 	}
+	// A legacy pending added row that already carries a high flap_count must be
+	// cleared by the GC sweep too (the sweep used to look at removals only).
+	if _, err := db.Exec(`UPDATE model_changes SET status='pending' WHERE kind='added' AND status='ignored'`); err != nil {
+		t.Fatal(err)
+	}
+	ignored, err := db.IgnoreFlappingModelChanges()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ignored != 1 {
+		t.Fatalf("sweep ignored = %d, want 1", ignored)
+	}
 }

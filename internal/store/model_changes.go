@@ -444,12 +444,14 @@ func (s *DB) ResolveAdoptedModelChanges() (int64, error) {
 
 // PruneModelChanges deletes finished (non-pending) entries older than the
 // retention window; pending rows are active reminders and never age out.
-// IgnoreFlappingModelChanges flips already-pending removals whose flap count
-// reached ModelChangeFlapSuppressThreshold to "ignored". New removals for such
-// models are recorded as ignored directly in recordModelChanges; this catches
-// rows created before that suppression existed. Idempotent.
+// IgnoreFlappingModelChanges flips already-pending changes (removals and, since
+// additions get a flap_count too, additions) whose flap count reached
+// ModelChangeFlapSuppressThreshold to "ignored". Fresh rows for such models are
+// recorded as ignored directly in recordModelChanges; this catches rows created
+// before that suppression existed or before flap_count was tracked for added
+// rows. Idempotent.
 func (s *DB) IgnoreFlappingModelChanges() (int64, error) {
-	result, err := s.Exec(`UPDATE model_changes SET status='ignored' WHERE kind='removed' AND status='pending' AND flap_count >= ?`, ModelChangeFlapSuppressThreshold)
+	result, err := s.Exec(`UPDATE model_changes SET status='ignored' WHERE kind IN ('removed','added') AND status='pending' AND flap_count >= ?`, ModelChangeFlapSuppressThreshold)
 	if err != nil {
 		return 0, fmt.Errorf("model changes flap ignore: %w", err)
 	}
