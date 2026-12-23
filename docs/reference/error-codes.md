@@ -31,7 +31,7 @@
 
 下表由 `web/src/errorCatalog.ts` 生成。它是跨服务层的分类总表——后端新产出一个分类而这里没有对应项时，控制台会把它渲染成通用兜底文案。
 
-共 **109** 个已知分类。
+共 **110** 个已知分类。
 
 | 分类 | 错误类 |
 | --- | --- |
@@ -142,6 +142,7 @@
 | `client_canceled` | `cancelled` |
 | `stream_interrupted` | `network` |
 | `duplicate_reasoning_content` | `upstream_shape` |
+| `duplicate_reasoning` | `upstream_shape` |
 | `refresh_retry` | `auth` |
 | `empty_response` | `empty_response` |
 
@@ -155,7 +156,7 @@
 | `adapter_request` | config |
 | `cancelled` | cancelled |
 | `content_blocked` | upstream_reject |
-| `duplicate_reasoning` | — |
+| `duplicate_reasoning` | upstream_shape |
 | `empty_response` | empty_response |
 | `invalid_url` | config |
 | `response_too_large` | server |
@@ -168,11 +169,9 @@
 
 上游返回非成功状态码时，分类不是固定字面量，而是 `upstream_status_` 加 HTTP 状态码（例如 `upstream_status_429`）。控制台的分类表里只显式列出了需要区别对待的几个，其余按前缀规则落到同一个错误类。
 
-## 需要处理的差集
+## 两处一致
 
-转发层产出、但控制台分类表里**没有**对应项的分类。它们会落到通用兜底文案上，也就是操作员看不到具体原因。
-
-- `duplicate_reasoning`
+转发层产出的每一个分类都能在控制台分类表里找到对应项。这一节在出现差集之前不会列出任何内容，所以它空着就是好消息。
 
 ## 控制台文案键覆盖
 

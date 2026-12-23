@@ -233,6 +233,10 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // failed. Seen 3 times in production since 2026-12-21, previously classified
   // as "unknown" in the Logs page.
   duplicate_reasoning_content: "upstream_shape",
+  // Non-stream attempts fail over on the same condition but the metric label
+  // (category) "duplicate_reasoning" is what lands in error_brief there; the
+  // docsgen "需要处理的差集" check flagged it as the last unclassified category.
+  duplicate_reasoning: "upstream_shape",
 
   // An attempt that succeeded only after refreshing an expired credential
   // (401 → check-in/session refresh → replay). Not an error, but logged in
@@ -250,6 +254,23 @@ function classForRaw(raw: string): ErrorClass {
   // class instead of showing "unknown".
   if (key.startsWith("error_rule_")) return "upstream_reject";
   return CATEGORY_TO_CLASS[key] ?? "unknown";
+}
+
+/**
+ * Classify an upstream HTTP status the backend logs as `upstream_status_<code>`.
+ * Only the handful of codes that need a distinct class (401/403 auth, 408/429
+ * rate limited) have explicit entries; every other 4xx/5xx follows the same
+ * range rules instead of falling through to "unknown". Cloudflare origin
+ * errors are the live case: 524 (origin timeout) ×29, 530 (origin DNS down) ×3
+ * and 522 (connection timed out) ×1 in production logs had no catalog entry.
+ */
+function classForStatus(status: number): ErrorClass {
+  const direct = CATEGORY_TO_CLASS[`upstream_status_${status}`];
+  if (direct) return direct;
+  if (status === 401 || status === 403) return "auth";
+  if (status === 408 || status === 429) return "rate_limited";
+  if (status >= 400 && status <= 599) return "upstream_reject";
+  return "unknown";
 }
 
 /** Keyword → class for free-form backend messages (sentences, not categories). */
@@ -295,7 +316,7 @@ export function categorizeError(raw: string): CategorizedError {
     trimmed.match(/(?:^|_)status[ _]*(\d{3})$/i) ?? trimmed.match(/HTTP[ _]*(\d{3})/i);
   if (statusMatch) {
     const status = Number(statusMatch[1]);
-    const cls = classForRaw(`upstream_status_${status}`);
+    const cls = classForStatus(status);
     if (cls !== "unknown") {
       return { class: cls, raw: trimmed, status };
     }
@@ -303,7 +324,7 @@ export function categorizeError(raw: string): CategorizedError {
   const bareCode = trimmed.match(/^\d{3}$/);
   if (bareCode) {
     const status = Number(bareCode[0]);
-    const cls = classForRaw(`upstream_status_${status}`);
+    const cls = classForStatus(status);
     if (cls !== "unknown") {
       return { class: cls, raw: trimmed, status };
     }

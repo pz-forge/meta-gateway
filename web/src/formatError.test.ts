@@ -131,3 +131,51 @@ describe("stream and retry briefs", () => {
     expect(categorizeError("error_rule_rewrite").class).toBe("upstream_reject");
   });
 });
+
+/**
+ * Retryable upstream statuses are logged verbatim as `upstream_status_<code>`.
+ * Only 400/401/403/404/408/429/500/502/503/504 had a catalog entry, so the
+ * Cloudflare origin errors already in production logs (524 ×29, 530 ×3,
+ * 522 ×1) rendered as "unknown", contradicting docs/reference/error-codes.md
+ * ("其余按前缀规则落到同一个错误类").
+ */
+describe("unlisted upstream status briefs", () => {
+  it("classifies Cloudflare origin errors instead of dropping them to unknown", () => {
+    const timeout = categorizeError("upstream_status_524");
+    expect(timeout.class).toBe("upstream_reject");
+    expect(timeout.status).toBe(524);
+
+    const originDown = categorizeError("upstream_status_530");
+    expect(originDown.class).toBe("upstream_reject");
+    expect(originDown.status).toBe(530);
+
+    expect(categorizeError("upstream_status_522").class).toBe("upstream_reject");
+  });
+
+  it("keeps the dedicated classes for 401/403/408/429", () => {
+    expect(categorizeError("upstream_status_401").class).toBe("auth");
+    expect(categorizeError("upstream_status_403").class).toBe("auth");
+    expect(categorizeError("upstream_status_408").class).toBe("rate_limited");
+    expect(categorizeError("upstream_status_429").class).toBe("rate_limited");
+  });
+
+  it("applies the same range rule to HTTP and bare status codes", () => {
+    expect(categorizeError("HTTP 522").class).toBe("upstream_reject");
+    expect(categorizeError("HTTP 522").status).toBe(522);
+    expect(categorizeError("529").class).toBe("upstream_reject");
+    expect(categorizeError("529").status).toBe(529);
+  });
+
+  it("still leaves non-error status codes unclassified", () => {
+    expect(categorizeError("upstream_status_200").class).toBe("unknown");
+    expect(categorizeError("302").class).toBe("unknown");
+  });
+});
+
+describe("non-stream duplicate reasoning brief", () => {
+  it("classifies the bare category logged when a non-stream attempt fails over", () => {
+    const res = categorizeError("duplicate_reasoning");
+    expect(res.class).toBe("upstream_shape");
+    expect(res.raw).toBe("duplicate_reasoning");
+  });
+});
