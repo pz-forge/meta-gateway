@@ -744,6 +744,10 @@ func responseCacheScope(keyID int64, routeGroup string, allowed, denied []string
 //
 //	<seconds>  opt in for that many seconds (even when the default is 0)
 //	no-store   bypass the cache entirely (never read, never write)
+//
+// responseCacheMaxControlTTL bounds the X-Meta-Cache-Control seconds value.
+const responseCacheMaxControlTTL = 30 * 24 * time.Hour
+
 func responseCacheTTL(header http.Header, openAIPath string, body []byte, defaultTTL time.Duration) time.Duration {
 	ttl, _ := responseCacheDecision(header, openAIPath, body, defaultTTL, false)
 	return ttl
@@ -788,6 +792,11 @@ func responseCacheDecision(header http.Header, openAIPath string, body []byte, d
 	seconds, err := strconv.Atoi(control)
 	if err != nil || seconds <= 0 {
 		return 0, responseCacheSkipInvalid
+	}
+	// Cap a client-supplied TTL: a typo like 999999999 would otherwise pin an
+	// entry for decades (and overflow the Duration for values past ~292 years).
+	if seconds > int(responseCacheMaxControlTTL/time.Second) {
+		seconds = int(responseCacheMaxControlTTL / time.Second)
 	}
 	return time.Duration(seconds) * time.Second, ""
 }
