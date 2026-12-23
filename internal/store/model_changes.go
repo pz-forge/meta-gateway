@@ -110,7 +110,25 @@ func recordModelChanges(tx sqlExecutor, input ReconcileInput, old []string) erro
 			// remap targets). Repeating it on every added row duplicated the
 			// whole list per row and dominated the list response (added rows
 			// were >95% of candidates_json in production).
-			if _, err := tx.Exec(`INSERT INTO model_changes(channel_id,model_name,kind,detected_at,candidates_json) VALUES(?,?,?,?,?)`, input.ChannelID, m, kind, input.CheckedAt.UTC().Format(time.RFC3339Nano), "[]"); err != nil {
+			//
+			// A model that just flapped away and back is churn: the removal side
+			// already suppresses its pending reminder via flap_count, so an
+			// addition following the same oscillation must not re-enter the
+			// pending queue either (it would keep an unstable channel's model
+			// list "pending" forever). Keep the audit row, mark it ignored.
+			flap, err := flapCount(tx, input, m)
+			if err != nil {
+				return err
+			}
+			status := "pending"
+			if flap >= ModelChangeFlapSuppressThreshold {
+				status = "ignored"
+			}
+			partial := 0
+			if input.PartialDiscovery {
+				partial = 1
+			}
+			if _, err := tx.Exec(`INSERT INTO model_changes(channel_id,model_name,kind,status,detected_at,candidates_json,flap_count,partial_keys) VALUES(?,?,?,?,?,?,?,?)`, input.ChannelID, m, kind, status, input.CheckedAt.UTC().Format(time.RFC3339Nano), "[]", flap, partial); err != nil {
 				return err
 			}
 		}
