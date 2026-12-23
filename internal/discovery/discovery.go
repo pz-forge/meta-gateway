@@ -69,7 +69,16 @@ type RefreshResult struct {
 	// SkippedEmpty means the upstream answered with an empty model list while
 	// the channel had models before; the previous snapshot was kept.
 	SkippedEmpty bool `json:"skipped_empty,omitempty"`
+	// ShrinkGuard means the snapshot collapsed to less than half of the
+	// previous catalogue and was treated as partial for one round; the old
+	// snapshot was kept and removals were flagged until confirmed.
+	ShrinkGuard bool `json:"shrink_guard,omitempty"`
 }
+
+// shrinkGuardMinModels is the smallest previous catalogue that gets the
+// suspicious-shrink guard (small channels are not worth protecting from a
+// 1->2 model list edit).
+const shrinkGuardMinModels = 20
 
 type ProbeResult struct {
 	ChannelID int64    `json:"channel_id"`
@@ -106,6 +115,10 @@ type Service struct {
 	registry *adapters.Registry
 	now      func() time.Time
 
+	// shrinkMu guards shrinkStreak, the per-channel count of consecutive
+	// snapshots that collapsed to less than half of the previous catalogue.
+	shrinkMu     sync.Mutex
+	shrinkStreak map[int64]int
 	// recoveryMu guards the passive-recovery probe configuration.
 	recoveryMu       sync.RWMutex
 	recoveryEnabled  bool
@@ -127,6 +140,22 @@ func (s *Service) recoveryConfig() (bool, time.Duration) {
 	s.recoveryMu.RLock()
 	defer s.recoveryMu.RUnlock()
 	return s.recoveryEnabled, s.recoveryInterval
+}
+
+func (s *Service) nextShrinkStreak(channelID int64) int {
+	s.shrinkMu.Lock()
+	defer s.shrinkMu.Unlock()
+	if s.shrinkStreak == nil {
+		s.shrinkStreak = make(map[int64]int)
+	}
+	s.shrinkStreak[channelID]++
+	return s.shrinkStreak[channelID]
+}
+
+func (s *Service) resetShrinkStreak(channelID int64) {
+	s.shrinkMu.Lock()
+	defer s.shrinkMu.Unlock()
+	delete(s.shrinkStreak, channelID)
 }
 
 func New(db *store.DB, enc *crypto.Encrypter, registry *adapters.Registry) *Service {
@@ -374,27 +403,43 @@ func (s *Service) Refresh(ctx context.Context, channelID int64) (*RefreshResult,
 		return nil, err
 	}
 	partial := probe.KeysAttempted > 1 && probe.KeysListed < probe.KeysAttempted
+	old, listErr := s.db.DiscoveredModel.List(&probe.ChannelID)
+	if listErr != nil {
+		return nil, internalError("persistence_failure")
+	}
 	// An upstream that suddenly returns an empty model catalogue (transient
 	// gateway response, key-group reset, middleware answering {"data":[]})
 	// must not wipe the last good snapshot or mark every model removed. Keep
 	// the previous models and tell the caller the snapshot was ignored.
-	if len(probe.Models) == 0 && !partial {
-		old, listErr := s.db.DiscoveredModel.List(&probe.ChannelID)
-		if listErr != nil {
-			return nil, internalError("persistence_failure")
+	if len(probe.Models) == 0 && !partial && len(old) > 0 {
+		kept := make([]string, 0, len(old))
+		for _, row := range old {
+			kept = append(kept, row.ModelName)
 		}
-		if len(old) > 0 {
-			kept := make([]string, 0, len(old))
-			for _, row := range old {
-				kept = append(kept, row.ModelName)
-			}
-			sort.Strings(kept)
-			log.Printf("discovery: channel %d returned an empty model list; keeping the previous %d models", probe.ChannelID, len(kept))
-			return &RefreshResult{
-				ChannelID: probe.ChannelID, Adapter: probe.Adapter, Models: kept,
-				LatencyMs: probe.LatencyMs, CheckedAt: probe.CheckedAt, SkippedEmpty: true,
-			}, nil
+		sort.Strings(kept)
+		log.Printf("discovery: channel %d returned an empty model list; keeping the previous %d models", probe.ChannelID, len(kept))
+		return &RefreshResult{
+			ChannelID: probe.ChannelID, Adapter: probe.Adapter, Models: kept,
+			LatencyMs: probe.LatencyMs, CheckedAt: probe.CheckedAt, SkippedEmpty: true,
+		}, nil
+	}
+	// A snapshot that suddenly collapses to less than half of the previous
+	// catalogue is treated like a partial discovery for one round: upstream
+	// relays occasionally answer with a truncated list (production channel 50
+	// alternated between 1000+ additions and removals a day) and the missing
+	// models must not be marked removed until a second snapshot confirms the
+	// smaller list. A genuine mass removal still commits on the next round.
+	shrinkGuard := false
+	if !partial && len(old) >= shrinkGuardMinModels && len(probe.Models) > 0 && len(probe.Models)*2 < len(old) {
+		if s.nextShrinkStreak(probe.ChannelID) < 2 {
+			partial = true
+			shrinkGuard = true
+			log.Printf("discovery: channel %d model list shrank from %d to %d; holding the previous snapshot for one confirm round", probe.ChannelID, len(old), len(probe.Models))
+		} else {
+			s.resetShrinkStreak(probe.ChannelID)
 		}
+	} else {
+		s.resetShrinkStreak(probe.ChannelID)
 	}
 	reconciled, err := s.db.DiscoveredModel.Reconcile(ctx, store.ReconcileInput{
 		ChannelID:        probe.ChannelID,
@@ -421,7 +466,7 @@ func (s *Service) Refresh(ctx context.Context, channelID int64) (*RefreshResult,
 		ChannelID: probe.ChannelID, Adapter: probe.Adapter, Models: probe.Models,
 		LatencyMs: probe.LatencyMs, CheckedAt: probe.CheckedAt,
 		CreatedRoutes: reconciled.CreatedRoutes, CreatedMembers: reconciled.CreatedMembers,
-		DeletedMembers: reconciled.DeletedMembers,
+		DeletedMembers: reconciled.DeletedMembers, ShrinkGuard: shrinkGuard,
 	}, nil
 }
 
