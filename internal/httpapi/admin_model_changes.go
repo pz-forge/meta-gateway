@@ -3,6 +3,8 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/lan/meta-gateway/internal/store"
 )
@@ -18,10 +20,56 @@ func writeModelChangeError(w http.ResponseWriter, err error) {
 	}
 }
 func (h *AdminHandler) listModelChanges(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	status := strings.ToLower(strings.TrimSpace(query.Get("status")))
+	switch status {
+	case "", "all":
+	case "pending", "resolved", "ignored", "applied":
+	default:
+		writeError(w, http.StatusBadRequest, "status must be one of pending, resolved, ignored, applied")
+		return
+	}
+	kind := strings.ToLower(strings.TrimSpace(query.Get("kind")))
+	switch kind {
+	case "", "all":
+	case "added", "removed":
+	default:
+		writeError(w, http.StatusBadRequest, "kind must be added or removed")
+		return
+	}
+	limit := 0
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 5000 {
+			writeError(w, http.StatusBadRequest, "limit must be between 1 and 5000")
+			return
+		}
+		limit = v
+	}
 	result, err := h.db.ModelChanges()
 	if err != nil {
 		writeModelChangeError(w, err)
 		return
+	}
+	// Optional narrowing for scripts and dashboards: status, kind and limit
+	// (newest N, items are ordered id DESC). Without params the full list is
+	// returned exactly as before. Summary keeps describing the whole set so a
+	// filtered view still shows global counters.
+	if status != "" && status != "all" || kind != "" && kind != "all" || limit > 0 {
+		items := make([]store.ModelChange, 0, len(result.Items))
+		for _, item := range result.Items {
+			if status != "" && status != "all" && item.Status != status {
+				continue
+			}
+			if kind != "" && kind != "all" && item.Kind != kind {
+				continue
+			}
+			items = append(items, item)
+			if limit > 0 && len(items) >= limit {
+				break
+			}
+		}
+		result.Items = items
 	}
 	writeJSON(w, http.StatusOK, result)
 }
