@@ -328,6 +328,10 @@ type Request struct {
 	// something a caller asks for — a caller asks once, and the walk decides how
 	// many times the same upstream key gets the request again.
 	KeyRetries int
+	// priorElapsedMs carries the elapsed time of an earlier walk into a
+	// fallback replay (fallback_models), so the replayed request's meta still
+	// reports the client-visible total rather than only the fallback leg.
+	priorElapsedMs int
 	// DownstreamKeyID is the authenticated client key, used for usage metering.
 	DownstreamKeyID int64
 	UserID          int64
@@ -414,15 +418,22 @@ type Request struct {
 type AttemptMeta struct {
 	BillingSnapshot *BillingSnapshot `json:"-"`
 	AttemptLogID    int64            `json:"-"`
-	RouteGroup      string           `json:"route_group,omitempty"`
-	ResolvedModel   string           `json:"resolved_model,omitempty"`
-	RouteID         int64            `json:"route_id,omitempty"`
-	GrayAttempt     bool             `json:"gray_attempt,omitempty"`
-	ChannelID       int64            `json:"channel_id"`
-	ChannelName     string           `json:"channel_name"`
-	MemberID        int64            `json:"member_id"`
-	Priority        int              `json:"priority"`
-	Weight          int              `json:"weight"`
+	// PriorElapsedMs is how long the client had already waited before THIS
+	// attempt started: the time spent on earlier failed attempts of the same
+	// request (a 125s 524 or a 180s transport timeout before the failover that
+	// answered). writeObservedUpstreamResult adds it to total_ms so total_ms
+	// stays the full client-visible duration; without it a 207s client wait
+	// read as 27s on the log row.
+	PriorElapsedMs int    `json:"-"`
+	RouteGroup     string `json:"route_group,omitempty"`
+	ResolvedModel  string `json:"resolved_model,omitempty"`
+	RouteID        int64  `json:"route_id,omitempty"`
+	GrayAttempt    bool   `json:"gray_attempt,omitempty"`
+	ChannelID      int64  `json:"channel_id"`
+	ChannelName    string `json:"channel_name"`
+	MemberID       int64  `json:"member_id"`
+	Priority       int    `json:"priority"`
+	Weight         int    `json:"weight"`
 	// UpstreamModel is the name this attempt actually sent upstream. An alias
 	// shared by several upstream names looks identical in the channel name, so
 	// the console needs this to say WHAT it just tested.

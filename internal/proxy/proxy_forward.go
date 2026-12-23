@@ -152,6 +152,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 	if rejected := normalizeAndAuthorize(&req); rejected != nil {
 		return rejected, nil
 	}
+	// walkStarted anchors the client-visible elapsed time recorded as total_ms:
+	// a failover request's final attempt only sees its own latency, so each
+	// AttemptMeta carries how long the client had already waited before that
+	// attempt (PriorElapsedMs). A fallback replay inherits the time its earlier
+	// walk already spent through req.priorElapsedMs.
+	walkStarted := s.now()
+	if req.priorElapsedMs > 0 {
+		walkStarted = walkStarted.Add(-time.Duration(req.priorElapsedMs) * time.Millisecond)
+	}
 	// Failover state for one relay request: channels retired entirely
 	// (channel-wide failure), individual alias variants retired (the upstream
 	// name failed while its channel siblings may be healthy), and the two-layer
@@ -395,6 +404,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// even when the request later fails or the UI is long gone.
 		s.insertDecisionSnapshot(req, decision, attempt+1)
 		if err != nil {
+			req.priorElapsedMs = int(s.now().Sub(walkStarted).Milliseconds())
 			if res, meta, ok := s.tryModelFallbacks(ctx, &req, lastMeta); ok {
 				if last != nil && last.Body != nil {
 					_ = last.Body.Close()
@@ -584,6 +594,11 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			Priority:      candidate.Member.Priority,
 			Weight:        candidate.Member.Weight,
 			UpstreamModel: effectiveModel,
+			// Time already spent on earlier attempts of this request, so the
+			// final log row's total_ms covers the whole client-visible wait
+			// (e.g. a 125s 524 before the failover that answered) instead of
+			// just this attempt.
+			PriorElapsedMs: int(s.now().Sub(walkStarted).Milliseconds()),
 		}
 		billingRequest := req
 		billingRequest.MemberID = candidate.Member.ID
@@ -1587,6 +1602,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// the 4xx already held instead of replaying the walk.
 		return finishAfterWalk(last, lastMeta)
 	}
+	req.priorElapsedMs = int(s.now().Sub(walkStarted).Milliseconds())
 	if res, meta, ok := s.tryModelFallbacks(ctx, &req, lastMeta); ok {
 		if last != nil && last.Body != nil {
 			_ = last.Body.Close()

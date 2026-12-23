@@ -361,7 +361,17 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			if base == 0 && result != nil && result.LatencyMs > 0 {
 				base = result.LatencyMs
 			}
-			totalMs := base + int(time.Since(deliveryStart).Milliseconds())
+			attemptMs := base + int(time.Since(deliveryStart).Milliseconds())
+			// The client also waited for every earlier attempt that failed over
+			// (a 125s 524 or a 180s transport timeout). total_ms is the full
+			// client-visible duration, so include that wait: otherwise a 207s
+			// request that failed over read as 27s and p95 charts hid the whole
+			// penalty. Throughput stays anchored on attemptMs below because
+			// waiting on failed candidates generated no tokens.
+			totalMs := attemptMs
+			if meta != nil && meta.PriorElapsedMs > 0 {
+				totalMs += meta.PriorElapsedMs
+			}
 			// The usage backfill runs in onUsage, before first_byte_ms is stored,
 			// so it can only divide by latency_ms (the header wait). Recompute
 			// tokens_per_second here, once the real total and first-byte times are
@@ -377,10 +387,10 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			generationAnchor := firstByte
 			generationWindow := 0
 			if outcome == "ok" {
-				if gen := totalMs - generationAnchor; gen > 0 && gen*2 >= totalMs {
+				if gen := attemptMs - generationAnchor; gen > 0 && gen*2 >= attemptMs {
 					generationWindow = gen
 				} else {
-					generationWindow = totalMs
+					generationWindow = attemptMs
 				}
 			}
 			// A pre-header client cancel is currently recorded on the attempt row

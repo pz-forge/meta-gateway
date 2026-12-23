@@ -445,3 +445,52 @@ func TestObservedDeliveryMirrorsFailedOutcomeOntoUsageRecord(t *testing.T) {
 		})
 	}
 }
+
+// total_ms is the full client-visible duration, so a request that failed over
+// through a 125s 524 before this attempt answered must report the wait, not
+// just this attempt's own 2s latency. Production rows showed a 207s wait as
+// 27s, hiding the whole failover penalty from p95/total-duration charts.
+func TestObservedDeliveryTotalMsIncludesFailoverWait(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "alias", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &RelayHandler{db: db}
+	for _, tc := range []struct {
+		name        string
+		priorMs     int
+		wantAtLeast int64
+	}{
+		{"failover", 125000, 127000},
+		{"direct", 0, 2000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: tc.name, ChannelID: 8, MemberID: 9,
+				RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler.writeObservedUpstreamResult(httptest.NewRecorder(), context.Background(),
+				proxy.Request{RequestID: tc.name, Model: "alias", OpenAIPath: "chat/completions"},
+				&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real",
+					AttemptLogID: logID, RouteGroup: "default", PriorElapsedMs: tc.priorMs},
+				&relay.Result{StatusCode: 200, LatencyMs: 2000, Body: io.NopCloser(strings.NewReader(`{"choices":[]}`))},
+				false, nil, nil, nil)
+			var totalMs int64
+			if err := db.QueryRow(`SELECT total_ms FROM proxy_logs WHERE id=?`, logID).Scan(&totalMs); err != nil {
+				t.Fatal(err)
+			}
+			if totalMs < tc.wantAtLeast {
+				t.Fatalf("total_ms = %d, want >= %d (prior=%d + latency=2000)", totalMs, tc.wantAtLeast, tc.priorMs)
+			}
+			if tc.priorMs == 0 && totalMs > 60000 {
+				t.Fatalf("direct request total_ms = %d, want no failover wait added", totalMs)
+			}
+		})
+	}
+}
