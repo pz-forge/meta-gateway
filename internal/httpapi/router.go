@@ -219,6 +219,7 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	}
 
 	// Global middleware
+	r.Use(boundRequestID)
 	r.Use(chimw.RequestID)
 	r.Use(clientIPs.Middleware)
 	r.Use(requestTelemetry(logger, metrics))

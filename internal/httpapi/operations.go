@@ -15,6 +15,7 @@ import (
 	"github.com/lan/meta-gateway/internal/observability"
 	"github.com/lan/meta-gateway/internal/ratelimit"
 	"github.com/lan/meta-gateway/internal/store"
+	"github.com/lan/meta-gateway/internal/textclip"
 )
 
 func requestTelemetry(logger *slog.Logger, metrics *observability.Registry) func(http.Handler) http.Handler {
@@ -71,16 +72,50 @@ func recoverMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// auditRequestIDLimit caps the client-supplied X-Request-Id that chi copies into
-// an audit row: the header may be as large as MaxHeaderBytes (1 MiB by default),
-// so a single probe could otherwise record that whole value as one row.
-const auditRequestIDLimit = 128
+// requestIDLimit caps the client-supplied X-Request-Id accepted at the edge:
+// chi copies the whole header into the request context, and that value is later
+// persisted per request (proxy_logs, usage_records, proxy_log_bodies,
+// route_request_outcomes) and copied into audit rows. The header may be as
+// large as MaxHeaderBytes (1 MiB by default), so without a bound one client
+// could store up to ~1 MiB per request on every backend table.
+const requestIDLimit = 128
+
+// sanitizeClientRequestID returns the client-supplied X-Request-Id clipped to
+// requestIDLimit bytes on a rune boundary when it is printable ASCII; anything
+// else (empty, non-ASCII, control characters) is rejected with "" so chi
+// generates a fresh server-side id instead.
+func sanitizeClientRequestID(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	value, _ = textclip.Bytes(value, requestIDLimit)
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c < 0x21 || c > 0x7e {
+			return ""
+		}
+	}
+	return value
+}
+
+// boundRequestID must run before chimw.RequestID so the context id that every
+// downstream consumer reads is already bounded and ASCII-clean.
+func boundRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if raw := r.Header.Get("X-Request-Id"); raw != "" {
+			if clean := sanitizeClientRequestID(raw); clean != "" {
+				r.Header.Set("X-Request-Id", clean)
+			} else {
+				r.Header.Del("X-Request-Id")
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func auditRequestID(value string) string {
-	if len(value) <= auditRequestIDLimit {
-		return value
-	}
-	return value[:auditRequestIDLimit]
+	clipped, _ := textclip.Bytes(value, requestIDLimit)
+	return clipped
 }
 
 // auditAdmin writes the admin-surface audit trail. Rejected requests (401/403) are
