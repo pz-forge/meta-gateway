@@ -20,6 +20,8 @@ func TestEmptyAdminListsReturnJSONArray(t *testing.T) {
 		"/admin/keepalive/events?limit=5",
 		"/admin/usage?limit=5",
 		"/admin/checkin/logs?limit=5",
+		"/admin/probes",
+		"/admin/model-health",
 	} {
 		status, raw := adminGetV415(t, base+endpoint)
 		if status != http.StatusOK {

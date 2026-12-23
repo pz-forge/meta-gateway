@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 223 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 224 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.150.0 | **最后两个管理端空列表也补齐返回 `[]`**：空库实测 `GET /admin/probes`、`GET /admin/model-health` 仍返回裸 `null`（以及 `GET /admin/probes/{id}/results` 空结果同理）；`probe.go` 三处 handler 显式兜底成 `[]store.ProbeTask{}` / `[]store.ProbeResult{}` / `[]store.ModelHealth{}`，`empty_list_test.go` 扩到 7 个数组入口；至此管理端所有 GET 列表端点空结果均返回 `[]`。 |
 | v4.149.0 | **客户端 `X-Request-Id` 在入口统一限长净化**：chi 的 `RequestID` 中间件会把请求头原样（Go 默认最大 1 MiB）塞进 context，这个值随后被写进 `proxy_logs.request_id`、`usage_records`、`proxy_log_bodies`、`route_request_outcomes` 与团队审计（`team.go` 之前连 128 字节截断都没有），等于一个客户端每个请求就能往每张表灌近 1 MiB 文本；新增 `boundRequestID` 中间件排在 `chimw.RequestID` 之前：先 `TrimSpace` + `textclip.Bytes` 按 rune 边界裁到 128 字节，再要求全是可打印 ASCII，不合格（非 ASCII / 控制字符）就丢掉请求头让 chi 生成服务端 ID；`auditRequestID` 也改用 `textclip.Bytes` 不再切多字节字符。新增 `request_id_bound_test.go`：4096 字节头只存 128 字节、中文请求头被替换为服务端生成 ID 两条端到端用例。 |
 | v4.148.0 | **剩余 3 个管理端空列表也统一返回数组，并清掉重复注册的 runtime-settings 路由**：v4.147.0 修了 proxy-logs / keepalive events，本轮在空库上实测仍有 3 处返回 JSON `null` —— `GET /admin/usage`（`null`）、`GET /admin/checkin/logs`（`null`）、`GET /admin/models/unify/batches`（`{"batches":null,"deleted":null}`）；三处 handler 显式兜底成空切片，`empty_list_test.go` 扩到 5 个数组入口并新增 `TestEmptyUnifyBatchesListsReturnJSONArray` 校验两个字段均为 `[]`；顺带删除 `router.go` 里重复的 `NewRuntimeSettingsHandler(runtimeController).Register(adminGroup)`（同一组路由注册两次，chi 只保留第一份，属遗留无效代码）。 |
 | v4.147.0 | **管理端空列表统一返回 `[]` 而不是 `null`**：`GET /admin/proxy-logs` 无匹配（如 `q=zzzz`）和 `GET /admin/keepalive/events` 空表时 Go nil slice 被编码成 JSON `null`，控制台 `getList()` 容错但 `.[]` 风格 API 消费方会直接失败；两处 handler 显式兜底成空数组，新增 `TestEmptyAdminListsReturnJSONArray` 断言三个入口 body 为 `[]`；顺带修正 `TestProxyLogsFullTextQueryParam`（原来把响应解进带 `items` 的 struct，`null` 也能通过，掩盖了真实数组契约）。 |

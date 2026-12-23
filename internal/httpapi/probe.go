@@ -97,6 +97,9 @@ func (h *ProbeHandler) list(w http.ResponseWriter, _ *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if tasks == nil {
+		tasks = []store.ProbeTask{}
+	}
 	writeJSON(w, http.StatusOK, tasks)
 }
 
@@ -127,6 +130,9 @@ func (h *ProbeHandler) results(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if items == nil {
+		items = []store.ProbeResult{}
+	}
 	writeJSON(w, http.StatusOK, items)
 }
 
@@ -147,6 +153,9 @@ func (h *ProbeHandler) health(w http.ResponseWriter, _ *http.Request) {
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if items == nil {
+		items = []store.ModelHealth{}
 	}
 	writeJSON(w, http.StatusOK, items)
 }
