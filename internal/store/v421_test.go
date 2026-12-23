@@ -134,9 +134,11 @@ func TestIgnoreFlappingModelChanges(t *testing.T) {
 	added := insert("added-flap", "added", "pending", 5)
 	done := insert("already-done", "removed", "resolved", 3)
 
+	// Added rows carry flap_count since v4.158.0, so the sweep must clear the
+	// flapping addition as well (it used to look at removals only).
 	n, err := db.IgnoreFlappingModelChanges()
-	if err != nil || n != 1 {
-		t.Fatalf("ignore = %d, %v; want 1, nil", n, err)
+	if err != nil || n != 2 {
+		t.Fatalf("ignore = %d, %v; want 2, nil", n, err)
 	}
 	statusOf := func(id int64) string {
 		t.Helper()
@@ -149,8 +151,8 @@ func TestIgnoreFlappingModelChanges(t *testing.T) {
 	if got := statusOf(flappy); got != "ignored" {
 		t.Fatalf("flapping pending status = %q, want ignored", got)
 	}
-	if statusOf(mild) != "pending" || statusOf(added) != "pending" || statusOf(done) != "resolved" {
-		t.Fatalf("unrelated rows changed: mild=%s added=%s done=%s", statusOf(mild), statusOf(added), statusOf(done))
+	if statusOf(mild) != "pending" || statusOf(added) != "ignored" || statusOf(done) != "resolved" {
+		t.Fatalf("unexpected row statuses: mild=%s added=%s done=%s", statusOf(mild), statusOf(added), statusOf(done))
 	}
 	if n, err := db.IgnoreFlappingModelChanges(); err != nil || n != 0 {
 		t.Fatalf("second ignore = %d, %v; want 0, nil", n, err)
