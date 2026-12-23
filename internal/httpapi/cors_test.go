@@ -61,7 +61,8 @@ func TestCORSPreflightOpensAnyOriginWhenUnconfigured(t *testing.T) {
 }
 
 // The browser has to be told which response headers it may read; none of the
-// three the gateway sets are CORS-safelisted.
+// headers the gateway sets for backoff, cache verdicts, or dropped tools are
+// CORS-safelisted.
 func TestCORSExposesBackoffAndRequestIDHeaders(t *testing.T) {
 	recorder, reached := corsProbe(t, nil, http.MethodPost, "/v1/chat/completions",
 		map[string]string{"Origin": "https://app.example"})
@@ -70,7 +71,10 @@ func TestCORSExposesBackoffAndRequestIDHeaders(t *testing.T) {
 		t.Fatal("a non-preflight request must reach the inner handler")
 	}
 	exposed := recorder.Header().Get("Access-Control-Expose-Headers")
-	for _, name := range []string{"retry-after", "x-request-id", "x-meta-image-shim"} {
+	for _, name := range []string{
+		"retry-after", "x-request-id", "x-meta-image-shim", "x-meta-hook-decision",
+		"x-meta-cache", "x-meta-cache-age", "x-meta-dropped-tools",
+	} {
 		if !strings.Contains(exposed, name) {
 			t.Fatalf("Expose-Headers = %q, want it to include %q", exposed, name)
 		}
@@ -201,7 +205,11 @@ func TestCORSPreflightFallsBackWhenHeadersOmitted(t *testing.T) {
 		"Access-Control-Request-Method": "GET",
 	})
 
-	if got := recorder.Header().Get("Access-Control-Allow-Headers"); got != corsFallbackAllowHeaders {
+	got := recorder.Header().Get("Access-Control-Allow-Headers")
+	if got != corsFallbackAllowHeaders {
 		t.Fatalf("Allow-Headers = %q, want the fallback list", got)
+	}
+	if !strings.Contains(got, "x-meta-cache-control") {
+		t.Fatalf("Allow-Headers = %q, want it to include x-meta-cache-control", got)
 	}
 }

@@ -8,12 +8,15 @@ import (
 // corsExposedHeaders lists the response headers a browser caller may read.
 // None of them are CORS-safelisted, so without this a JS client cannot see the
 // rate-limit backoff, the request id it needs for a support ticket, the
-// image-shim marker, or the plugin decision that rewrote its model.
-const corsExposedHeaders = "retry-after, x-request-id, x-meta-image-shim, x-meta-hook-decision"
+// image-shim marker, the plugin decision that rewrote its model, the response
+// cache verdict/age (X-Meta-Cache / X-Meta-Cache-Age), or the server-side
+// tools the gateway had to drop (X-Meta-Dropped-Tools).
+const corsExposedHeaders = "retry-after, x-request-id, x-meta-image-shim, x-meta-hook-decision, x-meta-cache, x-meta-cache-age, x-meta-dropped-tools"
 
 // corsFallbackAllowHeaders answers a preflight that did not state which request
-// headers it intends to send.
-const corsFallbackAllowHeaders = "authorization, content-type, accept, x-api-key, anthropic-version"
+// headers it intends to send. X-Meta-Cache-Control lets a browser caller opt
+// out of the exact-match response cache per request.
+const corsFallbackAllowHeaders = "authorization, content-type, accept, x-api-key, anthropic-version, x-meta-cache-control"
 
 const corsAllowMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
