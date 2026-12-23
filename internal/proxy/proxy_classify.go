@@ -448,6 +448,10 @@ func isRetryableForChannel(status int, errMsg string, cfg domain.RetryConfig) bo
 	return false
 }
 
+// maxRetryAfterCooldown bounds how far an upstream Retry-After may extend a
+// cool-down.
+const maxRetryAfterCooldown = 24 * time.Hour
+
 // retryAfterCooldown extends the base cool-down with the upstream's Retry-After
 // header when present (whole seconds or an HTTP-date). It never shrinks the base.
 func retryAfterCooldown(header http.Header, now time.Time, base time.Duration) time.Duration {
@@ -463,6 +467,12 @@ func retryAfterCooldown(header http.Header, now time.Time, base time.Duration) t
 		penalty = time.Duration(seconds) * time.Second
 	} else if when, err := http.ParseTime(value); err == nil {
 		penalty = when.Sub(now)
+	}
+	// Cap the extension: an upstream sending a huge or far-future Retry-After
+	// (buggy or hostile) must not park a member/channel in cooldown for days.
+	// Matches the account-error escalation ceiling (24h).
+	if penalty > maxRetryAfterCooldown {
+		penalty = maxRetryAfterCooldown
 	}
 	if penalty > base {
 		return penalty
