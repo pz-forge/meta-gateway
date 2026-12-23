@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 242 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 243 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.169.0 | **go.mod 工具链对齐到 1.26.12**：CI 通过 `go-version-file: go.mod` 固定在 1.26.4，而发布镜像 `golang:1.26-alpine` 已漂移到 1.26.12——测试环境落后 8 个补丁版本（含标准库安全修复），CI 既测不到新工具链行为也会漏掉旧 stdlib 漏洞；`go 1.26.12` 让本地容器、CI 与发布镜像三者一致。 |
 | v4.168.0 | **Gemini 思考 token 计入 `completion_tokens`**：Gemini 2.5 等思考模型在 `usageMetadata.thoughtsTokenCount` 单列推理 token（计费但不进 `candidatesTokenCount`），此前转换后 `completion_tokens` 少算、`total_tokens` 与 `prompt+completion` 对不上导致用量/费用统计偏低；`geminiToChat` 与 `GeminiToOpenAIStream` 现把 `thoughtsTokenCount` 并入 `completion_tokens`，`total_tokens` 至少为 `prompt+completion`；测试补 `TestGeminiToChatCountsThoughtTokens`、`TestGeminiStreamCountsThoughtTokens`。 |
 | v4.167.0 | **渠道 `header_override` 贯穿模型发现/健康探测**：中继转发会带上渠道自定义请求头，但 `discovery.Probe` 的模型拉取走 adapters 不带头部，遇到要求 UA/Referer 等自定义头的上游会出现「转发正常、探测/模型同步 403」的误判（误报 channel_error、模型列表空快照）；新增 `adapters.WithHeaderOverride/ApplyHeaderOverride`（context 传递、跳过 Host/Content-Length 等逐跳头，规则与中继一致），OpenAI/Anthropic/Gemini 三个 `ListModels` 与 `discovery.Probe` 接入；测试补 `TestListModelsApplyHeaderOverride`、`TestRefreshSendsChannelHeaderOverride`。 |
 | v4.166.0 | **非有限浮点参数打爆 JSON 响应（空 200）修复**：`/admin/site-probe/report?ratio_threshold=NaN` 能穿过 `ParseFloat` 与 `Policy.withDefaults()`（NaN 与任何数比较都是 false），进入报告后 `json.Encoder` 编码失败在 `WriteHeader(200)` 之后，客户端拿到 200 空 body；现在 handler 对 NaN/Inf/超范围值返回 400，`withDefaults` 用否定比较兜底，`writeJSON` 改为先 `Marshal` 再写状态码（编码失败返回 500 JSON）；测试补 `TestPolicyWithDefaultsRejectsNonFiniteThreshold`、`TestWriteJSONEncodeFailureReturns500` 与 report 400 用例。 |

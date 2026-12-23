@@ -1,6 +1,6 @@
 module github.com/lan/meta-gateway
 
-go 1.26.4
+go 1.26.12
 
 require (
 	github.com/go-chi/chi/v5 v5.5.0
