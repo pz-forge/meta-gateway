@@ -1655,11 +1655,39 @@ func copySSEWithKeepalive(w http.ResponseWriter, body io.Reader, idle time.Durat
 	}
 }
 
+// upstreamRetryAfter bounds an upstream Retry-After before echoing it to the
+// client: negative, oversized (>24h), or unparseable values are dropped instead
+// of being relayed verbatim.
+func upstreamRetryAfter(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds < 0 {
+			return ""
+		}
+		if seconds > 86400 {
+			seconds = 86400
+		}
+		return strconv.Itoa(seconds)
+	}
+	if _, err := http.ParseTime(value); err == nil {
+		return value
+	}
+	return ""
+}
+
 func copyResponseHeaders(dst, src http.Header, stream bool) {
-	for _, key := range []string{"Content-Type", "Cache-Control", "Content-Encoding", "Retry-After"} {
+	for _, key := range []string{"Content-Type", "Cache-Control", "Content-Encoding"} {
 		if value := src.Get(key); value != "" {
 			dst.Set(key, value)
 		}
+	}
+	// Retry-After comes from upstream and lands straight in a client response:
+	// keep it only when it is whole seconds (clamped to 24h) or an HTTP-date.
+	if value := upstreamRetryAfter(src.Get("Retry-After")); value != "" {
+		dst.Set("Retry-After", value)
 	}
 	// Echo the upstream request id for cross-referencing, but only after the
 	// same printable-ASCII + 128-byte bound applied to client-supplied ids:
