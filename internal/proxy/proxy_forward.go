@@ -536,6 +536,10 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		}
 		if guardExcludeChannel {
 			excludedChannels[candidate.Channel.ID] = struct{}{}
+			// A guard-excluded channel never sees a request: skipping it must not
+			// consume the retry budget, or a few guarded channels can starve the
+			// request of attempts and turn an available route into a 503.
+			attempt--
 			continue
 		}
 		// Model-not-found blacklist: skip a channel×real-name combination the
@@ -557,6 +561,10 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				Weight:        candidate.Member.Weight,
 				UpstreamModel: effectiveModel,
 			}
+			// The blocked variant was never contacted, so it must not eat a
+			// retry attempt; otherwise every blocked variant on a route shrinks
+			// the budget until healthy channels are never reached.
+			attempt--
 			continue
 		}
 		if exhaustFailover {
