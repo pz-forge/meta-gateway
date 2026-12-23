@@ -1194,7 +1194,8 @@ export const zh: Dict = {
     'JSON 对象：{"default":{...},"models":{"claude-opus-*":{...}}}，每项可写 first_byte_seconds（流式首字，默认 30s）、idle_seconds（流式两段间隔，默认 120s）、total_seconds（非流式总预算，覆盖渠道的 non_stream_timeout_seconds）。模型按通配匹配、最长模式优先；未写的字段逐层继承。思考模型首字慢就把它调大。',
   "channels.timeoutPolicyTemplate": "填入推理渠道模板（首字 90s / 空闲 300s）",
   "channels.diagnosticsTitle": "近 7 天超时诊断",
-  "channels.diagnosticsHint": "按渠道 × 模型汇总，仅观测不改路由；延迟分位只统计成功请求（不含错误与客户端取消），超时集中时可一键套用模板。",
+  "channels.diagnosticsHint":
+    "按渠道 × 模型汇总，仅观测不改路由；延迟分位只统计成功请求（不含错误与客户端取消），超时集中时可一键套用模板。",
   "channels.diagnosticsEmpty": "近 7 天没有该渠道的请求记录",
   "channels.diagRequests": "请求",
   "channels.diagHeaderTimeout": "响应头超时",
