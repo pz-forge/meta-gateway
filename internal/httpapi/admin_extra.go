@@ -206,14 +206,9 @@ func (h *AdminHandler) listSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit := 50
-	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
-			return
-		}
-		limit = n
+	limit, ok := parseBoundedLimit(w, query.Get("limit"), defaultAdminListLimit, maxAdminListLimit)
+	if !ok {
+		return
 	}
 	offset := 0
 	if raw := strings.TrimSpace(query.Get("offset")); raw != "" {

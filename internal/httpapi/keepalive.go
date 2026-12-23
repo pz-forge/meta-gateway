@@ -103,9 +103,9 @@ func (h *KeepaliveHandler) send(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *KeepaliveHandler) events(w http.ResponseWriter, r *http.Request) {
-	limit := int(queryInt64Param(r, "limit"))
-	if limit <= 0 {
-		limit = 50
+	limit, ok := parseBoundedLimit(w, r.URL.Query().Get("limit"), defaultAdminListLimit, maxAdminListLimit)
+	if !ok {
+		return
 	}
 	events, err := h.db.Channel.RecentKeepaliveEvents(limit)
 	if err != nil {

@@ -44,11 +44,9 @@ func (h *AdminHandler) listAlertRules(w http.ResponseWriter, r *http.Request) {
 // see what fired and whether the webhook delivery succeeded, even after a
 // restart clears the in-memory alert state.
 func (h *AdminHandler) listAlertEvents(w http.ResponseWriter, r *http.Request) {
-	limit := 50
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
-		}
+	limit, ok := parseBoundedLimit(w, r.URL.Query().Get("limit"), defaultAdminListLimit, maxAdminListLimit)
+	if !ok {
+		return
 	}
 	var ruleID int64
 	if raw := strings.TrimSpace(r.URL.Query().Get("rule_id")); raw != "" {
