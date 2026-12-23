@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 210 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 211 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.137.0 | **管理台「试运行」错误文本按字符截断（不再把中文错误切出非法 UTF-8）**：`writeTryChatError` 用 `message[:300]` 按**字节**截断上游错误，中文/emoji 很容易在 300 字节处被腰斩，JSON 编码后尾部变成 `\ufffd`（界面显示 `�`）。改用同包已有的 `truncateUTF8Prefix(message, 300)` 按 rune 边界截断。测试：`internal/httpapi/try_error_truncation_test.go`（`错误: ` + 30×`无可用渠道` 共 458 字节，未修时尾部出现 U+FFFD，修后仍是合法 UTF-8 且保留 `…`；短消息原样返回） |
 | v4.136.0 | **被跳过的候选不再消耗重试预算（模型黑名单 / 提示词守卫排除渠道的 skip 补回 attempt--）**：主循环里 capability gate、重复已试成员、上下文窗口、模型冷却等 skip 分支都写了 `attempt--`（不计为一次重试），但模型黑名单（`IsModelBlocked`）和提示词守卫排除渠道（`guardExcludeChannel`）两个分支只有 `continue`。生产实测：request `0f8ffeb71f9d/43y9sIEMOj-000676`（12-21 02:03）只有 4 个 attempt 真的打了上游（3 次 429 + 第 10 次成功），中间 6 个 attempt（4–9）在 decision_snapshots 里有快照、在 proxy_logs 里却一行没有——全是这两个静默跳过分支，且它刚好用掉第 10 个（最后一个允许的）attempt 才成功，再多一个黑名单变体就会 503。改动：两个分支各补 `attempt--`，让「没发出去的请求」不吃重试次数。测试：`internal/proxy/skip_budget_test.go`（retryTimes=0 下模型黑名单跳过、守卫排除渠道跳过都仍能打到健康渠道；未修时分别报 503 model blacklisted 与 no eligible channel） |
 | v4.135.0 | **重启后恢复已学到的输出上限（learned/manual max_output_tokens 重新参与预夹紧）**：v4.104.0 已能把上游 400 `max_tokens exceeds model's maximum output tokens (393216)` 解析出来并持久化到 `model_capabilities.max_output_tokens`（source=learned），但真正做预夹紧的 `maxOutputTokensFor` 只读进程内存 map，没有任何代码在启动后/未命中时把 DB 里的上限读回来。生产实测：`workbuddy-cn-deepseek-v4.1-flash` 在 2026-12-21T11:38Z 学到 393216 并写进能力表，之后几十次部署重启（v4.105→v4.134）每次把内存 map 清空，再发一次 1,048,576 max_tokens 又要重吃一次 400 + 7 次轮询尝试；operator 手动填的 `max_output_tokens` 也从未参与夹紧、只在表里展示。改动：`maxOutputTokensFor` 内存未命中时调用 `hydrateMaxOutputTokens`，经 `cachedCapability` 读回 `source=learned` 或 `source=manual` 且 `max_output_tokens>0` 的行并回填内存 map；`catalog` 来源的数值仍只做展示、不用于静默截断（第三方元数据不是与上游的约定）。顺带把夹紧日志改为中性文案 `clamped max output tokens to limit`。测试：`internal/proxy/max_output_tokens_hydrate_test.go`（清空内存模拟重启后 learned 393216 仍夹到位；manual 8192 生效；catalog 不夹） |
 | v4.134.0 | **失败重试的等待时间计入 total_ms（total_ms 回到真正的客户端可见耗时）**：故障转移时只有最后一次尝试的成功日志行会被回写 `total_ms`，而它只算“本次尝试延迟 + 交付时间”，此前失败尝试的等待（125s 524、180s transport 超时）完全没算进去。生产实测：request 的 attempt1=502、attempt2=180s 超时、attempt3=200 耗时 114683ms（另一次 180s+27s 只记了 26903ms）——客户端实际等了 207s，日志却读 27s，p95/总耗时分位图把整段故障转移惩罚藏了起来。改动：`AttemptMeta` 新增 `PriorElapsedMs`（每次尝试开始时按整条请求的步行起点算已等待时长），`Request` 新增内部字段 `priorElapsedMs` 让 fallback_models 重放继承前一段耗时；`availability_delivery.go` 回写 `total_ms = 本次尝试耗时 + PriorElapsedMs`，而 tokens_per_second 的生成窗口仍锚定本次尝试耗时（等失败候选的时间里没有产出 token，不能拿来摊薄吞吐）。未配置 fallback 时行为不变（PriorElapsedMs=0）。测试：`internal/proxy/prior_elapsed_test.go`（转移后 meta 带上前一次尝试的等待）、`internal/httpapi/availability_delivery_test.go` 新增 `TestObservedDeliveryTotalMsIncludesFailoverWait`（转移 125s → total_ms≥127000；直连不掺）。 |

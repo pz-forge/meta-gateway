@@ -326,8 +326,10 @@ func (h *TryHandler) writeTryChatError(w http.ResponseWriter, r *http.Request, r
 	if message == "" {
 		message = "upstream_failure"
 	}
-	if len(message) > 300 {
-		message = message[:300] + "…"
+	// Cut on a rune boundary: upstream errors are often Chinese, and slicing
+	// bytes mid-character leaves invalid UTF-8 that JSON turns into U+FFFD.
+	if cut, truncated := truncateUTF8Prefix(message, 300); truncated {
+		message = cut + "…"
 	}
 	writeError(w, http.StatusBadGateway, message)
 }
