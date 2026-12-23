@@ -375,6 +375,7 @@ type geminiGenerateResponse struct {
 	UsageMetadata *struct {
 		PromptTokenCount        int `json:"promptTokenCount"`
 		CandidatesTokenCount    int `json:"candidatesTokenCount"`
+		ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 		TotalTokenCount         int `json:"totalTokenCount"`
 		CachedContentTokenCount int `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
@@ -425,9 +426,11 @@ func geminiToChat(body []byte) ([]byte, error) {
 	}
 	if response.UsageMetadata != nil {
 		prompt := response.UsageMetadata.PromptTokenCount
-		completion := response.UsageMetadata.CandidatesTokenCount
+		// Gemini reports reasoning ("thinking") tokens separately, but OpenAI
+		// clients expect them inside completion_tokens and a total that adds up.
+		completion := response.UsageMetadata.CandidatesTokenCount + response.UsageMetadata.ThoughtsTokenCount
 		total := response.UsageMetadata.TotalTokenCount
-		if total <= 0 {
+		if total < prompt+completion {
 			total = prompt + completion
 		}
 		usage := map[string]any{

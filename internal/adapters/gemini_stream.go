@@ -113,6 +113,7 @@ func (s *GeminiToOpenAIStream) pullEvent() error {
 		UsageMetadata *struct {
 			PromptTokenCount        int `json:"promptTokenCount"`
 			CandidatesTokenCount    int `json:"candidatesTokenCount"`
+			ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 			TotalTokenCount         int `json:"totalTokenCount"`
 			CachedContentTokenCount int `json:"cachedContentTokenCount"`
 		} `json:"usageMetadata"`
@@ -144,9 +145,11 @@ func (s *GeminiToOpenAIStream) pullEvent() error {
 	var usage map[string]any
 	if payload.UsageMetadata != nil {
 		prompt := payload.UsageMetadata.PromptTokenCount
-		completion := payload.UsageMetadata.CandidatesTokenCount
+		// Thinking tokens are billed output: fold them into completion_tokens
+		// and keep total_tokens = prompt + completion.
+		completion := payload.UsageMetadata.CandidatesTokenCount + payload.UsageMetadata.ThoughtsTokenCount
 		total := payload.UsageMetadata.TotalTokenCount
-		if total <= 0 {
+		if total < prompt+completion {
 			total = prompt + completion
 		}
 		usage = map[string]any{
