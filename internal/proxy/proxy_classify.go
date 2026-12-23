@@ -464,6 +464,11 @@ func retryAfterCooldown(header http.Header, now time.Time, base time.Duration) t
 	}
 	var penalty time.Duration
 	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
+		// Clamp before converting: seconds * time.Second overflows int64 above
+		// ~292 years, and a wrapped negative value would silently drop the hint.
+		if seconds > int(maxRetryAfterCooldown/time.Second) {
+			seconds = int(maxRetryAfterCooldown / time.Second)
+		}
 		penalty = time.Duration(seconds) * time.Second
 	} else if when, err := http.ParseTime(value); err == nil {
 		penalty = when.Sub(now)

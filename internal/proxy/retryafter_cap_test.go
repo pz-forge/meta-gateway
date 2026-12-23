@@ -15,6 +15,7 @@ func TestRetryAfterCooldownCapped(t *testing.T) {
 	}{
 		{"120", 120 * time.Second},
 		{"999999999", maxRetryAfterCooldown},
+		{"9223372037", maxRetryAfterCooldown},
 		{now.Add(720 * time.Hour).Format(http.TimeFormat), maxRetryAfterCooldown},
 		{now.Add(time.Minute).Format(http.TimeFormat), time.Minute},
 		{"0", base},
