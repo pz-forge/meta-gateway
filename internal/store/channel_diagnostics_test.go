@@ -159,3 +159,61 @@ func TestChannelDiagnosticsReadsNewestRows(t *testing.T) {
 		t.Fatalf("last_error_brief = %q, want upstream_status_524", it.LastErrorBrief)
 	}
 }
+
+// TestChannelDiagnosticsLatencyPercentilesIgnoreErrors: percentiles must
+// describe successful responses only. Production data had channel 32's
+// non-stream P95 inflated to 60001ms by a single 60s transport timeout (real
+// successful P95 28568ms), and channel 14 showing a P95 built from one 429
+// with zero successful samples. Error/canceled rows still count as
+// requests/errors, they just must not feed the latency buckets.
+func TestChannelDiagnosticsLatencyPercentilesIgnoreErrors(t *testing.T) {
+	db := openDiagTestDB(t)
+	seed := func(req string, stream, status int, outcome string, firstByte, totalMs, latencyMs int) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO proxy_logs
+			(request_id, channel_id, model, status, completion_outcome, stream, first_byte_ms, total_ms, latency_ms, created_at)
+			VALUES (?, 81, 'lat-model', ?, ?, ?, ?, ?, ?, datetime('now'))`,
+			req, status, outcome, stream, firstByte, totalMs, latencyMs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Successful non-stream samples: 100/200/300/400 -> P95 400.
+	for i, ms := range []int{100, 200, 300, 400} {
+		seed("ok-ns-"+string(rune('a'+i)), 0, 200, "ok", 0, ms, ms)
+	}
+	// Noisy rows that must not be sampled: 60s transport timeout, a canceled
+	// request, and a fast client error.
+	seed("err-500", 0, 500, "failed", 0, 0, 60000)
+	seed("err-cancel", 0, 499, "canceled", 0, 24000, 24000)
+	seed("err-400", 0, 400, "failed", 0, 5, 5)
+
+	// Successful stream samples: 100/200/300 -> P95 300, P50 200.
+	for i, ms := range []int{100, 200, 300} {
+		seed("ok-st-"+string(rune('a'+i)), 1, 200, "ok", ms, ms, ms)
+	}
+	seed("err-stream", 1, 500, "failed", 9000, 9000, 9000)
+
+	items, err := db.ChannelModelDiagnostics(81, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d model rows, want 1", len(items))
+	}
+	it := items[0]
+	if it.NonStreamP95Ms != 400 {
+		t.Fatalf("non_stream_p95_ms = %d, want 400 (errors must not feed latency percentiles)", it.NonStreamP95Ms)
+	}
+	if it.FirstByteP95Ms != 300 {
+		t.Fatalf("first_byte_p95_ms = %d, want 300", it.FirstByteP95Ms)
+	}
+	if it.FirstByteP50Ms != 200 {
+		t.Fatalf("first_byte_p50_ms = %d, want 200", it.FirstByteP50Ms)
+	}
+	if it.Errors != 2 {
+		t.Fatalf("errors = %d, want 2 (the two 500s; 499/400 are client noise)", it.Errors)
+	}
+	if it.Requests != 11 {
+		t.Fatalf("requests = %d, want 11", it.Requests)
+	}
+}

@@ -1285,7 +1285,7 @@ export const en: Dict = {
   "channels.timeoutPolicyTemplate": "Fill reasoning-channel template (90s first byte / 300s idle)",
   "channels.diagnosticsTitle": "7-day timeout diagnostics",
   "channels.diagnosticsHint":
-    "Grouped by channel × model; observation only. Apply the template when timeouts cluster on one model.",
+    "Grouped by channel × model; observation only. Latency percentiles count successful requests only (errors and client cancellations excluded); apply the template when timeouts cluster on one model.",
   "channels.diagnosticsEmpty": "No requests for this channel in the last 7 days",
   "channels.diagRequests": "Requests",
   "channels.diagHeaderTimeout": "Header timeouts",

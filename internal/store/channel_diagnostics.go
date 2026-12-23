@@ -94,17 +94,26 @@ func (db *DB) ChannelModelDiagnostics(channelID int64, days int) ([]ChannelModel
 				acc.item.EmptyResponses++
 			}
 		}
-		if stream != 0 {
-			if firstByte > 0 {
-				acc.firstByteMs = append(acc.firstByteMs, firstByte)
-			}
-		} else {
-			ms := totalMs
-			if ms <= 0 {
-				ms = latencyMs
-			}
-			if ms > 0 {
-				acc.nonStreamMs = append(acc.nonStreamMs, ms)
+		// Latency percentiles describe how fast the channel answers
+		// successful requests. Error responses and client cancellations
+		// used to be sampled too and skewed the card: one 60s transport
+		// timeout made channel 32's non-stream P95 read 60001ms while its
+		// successful responses sat at 28568ms, and channel 14 showed a
+		// P95 built from a single 429 with no successful sample at all.
+		// llm-d-router #5283 fixed the same skew in its latency producer.
+		if status < 400 && outcome != "failed" && outcome != "canceled" && outcome != "pending" {
+			if stream != 0 {
+				if firstByte > 0 {
+					acc.firstByteMs = append(acc.firstByteMs, firstByte)
+				}
+			} else {
+				ms := totalMs
+				if ms <= 0 {
+					ms = latencyMs
+				}
+				if ms > 0 {
+					acc.nonStreamMs = append(acc.nonStreamMs, ms)
+				}
 			}
 		}
 	}

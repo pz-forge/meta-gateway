@@ -80,9 +80,9 @@ func TestChannelDiagnosticsEndpoint(t *testing.T) {
 	rows := []domain.ProxyLog{
 		{RequestID: "diag-1", ChannelID: chID, Model: "reason-a", Status: 502, ErrorBrief: "transport", ErrorDetail: "http2: timeout awaiting response headers"},
 		{RequestID: "diag-2", ChannelID: chID, Model: "reason-a", Status: 502, ErrorBrief: "stream_interrupted", ErrorDetail: "first byte timeout after 30s"},
-		{RequestID: "diag-3", ChannelID: chID, Model: "reason-a", Status: 200, Stream: true, FirstByteMs: 1200, TotalMs: 5000},
-		{RequestID: "diag-4", ChannelID: chID, Model: "reason-a", Status: 200, Stream: true, FirstByteMs: 32000, TotalMs: 90000},
-		{RequestID: "diag-5", ChannelID: chID, Model: "reason-a", Status: 200, LatencyMs: 8000, TotalMs: 8000},
+		{RequestID: "diag-3", ChannelID: chID, Model: "reason-a", Status: 200, CompletionOutcome: "ok", Stream: true, FirstByteMs: 1200, TotalMs: 5000},
+		{RequestID: "diag-4", ChannelID: chID, Model: "reason-a", Status: 200, CompletionOutcome: "ok", Stream: true, FirstByteMs: 32000, TotalMs: 90000},
+		{RequestID: "diag-5", ChannelID: chID, Model: "reason-a", Status: 200, CompletionOutcome: "ok", LatencyMs: 8000, TotalMs: 8000},
 	}
 	for i := range rows {
 		if _, err := db.ProxyLog.Insert(&rows[i]); err != nil {
