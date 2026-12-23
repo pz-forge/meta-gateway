@@ -132,7 +132,7 @@ func (h *TeamHandler) publicAuthRequest(w http.ResponseWriter, r *http.Request) 
 // attempts to the shared bucket too would let one client drain it and lock every
 // other member out of signing in.
 func (h *TeamHandler) admitLoginRate(w http.ResponseWriter, r *http.Request) bool {
-	if ok, _ := h.loginLimiter.Allow(hashLoginKey("team:" + ClientIP(r).String())); !ok {
+	if ok, _ := h.loginLimiter.Allow(hashLoginKey("team:" + ClientIPBucket(r))); !ok {
 		w.Header().Set("Retry-After", "30")
 		teamFail(w, 429, "login_rate_limited")
 		return false

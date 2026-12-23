@@ -47,7 +47,7 @@ func (h *sessionHandler) saveOperatorProfile(w http.ResponseWriter, r *http.Requ
 	}
 	// Reuse the login brute-force buckets for sensitive credential confirmation.
 	if h.loginLimiter != nil {
-		if ok, _ := h.loginLimiter.Allow(hashLoginKey("ip:" + ClientIP(r).String())); !ok {
+		if ok, _ := h.loginLimiter.Allow(hashLoginKey("ip:" + ClientIPBucket(r))); !ok {
 			writeError(w, 429, "login_rate_limited")
 			return
 		}

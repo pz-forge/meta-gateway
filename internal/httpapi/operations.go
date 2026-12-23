@@ -137,7 +137,7 @@ func auditAdmin(logger *slog.Logger, events *store.AuditEventStore, failureLimit
 				return
 			}
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
-				allowed, _ := failureLimiter.Allow(hashLoginKey("audit:" + ClientIP(r).String()))
+				allowed, _ := failureLimiter.Allow(hashLoginKey("audit:" + ClientIPBucket(r)))
 				if !allowed {
 					metrics.RateLimited("admin_audit")
 					return

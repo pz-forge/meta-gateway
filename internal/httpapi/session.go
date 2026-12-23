@@ -95,7 +95,7 @@ func (h *sessionHandler) login(w http.ResponseWriter, r *http.Request) {
 	// lock everybody else out — the opposite of what that ceiling is for.
 	// operator_profile.go already orders its two buckets this way.
 	if h.loginLimiter != nil {
-		if allowed, wait := h.loginLimiter.Allow(hashLoginKey("ip:" + ClientIP(r).String())); !allowed {
+		if allowed, wait := h.loginLimiter.Allow(hashLoginKey("ip:" + ClientIPBucket(r))); !allowed {
 			loginRateLimited(w, wait)
 			return
 		}

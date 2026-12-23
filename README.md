@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 225 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 226 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.152.0 | **登录/管理端/团队登录等 IP 限流键按 IPv6 /64 分桶**：此前用 `ClientIP(r).String()` 做 key，而单个家宽/VPS 通常手握整个 /64，攻击者在自己的 /64 里轮换源地址就能绕过每源限流并消耗共享的全局登录上限（600 次/分），把正常登录一起拖下水；新增 `ClientIPBucket(r)`（`Unmap()` 后 IPv6 取 `Prefix(64)`，IPv4 仍逐地址），替换 `session.go`、`team_auth.go`、`operator_profile.go` 与审计失败限流 4 处 key，访问日志里的 `client_ip` 仍记完整真实地址；新增 `clientip_bucket_test.go` 3 个用例（同 /64 同桶、不同 /64 不同桶、IPv4-mapped 还原 IPv4）。 |
 | v4.151.0 | **告警/每日摘要投递对瞬时失败重试一次**：生产 `alert_events` 里发现 `delivered=0`、`delivery_error` 为 Telegram `read: connection reset by peer`（12-23 12:13 UTC 的渠道探测失败告警），而 `notifier.go` 对 webhook / bark / serverchan / telegram 投递都没有重试，一次 TCP reset 或上游 5xx/429 就让告警永久丢失；新增 `retryableDeliveryError` + `retryableDeliveryStatus`（只标记连接级错误与 HTTP 5xx/429，4xx 如 chat not found / token 错误不重试），`SendAlertResult` 的每个渠道 goroutine 遇到可重试错误等 500ms 后最多再试 1 次（ctx 取消则跳过），每日摘要复用同一 Notifier 也受益；新增 `notifier_result_test.go` 三个用例（503 重试后成功、连接被重置重试后成功、400 不重试），并把 `TestDailySummaryRecordsFailedDeliveryAsFailedJobRun` 的命中数改为 2。 |
 | v4.150.0 | **最后两个管理端空列表也补齐返回 `[]`**：空库实测 `GET /admin/probes`、`GET /admin/model-health` 仍返回裸 `null`（以及 `GET /admin/probes/{id}/results` 空结果同理）；`probe.go` 三处 handler 显式兜底成 `[]store.ProbeTask{}` / `[]store.ProbeResult{}` / `[]store.ModelHealth{}`，`empty_list_test.go` 扩到 7 个数组入口；至此管理端所有 GET 列表端点空结果均返回 `[]`。 |
 | v4.149.0 | **客户端 `X-Request-Id` 在入口统一限长净化**：chi 的 `RequestID` 中间件会把请求头原样（Go 默认最大 1 MiB）塞进 context，这个值随后被写进 `proxy_logs.request_id`、`usage_records`、`proxy_log_bodies`、`route_request_outcomes` 与团队审计（`team.go` 之前连 128 字节截断都没有），等于一个客户端每个请求就能往每张表灌近 1 MiB 文本；新增 `boundRequestID` 中间件排在 `chimw.RequestID` 之前：先 `TrimSpace` + `textclip.Bytes` 按 rune 边界裁到 128 字节，再要求全是可打印 ASCII，不合格（非 ASCII / 控制字符）就丢掉请求头让 chi 生成服务端 ID；`auditRequestID` 也改用 `textclip.Bytes` 不再切多字节字符。新增 `request_id_bound_test.go`：4096 字节头只存 128 字节、中文请求头被替换为服务端生成 ID 两条端到端用例。 |

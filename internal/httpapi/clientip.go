@@ -86,6 +86,25 @@ func ClientIP(r *http.Request) netip.Addr {
 	return remoteIP(r.RemoteAddr)
 }
 
+// ClientIPBucket returns the key used for per-client rate limits. IPv6
+// addresses are masked to their /64: a single host usually owns a whole /64
+// (residential ISPs, VPS), so keying the login limiter on the full address
+// lets an attacker rotate addresses inside its own /64 and burn through the
+// shared global login ceiling instead of its per-source budget. IPv4 and
+// IPv4-mapped addresses keep one bucket per address.
+func ClientIPBucket(r *http.Request) string {
+	addr := ClientIP(r).Unmap()
+	if !addr.IsValid() {
+		return ""
+	}
+	if addr.Is6() {
+		if prefix, err := addr.Prefix(64); err == nil {
+			return prefix.String()
+		}
+	}
+	return addr.String()
+}
+
 func (c *clientIPResolver) contains(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	for _, prefix := range c.trusted {
