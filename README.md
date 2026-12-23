@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 215 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 216 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.142.0 | **控制台静态资源 gzip 压缩**：控制台没有反向代理在前面，2.4MB 的 JS/CSS 一直原样传输；`internal/spa/spa.go` 现在在客户端带 `Accept-Encoding: gzip` 时对可压缩资源（text/*、js、json、xml、wasm、svg，>=512B）做 gzip 并缓存压缩结果，返回 `Content-Encoding: gzip` + `Vary: Accept-Encoding`（`gzip;q=0` 会正确拒绝、HEAD 不带编码、图片等二进制不压），实测整包 2,381,657B → 639,130B（-73%）；新增 `TestHandlerGzipsCompressibleAssets`、`TestHandlerGzipNegotiation` 2 个测试 |
 | v4.141.0 | **日志页补齐「未列出的上游状态码」与「非流式重复 reasoning」分类**：任何可重试的 5xx 都会以 `upstream_status_<code>` 写进 `error_brief`，但控制台分类表只列了 500/502/503/504，生产日志里已有的 Cloudflare 源站错误 `upstream_status_524`（29 次）、`upstream_status_530`（3 次）、`upstream_status_522`（1 次）全部落到「未知错误」；现在 `web/src/errorCatalog.ts` 新增 `classForStatus()`，未显式列出的 4xx/5xx 按区间归类（401/403 → `auth`、408/429 → `rate_limited`、其余 4xx/5xx → `upstream_reject`），2xx/3xx 仍不归类。同时补上 `duplicate_reasoning`（非流式重复 reasoning 失败重试时 `error_brief` 里落的就是这个裸 category），docsgen 的「需要处理的差集」从 1 项变为「两处一致」。新增 5 个 web 用例与 1 条 Go 防漂移断言；`docs/reference/error-codes.md` 由 `go run ./tools/docsgen` 重新生成。**渠道超时诊断卡的延迟分位只统计成功请求**：以前 429/500/499 也会进样本，渠道 32 的非流式 P95 被一次 60s 传输超时从 28568ms 拉到 60001ms，渠道 14 甚至只凭一条 429 就显示 P95，现在 `internal/store/channel_diagnostics.go` 只采样 `status < 400` 且 outcome 非 failed/canceled/pending 的行（错误/取消仍计入请求数、错误数），并新增 `TestChannelDiagnosticsLatencyPercentilesIgnoreErrors`；控制台提示文案同步说明 |
 | v4.140.0 | **补齐日志页缺失的 error_brief 分类（duplicate_reasoning_content / refresh_retry / error_rule_*）**：后端会写进 `proxy_logs.error_brief` 的这几个 key 在 `web/src/errorCatalog.ts` 里没有映射，日志页一律显示成「未知错误」：`duplicate_reasoning_content`（上游 2xx 流重复同一段 reasoning、被网关切断并判失败，生产 2026-12-21 起已出现 3 次）、`refresh_retry`（401 后刷新凭据重放成功的记录）、`error_rule_<action>`（错误透传规则命中）。现在分别归类 `upstream_shape` / `auth` / 前缀匹配 `upstream_reject`；新增 Go 防漂移测试 `internal/httpapi/error_catalog_sync_test.go`（扫描 `errorCatalog.ts` 断言这些 brief 都有分类，未补时失败）与 3 个 web 用例 `web/src/formatError.test.ts`；`docs/reference/error-codes.md` 由 `go run ./tools/docsgen` 重新生成 |
 | v4.139.0 | **2xx 流式已收尾（terminal）仍判失败时补上 `stream_delivery_error` 原因**：生产 7 天里有 3 条 `status=200`、`completion_outcome=failed` 但 `error_brief` 为空的流式行（stream 已看到 `finish_reason`/`[DONE]`，但流写完后 result 上又挂了 error，`availability_delivery` 的失败标签逻辑只覆盖了「没有 terminal」和「上游 error frame」两种情况，这类行在日志页只剩「200 失败」无原因，还会被 TopFailBriefs / 渠道诊断跳过）。现在 `outcome=failed && 2xx && sniffSSE && !streamAnomaly` 在 terminal 已见时标 `stream_delivery_error`，并把 `result.Err` 文本按 UTF-8 边界截断写入 `error_detail`；`web/src/errorCatalog.ts` 同步补该 key（归类 network）。测试：`internal/httpapi/availability_post_terminal_test.go`（未修时 brief 为空失败，修后通过；completed 流保持 ok 且无标签） |

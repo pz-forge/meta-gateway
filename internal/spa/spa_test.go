@@ -1,8 +1,12 @@
 package spa
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -111,5 +115,111 @@ func TestHandlerAnchorsPathsInsideTheBundle(t *testing.T) {
 	}
 	if !strings.Contains(shell.Body.String(), `<div id="root"></div>`) {
 		t.Fatalf("escaping traversal served %q, want the bundle shell", shell.Body.String())
+	}
+}
+
+func serveWithHeaders(t *testing.T, method, target string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	recorder := httptest.NewRecorder()
+	Handler(gzipTestFS(), "/console/", "index.html").ServeHTTP(recorder, req)
+	return recorder
+}
+
+// gzipTestFS extends the shared fixture with a large compressible asset, a
+// tiny one and a binary image so all branches of the negotiation are covered.
+func gzipTestFS() fstest.MapFS {
+	big := make([]byte, 0, 8192)
+	for len(big) < 8192 {
+		big = append(big, []byte("export const answer = 42; // console bundle padding\n")...)
+	}
+	return fstest.MapFS{
+		"index.html":             &fstest.MapFile{Data: []byte(`<div id="root"></div>`)},
+		"assets/app-abc123.js":   &fstest.MapFile{Data: []byte("console.log(1)")},
+		"assets/big-abc123.js":   &fstest.MapFile{Data: big},
+		"assets/logo-abc123.png": &fstest.MapFile{Data: append([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, make([]byte, 4096)...)},
+	}
+}
+
+func TestHandlerGzipsCompressibleAssets(t *testing.T) {
+	recorder := serveWithHeaders(t, http.MethodGet, "/console/assets/big-abc123.js", map[string]string{"Accept-Encoding": "gzip, deflate, br"})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("code=%d", recorder.Code)
+	}
+	if got := recorder.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("content-encoding=%q, want gzip", got)
+	}
+	if got := recorder.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+		t.Fatalf("vary=%q, want Accept-Encoding", got)
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("cache-control=%q", got)
+	}
+	if got := recorder.Header().Get("Content-Length"); got != strconv.Itoa(recorder.Body.Len()) {
+		t.Fatalf("content-length=%q, body=%d", got, recorder.Body.Len())
+	}
+	zr, err := gzip.NewReader(recorder.Body)
+	if err != nil {
+		t.Fatalf("body is not gzip: %v", err)
+	}
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	if !bytes.HasPrefix(plain, []byte("export const answer = 42;")) || len(plain) < 8192 {
+		t.Fatalf("gunzipped body corrupted: len=%d prefix=%q", len(plain), plain[:min(len(plain), 30)])
+	}
+	if recorder.Body.Len() >= len(plain) {
+		t.Fatalf("gzip body %d not smaller than plain %d", recorder.Body.Len(), len(plain))
+	}
+}
+
+func TestHandlerGzipNegotiation(t *testing.T) {
+	// No Accept-Encoding: plain body, but the negotiation is still advertised.
+	plain := serveWithHeaders(t, http.MethodGet, "/console/assets/big-abc123.js", nil)
+	if got := plain.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("content-encoding=%q without Accept-Encoding", got)
+	}
+	if got := plain.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+		t.Fatalf("vary=%q, want Accept-Encoding", got)
+	}
+	if plain.Body.Len() < 8192 {
+		t.Fatalf("plain body=%d, want >=8192", plain.Body.Len())
+	}
+
+	// gzip;q=0 explicitly refuses.
+	refused := serveWithHeaders(t, http.MethodGet, "/console/assets/big-abc123.js", map[string]string{"Accept-Encoding": "gzip;q=0, identity"})
+	if got := refused.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("content-encoding=%q for gzip;q=0", got)
+	}
+
+	// HEAD never carries a body or an encoding claim.
+	head := serveWithHeaders(t, http.MethodHead, "/console/assets/big-abc123.js", map[string]string{"Accept-Encoding": "gzip"})
+	if head.Body.Len() != 0 {
+		t.Fatalf("HEAD returned %d body bytes", head.Body.Len())
+	}
+	if got := head.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("HEAD content-encoding=%q", got)
+	}
+
+	// Tiny assets stay uncompressed: the gzip framing would be larger.
+	tiny := serveWithHeaders(t, http.MethodGet, "/console/assets/app-abc123.js", map[string]string{"Accept-Encoding": "gzip"})
+	if got := tiny.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("tiny asset content-encoding=%q", got)
+	}
+	if tiny.Body.String() != "console.log(1)" {
+		t.Fatalf("tiny body=%q", tiny.Body.String())
+	}
+
+	// Binary assets are not recompressed.
+	img := serveWithHeaders(t, http.MethodGet, "/console/assets/logo-abc123.png", map[string]string{"Accept-Encoding": "gzip"})
+	if got := img.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("png content-encoding=%q", got)
+	}
+	if got := img.Header().Get("Vary"); got != "" {
+		t.Fatalf("png vary=%q, want none", got)
 	}
 }
