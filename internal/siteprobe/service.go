@@ -78,7 +78,9 @@ func DefaultPolicy() Policy {
 
 func (p Policy) withDefaults() Policy {
 	fallback := DefaultPolicy()
-	if p.RatioThreshold <= 0 || p.RatioThreshold > 1 {
+	// Written as a negated comparison so NaN also falls back: NaN compares
+	// false with everything and would otherwise reach JSON encoding.
+	if !(p.RatioThreshold > 0 && p.RatioThreshold <= 1) {
 		p.RatioThreshold = fallback.RatioThreshold
 	}
 	if p.MinSamples <= 0 {

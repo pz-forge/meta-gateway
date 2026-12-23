@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	neturl "net/url"
 	"sort"
@@ -60,9 +61,14 @@ func (h *SiteProbeHandler) report(w http.ResponseWriter, r *http.Request) {
 		siteIDs = []int64{id}
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("ratio_threshold")); raw != "" {
-		if value, err := strconv.ParseFloat(raw, 64); err == nil {
-			policy.RatioThreshold = value
+		// NaN/Inf pass ParseFloat but poison the JSON response (an encoder
+		// failure leaves an empty 200), so reject anything outside (0,1].
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 || value > 1 {
+			writeError(w, http.StatusBadRequest, "invalid ratio_threshold")
+			return
 		}
+		policy.RatioThreshold = value
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("min_samples")); raw != "" {
 		if value, err := strconv.Atoi(raw); err == nil {

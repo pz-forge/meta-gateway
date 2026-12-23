@@ -862,4 +862,14 @@ func TestSiteProbeReportScopesToTheRequestedSite(t *testing.T) {
 	if status := getStatus(t, server.URL+"/admin/site-probe/report?site_id=nonsense"); status != http.StatusBadRequest {
 		t.Fatalf("report with a nonsense site_id = %d, want 400", status)
 	}
+	// NaN used to pass ParseFloat and policy defaults, then blow up JSON
+	// encoding into an empty 200.
+	for _, bad := range []string{"NaN", "Inf", "-Inf", "1e400", "0", "1.5", "abc"} {
+		if status := getStatus(t, server.URL+"/admin/site-probe/report?ratio_threshold="+bad); status != http.StatusBadRequest {
+			t.Fatalf("report with ratio_threshold=%s = %d, want 400", bad, status)
+		}
+	}
+	if status := getStatus(t, server.URL+"/admin/site-probe/report?ratio_threshold=0.5"); status != http.StatusOK {
+		t.Fatalf("report with ratio_threshold=0.5 = %d, want 200", status)
+	}
 }

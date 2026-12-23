@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 239 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 240 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.166.0 | **非有限浮点参数打爆 JSON 响应（空 200）修复**：`/admin/site-probe/report?ratio_threshold=NaN` 能穿过 `ParseFloat` 与 `Policy.withDefaults()`（NaN 与任何数比较都是 false），进入报告后 `json.Encoder` 编码失败在 `WriteHeader(200)` 之后，客户端拿到 200 空 body；现在 handler 对 NaN/Inf/超范围值返回 400，`withDefaults` 用否定比较兜底，`writeJSON` 改为先 `Marshal` 再写状态码（编码失败返回 500 JSON）；测试补 `TestPolicyWithDefaultsRejectsNonFiniteThreshold`、`TestWriteJSONEncodeFailureReturns500` 与 report 400 用例。 |
 | v4.165.0 | **`X-Meta-Cache-Control` 的 TTL 加 30 天上限**：客户端传超大秒数（如 999999999 ≈ 31 年，或 9223372037 溢出）时响应缓存条目会被钉死几十年；现在秒数截到 <code>responseCacheMaxControlTTL=30d</code>；测试补 <code>TestResponseCacheControlTTLCapped</code>。 |
 | v4.164.0 | **adapters 的 `retryAfterFromHeader` 同步加 24h 上限与溢出保护**：注释声称与 `proxy.retryAfterCooldown` 语义一致，但既没 24h 封顶也没先截断再乘 `time.Second`（>292 年值溢出），上游错误里的 `RetryAfter` 会原样带出；现在超过 `retryAfterMax=24h` 截断，测试补 999999999 / 9223372037 / 远未来日期 / 12s。 |
 | v4.163.0 | **`retryAfterCooldown` 秒数先截断再乘 `time.Second`（修 int64 溢出）**：`Retry-After: 9223372037` 这类 ~292 年以上的值乘以 1e9 会溢出成负数，导致整个提示被丢弃（只返回 base 冷却）；现在先截到 86400 再换算，测试补该用例。 |

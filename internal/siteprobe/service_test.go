@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -925,5 +926,16 @@ func TestAutoApplySitesDoesNotActOutsideManualSelection(t *testing.T) {
 	actions, err := f.service.AutoApplySites(context.Background(), []int64{siteB})
 	if err != nil || len(actions) != 1 || f.memberByID(t, memberB).Enabled {
 		t.Fatalf("selected site not applied: %v %v", actions, err)
+	}
+}
+
+func TestPolicyWithDefaultsRejectsNonFiniteThreshold(t *testing.T) {
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -1, 1.5} {
+		if got := (Policy{RatioThreshold: v}).withDefaults().RatioThreshold; got != 0.9 {
+			t.Fatalf("RatioThreshold %v -> %v, want 0.9", v, got)
+		}
+	}
+	if got := (Policy{RatioThreshold: 0.75}).withDefaults().RatioThreshold; got != 0.75 {
+		t.Fatalf("valid threshold rewritten to %v", got)
 	}
 }

@@ -959,10 +959,21 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 // writeJSON marshals v and writes it with the given status code.
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if v != nil {
-		json.NewEncoder(w).Encode(v)
+	if v == nil {
+		w.WriteHeader(status)
+		return
 	}
+	// Marshal before writing the status line: encoding after WriteHeader
+	// turns an encode failure (e.g. NaN in a payload) into a silent empty 200.
+	payload, err := json.Marshal(v)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"response encode failed"}` + "\n"))
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(append(payload, '\n'))
 }
 
 // writeError sends a JSON error response.
