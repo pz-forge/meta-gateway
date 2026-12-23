@@ -112,6 +112,11 @@ func (h *KeepaliveHandler) events(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	// Empty table -> nil slice -> JSON null; the endpoint's contract is a
+	// list, so keep it [] for API consumers (the console already guards).
+	if events == nil {
+		events = []domain.KeepaliveEvent{}
+	}
 	writeJSON(w, http.StatusOK, events)
 }
 

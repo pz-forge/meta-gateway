@@ -16,11 +16,14 @@ func TestProxyLogsFullTextQueryParam(t *testing.T) {
 
 	for _, q := range []string{"gemini", "gemini flash", `"`, "*", "AND OR", "req-1"} {
 		body := get(t, serverURL+"/admin/proxy-logs?limit=10&q="+url.QueryEscape(q))
-		var list struct {
-			Items []map[string]any `json:"items"`
-		}
+		// The endpoint returns a bare JSON array (not an object); unmarshalling
+		// into a struct silently accepted `null` and hid that contract.
+		var list []map[string]any
 		if err := json.Unmarshal(body, &list); err != nil {
 			t.Fatalf("q=%q: %v (%s)", q, err, body)
+		}
+		if list == nil {
+			t.Fatalf("q=%q: body=%s want a JSON array", q, body)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/lan/meta-gateway/internal/crypto"
+	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/maintenance"
 	"github.com/lan/meta-gateway/internal/modelcatalog"
 	"github.com/lan/meta-gateway/internal/routing"
@@ -488,6 +489,12 @@ func (h *AdminHandler) listProxyLogs(w http.ResponseWriter, r *http.Request) {
 		} else {
 			log.Printf("admin: proxy log billing: %v", billingErr)
 		}
+	}
+	// ListFilter returns a nil slice when nothing matches; encoding that as
+	// JSON null makes `.[]`-style API consumers fail where the console's
+	// getList() tolerates it. The contract is a list, so answer [].
+	if logs == nil {
+		logs = []domain.ProxyLog{}
 	}
 	writeJSON(w, http.StatusOK, logs)
 }
