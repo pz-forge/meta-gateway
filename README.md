@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 218 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 219 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.145.0 | **控制台补上后端错误文本分类器会写出的两个分类**：`classifyErrorBriefText` 会把上游「模型不存在 / 仅支持文本」的 4xx 文本写成 `model_not_found` / `modality_rejected` 两个 `error_brief`，但 `web/src/errorCatalog.ts` 没有对应条目，日志页会把它们渲染成 `unknown` 通用兜底文案（写错模型映射、给纯文本模型发图时就会碰到）；补 `not_found` / `upstream_reject` 两个类目，并在 `internal/httpapi/error_catalog_sync_test.go` 新增 `TestConsoleClassifiesErrorBriefTextCategories` 直接解析分类表，防止以后新增 needle 分类再次漂移；`docs/reference/error-codes.md` 由 docsgen 重新生成（分类 110→112）。 |
 | v4.144.0 | **浏览器调用方现在能读到响应缓存与丢工具回执头**：CORS 的 `Access-Control-Expose-Headers` 之前只列了 retry-after / x-request-id / x-meta-image-shim / x-meta-hook-decision，响应缓存的 `X-Meta-Cache`（HIT/MISS/COALESCED）、`X-Meta-Cache-Age` 以及参数自适应丢弃 tools 时回传的 `X-Meta-Dropped-Tools` 对 fetch 调用方不可见；同时把 `X-Meta-Cache-Control` 加进 preflight 兜底 Allow-Headers 列表。`internal/httpapi/cors.go` + `cors_test.go` |
 | v4.143.0 | **管理端列表接口的 limit 统一收口到 1..500**：`/admin/sessions`、`/admin/alert-rules/events`、`/admin/keepalive/events` 之前只拒绝 <=0，传 `limit=99999999` 会返回全表（生产实测 sessions 71KB/0.43s、alert events 139KB）；新增 `internal/httpapi/limit.go` 的 `parseBoundedLimit()`（缺省 50、上限 500、非法或越界返回 400），与 proxy-logs/usage/backup/checkin/jobs 的口径一致。新增 `TestAdminListLimitsAreBounded` 覆盖三个接口的 0/-1/99999999/abc 与正常值 |
 | v4.142.0 | **控制台静态资源 gzip 压缩**：控制台没有反向代理在前面，2.4MB 的 JS/CSS 一直原样传输；`internal/spa/spa.go` 现在在客户端带 `Accept-Encoding: gzip` 时对可压缩资源（text/*、js、json、xml、wasm、svg，>=512B）做 gzip 并缓存压缩结果，返回 `Content-Encoding: gzip` + `Vary: Accept-Encoding`（`gzip;q=0` 会正确拒绝、HEAD 不带编码、图片等二进制不压），实测整包 2,381,657B → 639,130B（-73%）；新增 `TestHandlerGzipsCompressibleAssets`、`TestHandlerGzipNegotiation` 2 个测试 |

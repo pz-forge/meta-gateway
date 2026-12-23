@@ -152,6 +152,11 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // model, but the decision is the upstream's, so it belongs here and not in
   // "config": re-typing the Base URL would not help.
   content_blocked: "upstream_reject",
+  // The upstream refused the modality: "text-only", "does not support image",
+  // "仅支持文本" (classifyErrorBriefText in proxy/error_brief.go). The request
+  // reached the upstream and was rejected on its capabilities, not on a local
+  // Base URL or credential problem.
+  modality_rejected: "upstream_reject",
   // The upstream's anti-probe guard flagged the request text (short probe-like
   // prompt). The gateway fails over to another channel without cooling this
   // one; if the prefilter was active downstream, surface the same verdict.
@@ -174,6 +179,10 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   no_eligible_upstream: "pinned_upstream",
 
   // — Not found —
+  // classifyErrorBriefText maps upstream "model_not_found / 模型不存在 /
+  // is not available for this group / does not exist" bodies to this brief.
+  // Without an entry the Logs page labelled a wrong model name "unknown".
+  model_not_found: "not_found",
   channel_not_found: "not_found",
   route_not_found: "not_found",
   credential_not_found: "not_found",

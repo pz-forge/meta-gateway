@@ -179,3 +179,24 @@ describe("non-stream duplicate reasoning brief", () => {
     expect(res.raw).toBe("duplicate_reasoning");
   });
 });
+
+/**
+ * classifyErrorBriefText (internal/proxy/error_brief.go) writes its verdict
+ * straight into proxy_logs.error_brief for non-stream 4xx bodies. Two of the
+ * five categories it can return had no catalog entry, so a wrong model name
+ * or a text-only model shown an image answered "unknown error" instead of
+ * pointing at the mapping / the modality.
+ */
+describe("upstream text classifier briefs", () => {
+  it("classifies a model the upstream does not know as not_found", () => {
+    const res = categorizeError("model_not_found");
+    expect(res.class).toBe("not_found");
+    expect(res.raw).toBe("model_not_found");
+  });
+
+  it("classifies a refused modality as an upstream rejection", () => {
+    const res = categorizeError("modality_rejected");
+    expect(res.class).toBe("upstream_reject");
+    expect(res.raw).toBe("modality_rejected");
+  });
+});
