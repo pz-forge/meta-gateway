@@ -73,6 +73,7 @@ func (a *OpenAIModelAdapter) ListModels(ctx context.Context, baseURL, apiKey str
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Accept", "application/json")
+	ApplyHeaderOverride(ctx, req)
 	resp, err := a.client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

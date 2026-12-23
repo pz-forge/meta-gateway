@@ -597,6 +597,7 @@ func (a *AnthropicModelAdapter) ListModels(ctx context.Context, baseURL, apiKey 
 	req.Header.Set("x-api-key", apiKey)
 	req.Header.Set("anthropic-version", AnthropicAPIVersion)
 	req.Header.Set("Accept", "application/json")
+	ApplyHeaderOverride(ctx, req)
 	resp, err := a.client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

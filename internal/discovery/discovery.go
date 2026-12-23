@@ -212,6 +212,9 @@ func (s *Service) Probe(ctx context.Context, channelID int64) (*ProbeResult, err
 	if baseURL == "" {
 		baseURL = site.BaseURL
 	}
+	// Carry the channel's header_override into model listing so discovery
+	// probes the upstream under the same custom headers as relay traffic.
+	ctx = adapters.WithHeaderOverride(ctx, channel.HeaderOverride)
 	started := s.now()
 	models, perKey, lastErr, lastCredential, fatal := s.probeModels(ctx, adapter, baseURL, credentials)
 	if fatal != nil {
