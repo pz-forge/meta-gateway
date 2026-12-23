@@ -228,12 +228,28 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // — Stream broke mid-flight (network-shaped, retried when possible) —
   stream_interrupted: "network",
 
+  // Upstream 2xx stream repeated the same reasoning chunk (the model got stuck
+  // in a thinking loop); the gateway cuts the stream and marks the attempt
+  // failed. Seen 3 times in production since 2026-12-21, previously classified
+  // as "unknown" in the Logs page.
+  duplicate_reasoning_content: "upstream_shape",
+
+  // An attempt that succeeded only after refreshing an expired credential
+  // (401 → check-in/session refresh → replay). Not an error, but logged in
+  // error_brief so the Logs page can tell why the attempt was retried.
+  refresh_retry: "auth",
+
   // — 2xx with no usable content: silent upstream failure, failed over —
   empty_response: "empty_response",
 };
 
 function classForRaw(raw: string): ErrorClass {
-  return CATEGORY_TO_CLASS[raw.toLowerCase()] ?? "unknown";
+  const key = raw.toLowerCase();
+  // Error passthrough rules log their action as error_rule_<action>; the
+  // attempt was rejected by an operator rule, so keep it in the upstream_reject
+  // class instead of showing "unknown".
+  if (key.startsWith("error_rule_")) return "upstream_reject";
+  return CATEGORY_TO_CLASS[key] ?? "unknown";
 }
 
 /** Keyword → class for free-form backend messages (sentences, not categories). */

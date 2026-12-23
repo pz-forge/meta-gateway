@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 213 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 214 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.140.0 | **补齐日志页缺失的 error_brief 分类（duplicate_reasoning_content / refresh_retry / error_rule_*）**：后端会写进 `proxy_logs.error_brief` 的这几个 key 在 `web/src/errorCatalog.ts` 里没有映射，日志页一律显示成「未知错误」：`duplicate_reasoning_content`（上游 2xx 流重复同一段 reasoning、被网关切断并判失败，生产 2026-12-21 起已出现 3 次）、`refresh_retry`（401 后刷新凭据重放成功的记录）、`error_rule_<action>`（错误透传规则命中）。现在分别归类 `upstream_shape` / `auth` / 前缀匹配 `upstream_reject`；新增 Go 防漂移测试 `internal/httpapi/error_catalog_sync_test.go`（扫描 `errorCatalog.ts` 断言这些 brief 都有分类，未补时失败）与 3 个 web 用例 `web/src/formatError.test.ts`；`docs/reference/error-codes.md` 由 `go run ./tools/docsgen` 重新生成 |
 | v4.139.0 | **2xx 流式已收尾（terminal）仍判失败时补上 `stream_delivery_error` 原因**：生产 7 天里有 3 条 `status=200`、`completion_outcome=failed` 但 `error_brief` 为空的流式行（stream 已看到 `finish_reason`/`[DONE]`，但流写完后 result 上又挂了 error，`availability_delivery` 的失败标签逻辑只覆盖了「没有 terminal」和「上游 error frame」两种情况，这类行在日志页只剩「200 失败」无原因，还会被 TopFailBriefs / 渠道诊断跳过）。现在 `outcome=failed && 2xx && sniffSSE && !streamAnomaly` 在 terminal 已见时标 `stream_delivery_error`，并把 `result.Err` 文本按 UTF-8 边界截断写入 `error_detail`；`web/src/errorCatalog.ts` 同步补该 key（归类 network）。测试：`internal/httpapi/availability_post_terminal_test.go`（未修时 brief 为空失败，修后通过；completed 流保持 ok 且无标签） |
 | v4.138.0 | **上游文本截断统一按 UTF-8 边界（job_runs / 密钥测试 / 签到 / 渠道直连测试）**：上一版只修了 `/try` 错误回显，但同类「按字节硬切」还有 4 处：`store.RecordJobRun` 的 job 错误（500B）、`discovery.trimmedMessage` 的密钥测试消息（200B）、`adapters.redactCheckinDetail` 的签到详情（240B）、`proxy.proxy_direct` 的渠道直连测试详情（256B）。中文/emoji 在非 3 倍数切点会被腰斩成非法 UTF-8，JSON 编码后变成 `\ufffd`（界面显示 `�`）。新增共享包 `internal/textclip`（`Bytes` / `Runes` 按 rune 边界裁剪），4 处统一改用它。测试：`internal/textclip/textclip_test.go`、`internal/store/job_run_clip_test.go`、`internal/discovery/keys_clip_test.go`、`internal/adapters/checkin_clip_test.go`（未修时 3 个用例报非法 UTF-8，修后全过） |
 | v4.137.0 | **管理台「试运行」错误文本按字符截断（不再把中文错误切出非法 UTF-8）**：`writeTryChatError` 用 `message[:300]` 按**字节**截断上游错误，中文/emoji 很容易在 300 字节处被腰斩，JSON 编码后尾部变成 `\ufffd`（界面显示 `�`）。改用同包已有的 `truncateUTF8Prefix(message, 300)` 按 rune 边界截断。测试：`internal/httpapi/try_error_truncation_test.go`（`错误: ` + 30×`无可用渠道` 共 458 字节，未修时尾部出现 U+FFFD，修后仍是合法 UTF-8 且保留 `…`；短消息原样返回） |

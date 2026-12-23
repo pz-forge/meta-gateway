@@ -31,7 +31,7 @@
 
 下表由 `web/src/errorCatalog.ts` 生成。它是跨服务层的分类总表——后端新产出一个分类而这里没有对应项时，控制台会把它渲染成通用兜底文案。
 
-共 **107** 个已知分类。
+共 **109** 个已知分类。
 
 | 分类 | 错误类 |
 | --- | --- |
@@ -141,6 +141,8 @@
 | `cancelled` | `cancelled` |
 | `client_canceled` | `cancelled` |
 | `stream_interrupted` | `network` |
+| `duplicate_reasoning_content` | `upstream_shape` |
+| `refresh_retry` | `auth` |
 | `empty_response` | `empty_response` |
 
 ## 转发层产出的分类

@@ -109,3 +109,25 @@ describe("local gateway rate limiting", () => {
     expect(formatted.cause).toContain("上游");
   });
 });
+
+/**
+ * Briefs the backend writes to proxy_logs.error_brief that had no entry in the
+ * console catalog, so the Logs page rendered them as "unknown" (raw key only):
+ *   - duplicate_reasoning_content (3 production rows since 2026-12-21)
+ *   - refresh_retry (successful replay after a 401 credential refresh)
+ *   - error_rule_<action> (error passthrough rules)
+ */
+describe("stream and retry briefs", () => {
+  it("classifies the duplicate-reasoning stream cut as an upstream shape issue", () => {
+    expect(categorizeError("duplicate_reasoning_content").class).toBe("upstream_shape");
+  });
+
+  it("classifies a credential-refresh replay under auth", () => {
+    expect(categorizeError("refresh_retry").class).toBe("auth");
+  });
+
+  it("keeps error passthrough rule actions in the upstream reject class", () => {
+    expect(categorizeError("error_rule_block").class).toBe("upstream_reject");
+    expect(categorizeError("error_rule_rewrite").class).toBe("upstream_reject");
+  });
+});
