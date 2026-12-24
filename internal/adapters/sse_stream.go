@@ -66,14 +66,14 @@ func newSSEFrameReader(source io.Reader, wantEvent bool) sseFrameReader {
 func (r *sseFrameReader) next() (event, data string, err error) {
 	hasData := false
 	for {
-		line, readErr := r.reader.ReadString('\n')
+		rawLine, readErr := ReadSSELine(r.reader, MaxSSELineBytes)
 		if readErr != nil {
 			if readErr == io.EOF && (hasData || event != "") {
 				return event, data, nil
 			}
 			return "", "", readErr
 		}
-		line = strings.TrimRight(line, "\r\n")
+		line := strings.TrimRight(string(rawLine), "\r\n")
 		if line == "" {
 			if !hasData && event == "" {
 				continue

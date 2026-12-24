@@ -82,11 +82,11 @@ func (s *GeminiToOpenAIStream) Read(p []byte) (int, error) {
 // pullEvent reads one SSE line, parses the Gemini JSON payload, and enqueues
 // the corresponding OpenAI chunk.
 func (s *GeminiToOpenAIStream) pullEvent() error {
-	line, err := s.reader.ReadString('\n')
-	if err != nil && line == "" {
+	rawLine, err := ReadSSELine(s.reader, MaxSSELineBytes)
+	if err != nil && (len(rawLine) == 0 || err != io.EOF) {
 		return err
 	}
-	line = strings.TrimSpace(line)
+	line := strings.TrimSpace(string(rawLine))
 	if line == "" {
 		return nil
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/lan/meta-gateway/internal/adapters"
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/relay"
 )
@@ -224,11 +225,13 @@ func (b *eventHookBody) record() {
 // caller should stop hooking the rest of the stream.
 func readSSEFrame(r *bufio.Reader, limit int) (raw []byte, lines [][]byte, oversized bool, err error) {
 	for {
-		line, readErr := r.ReadBytes('\n')
+		// Bound the per-line buffer too: ReadBytes would read an entire
+		// newline-less blob into memory before the frame budget below ran.
+		line, readErr := adapters.ReadSSELine(r, limit+1)
 		if len(line) > 0 {
 			raw = append(raw, line...)
 			lines = append(lines, line)
-			if len(raw) > limit {
+			if readErr == adapters.ErrSSELineTooLong || len(raw) > limit {
 				return raw, lines, true, nil
 			}
 		}
