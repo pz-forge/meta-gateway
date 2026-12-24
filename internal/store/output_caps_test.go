@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/store"
@@ -230,5 +231,89 @@ func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
 	}
 	if len(pending) != 1 || pending[0].MemberID != pendingMember {
 		t.Fatalf("pending after delete = %+v, want member %d back", pending, pendingMember)
+	}
+}
+
+// TestPendingSkipsCoolingMembersAndDisabledChannels verifies the pending sweep
+// ignores rows that cannot be called right now, so a cooling member or a
+// switched-off channel never eats a batch slot while live members wait behind.
+func TestPendingSkipsCoolingMembersAndDisabledChannels(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`DELETE FROM member_output_acceptance`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "pending-site", BaseURL: "http://example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := db.Channel.Create(&domain.Channel{
+		SiteID: ptr(site), Name: "pending-ch", BaseURL: "http://pending.example.com",
+		TypeHint: "openai-compatible", Status: domain.StatusEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "pending-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberID, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: channel, Priority: 1, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingIDs := func() []int64 {
+		t.Helper()
+		rows, err := db.OutputAcceptance.Pending(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.MemberID)
+		}
+		return ids
+	}
+	setCooldown := func(value string) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE route_members SET cooldown_until = ? WHERE id = ?`, value, memberID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if ids := pendingIDs(); len(ids) != 1 || ids[0] != memberID {
+		t.Fatalf("fresh member pending = %v, want [%d]", ids, memberID)
+	}
+
+	setCooldown(time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+	if ids := pendingIDs(); len(ids) != 0 {
+		t.Fatalf("cooling member pending = %v, want none", ids)
+	}
+
+	setCooldown(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339))
+	if ids := pendingIDs(); len(ids) != 1 || ids[0] != memberID {
+		t.Fatalf("expired cooldown pending = %v, want [%d]", ids, memberID)
+	}
+
+	setCooldown("")
+	if ids := pendingIDs(); len(ids) != 1 || ids[0] != memberID {
+		t.Fatalf("blank cooldown pending = %v, want [%d]", ids, memberID)
+	}
+	setCooldown("")
+	if _, err := db.Exec(`UPDATE route_members SET cooldown_until = NULL WHERE id = ?`, memberID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Exec(`UPDATE channels SET status = 'disabled' WHERE id = ?`, channel); err != nil {
+		t.Fatal(err)
+	}
+	if ids := pendingIDs(); len(ids) != 0 {
+		t.Fatalf("disabled channel pending = %v, want none", ids)
+	}
+
+	if _, err := db.Exec(`UPDATE channels SET status = 'enabled' WHERE id = ?`, channel); err != nil {
+		t.Fatal(err)
+	}
+	if ids := pendingIDs(); len(ids) != 1 || ids[0] != memberID {
+		t.Fatalf("re-enabled channel pending = %v, want [%d]", ids, memberID)
 	}
 }

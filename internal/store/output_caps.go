@@ -204,6 +204,9 @@ func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 // Pending returns newly added enabled route members that still have no
 // acceptance verdict. Channels opted out of probes are skipped, and disabled
 // routes/members are ignored so the sweep only spends tokens on live members.
+// Members still cooling down and channels that are switched off are also
+// skipped: the sweep would only burn a batch slot on a row that cannot be
+// called, starving the live members queued behind it.
 func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, error) {
 	if limit <= 0 {
 		limit = 2
@@ -218,6 +221,9 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 		  AND r.enabled = 1
 		  AND trim(r.model_pattern) <> ''
 		  AND COALESCE(c.probe_disabled, 0) = 0
+		  AND c.status = 'enabled'
+		  AND (rm.cooldown_until IS NULL OR trim(rm.cooldown_until) = ''
+		       OR julianday(rm.cooldown_until) <= julianday('now'))
 		ORDER BY rm.id ASC
 		LIMIT ?`, limit)
 	if err != nil {

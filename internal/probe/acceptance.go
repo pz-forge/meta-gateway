@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -103,10 +104,29 @@ func (s *AcceptanceService) RunPending(ctx context.Context, limit int) int {
 		if ctx.Err() != nil {
 			break
 		}
-		s.checkOne(ctx, p)
-		checked++
+		if s.checkOne(ctx, p) {
+			checked++
+		}
 	}
 	return checked
+}
+
+// acceptanceUnverifiable reports whether a failed call tells us nothing about
+// the member's output ceiling. A pinned row that is cooling down, switched off
+// or has no usable credential never reaches the upstream, and a call cut by our
+// own deadline produced no answer either. Recording "upstream error" for those
+// used to write a permanent failed verdict for a member that simply was not
+// runnable at that moment and drop it out of the pending set for good; those
+// calls are skipped instead so the next sweep retries.
+func acceptanceUnverifiable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pin *proxy.PinFailure
+	if errors.As(err, &pin) {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 // acceptanceSignals is what a response body tells us about truncation.
@@ -180,15 +200,16 @@ func isLengthStopReason(reason string) bool {
 }
 
 // checkOne runs the long-output request against one pinned member and writes
-// its verdict.
-func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAcceptanceMember) {
+// its verdict. It reports whether a verdict was stored (a member that could not
+// be run at all stays pending without a verdict).
+func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAcceptanceMember) bool {
 	rec := &store.MemberOutputAcceptance{
 		MemberID:  p.MemberID,
 		ChannelID: p.ChannelID,
 		RouteID:   p.RouteID,
 		Model:     p.Model,
 	}
-	fail := func(detail string) {
+	fail := func(detail string) bool {
 		rec.OK = false
 		rec.Detail = clipDetail(detail)
 		if err := s.db.OutputAcceptance.Record(rec); err != nil {
@@ -196,6 +217,7 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		}
 		s.logger.Info("acceptance: member failed", "member", p.MemberID, "channel", rec.ChannelID,
 			"model", p.Model, "detail", rec.Detail)
+		return true
 	}
 
 	policy, err := s.db.Channel.CallPolicyFor(p.ChannelID)
@@ -210,8 +232,7 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		ChannelID: p.ChannelID,
 	}, acceptancePrompt)
 	if err != nil {
-		fail("build request: " + err.Error())
-		return
+		return fail("build request: " + err.Error())
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, AcceptanceTimeout)
@@ -236,8 +257,7 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		rec.UpstreamModel = meta.UpstreamModel
 	}
 	if res == nil {
-		fail("empty result from proxy")
-		return
+		return fail("empty result from proxy")
 	}
 	var body []byte
 	if res.Body != nil {
@@ -245,12 +265,20 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		_ = res.Body.Close()
 	}
 	if res.Err != nil {
-		fail("upstream error: " + res.Err.Error())
-		return
+		if acceptanceUnverifiable(res.Err) {
+			var pin *proxy.PinFailure
+			code := ""
+			if errors.As(res.Err, &pin) {
+				code = pin.Code
+			}
+			s.logger.Info("acceptance: member not runnable, keeping it pending",
+				"member", p.MemberID, "channel", p.ChannelID, "model", p.Model, "code", code, "error", res.Err)
+			return false
+		}
+		return fail("upstream error: " + res.Err.Error())
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		fail(fmt.Sprintf("upstream status %d: %s", res.StatusCode, string(body)))
-		return
+		return fail(fmt.Sprintf("upstream status %d: %s", res.StatusCode, string(body)))
 	}
 
 	sig := readAcceptanceSignals(body)
@@ -275,6 +303,7 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		"member", p.MemberID, "channel", rec.ChannelID, "model", p.Model,
 		"upstream_model", rec.UpstreamModel, "ok", ok, "completion_tokens", sig.completion,
 		"cap_tokens", capTokens, "elapsed_ms", elapsed.Milliseconds())
+	return true
 }
 
 func clipDetail(detail string) string {

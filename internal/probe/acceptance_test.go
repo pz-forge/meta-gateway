@@ -289,6 +289,52 @@ func TestAcceptanceServiceFailureRecordsNoCap(t *testing.T) {
 	}
 }
 
+// TestAcceptanceServiceSkipsUnrunnableMembers: a member the pin refused to
+// call (cooling down, switched off, no credential) or a call cut by our own
+// deadline says nothing about its output ceiling. No verdict may be stored and
+// the member must stay pending so the next sweep retries, instead of being
+// written off forever as "upstream error: pinned_upstream_cooling_down".
+func TestAcceptanceServiceSkipsUnrunnableMembers(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"cooling down", &proxy.PinFailure{Code: "pinned_upstream_cooling_down"}},
+		{"channel disabled", &proxy.PinFailure{Code: "pinned_upstream_channel_disabled"}},
+		{"no credential", &proxy.PinFailure{Code: "pinned_upstream_no_credential"}},
+		{"deadline", context.DeadlineExceeded},
+		{"canceled", context.Canceled},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, pending := acceptanceFixture(t)
+			relayFake := &acceptanceRelay{err: tc.err}
+			svc := NewAcceptanceService(db, relayFake, nil)
+
+			if n := svc.RunPending(context.Background(), 10); n != 0 {
+				t.Fatalf("checked = %d, want 0 verdicts recorded", n)
+			}
+			if relayFake.calls != 1 {
+				t.Fatalf("relay calls = %d, want 1", relayFake.calls)
+			}
+			verdict, err := db.OutputAcceptance.Get(pending.MemberID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verdict != nil {
+				t.Fatalf("unrunnable member recorded verdict %+v, want none", verdict)
+			}
+			rows, err := db.OutputAcceptance.Pending(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].MemberID != pending.MemberID {
+				t.Fatalf("pending after skip = %+v, want member %d still pending", rows, pending.MemberID)
+			}
+		})
+	}
+}
+
 // TestAcceptanceServiceRunStopsOnCancel ensures the background loop returns
 // promptly when the app shuts down.
 func TestAcceptanceServiceRunStopsOnCancel(t *testing.T) {
