@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -257,21 +258,30 @@ func TestAcceptanceServiceStopPassesAndNoCap(t *testing.T) {
 	}
 }
 
-// TestAcceptanceServiceFailureRecordsNoCap: an unreachable member is recorded
-// as failed so it does not spin in the sweep forever, but no ceiling is
-// invented from an error.
-func TestAcceptanceServiceFailureRecordsNoCap(t *testing.T) {
+// TestAcceptanceServicePermanentStatusSettlesFailure: a deterministic upstream
+// rejection (403 model_access_denied) says nothing about the output ceiling,
+// and retrying it is pointless. The verdict settles as failed, no ceiling is
+// invented from the error, and the member leaves the sweep.
+func TestAcceptanceServicePermanentStatusSettlesFailure(t *testing.T) {
 	db, pending := acceptanceFixture(t)
-	relayFake := &acceptanceRelay{status: 502, body: `{"error":"bad gateway"}`}
+	relayFake := &acceptanceRelay{
+		status: 403,
+		body:   `{"error":{"code":"model_access_denied","message":"not allowed"}}`,
+	}
 	svc := NewAcceptanceService(db, relayFake, nil)
-	svc.RunPending(context.Background(), 10)
+	if n := svc.RunPending(context.Background(), 10); n != 1 {
+		t.Fatalf("checked = %d, want 1", n)
+	}
 
 	verdict, err := db.OutputAcceptance.Get(pending.MemberID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verdict == nil || verdict.OK || verdict.CapTokens != 0 || !strings.Contains(verdict.Detail, "502") {
+	if verdict == nil || verdict.OK || verdict.CapTokens != 0 || !strings.Contains(verdict.Detail, "403") {
 		t.Fatalf("verdict = %+v, want ok=false cap=0 with status detail", verdict)
+	}
+	if verdict.NextRetryAt != "" {
+		t.Fatalf("permanent failure must not schedule a retry: %+v", verdict)
 	}
 	caps, err := db.ChannelOutputCap.List()
 	if err != nil {
@@ -285,7 +295,216 @@ func TestAcceptanceServiceFailureRecordsNoCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(pendingAfter) != 0 {
-		t.Fatalf("failed member still pending: %+v", pendingAfter)
+		t.Fatalf("permanently failed member still pending: %+v", pendingAfter)
+	}
+}
+
+// TestAcceptanceServiceTransientStatusRetries: a 429 or a 5xx is a transient
+// upstream condition, not a statement about the member's output ceiling. The
+// attempt is recorded with a backoff deadline and the member re-enters Pending
+// once the deadline passes -- one blip must never pin a permanent failed
+// verdict (prod: members 927/928 on channel 32 were poisoned by a single
+// "500 Model service temporarily unavailable").
+func TestAcceptanceServiceTransientStatusRetries(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"rate limited", 429, `{"error":"too many requests"}`},
+		{"upstream 500", 500, `{"error":"Model service temporarily unavailable"}`},
+		{"bad gateway", 502, `{"error":"bad gateway"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, pending := acceptanceFixture(t)
+			relayFake := &acceptanceRelay{status: tc.status, body: tc.body}
+			svc := NewAcceptanceService(db, relayFake, nil)
+			if n := svc.RunPending(context.Background(), 10); n != 1 {
+				t.Fatalf("checked = %d, want 1", n)
+			}
+
+			verdict, err := db.OutputAcceptance.Get(pending.MemberID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verdict == nil || verdict.OK {
+				t.Fatalf("verdict = %+v, want a failed attempt", verdict)
+			}
+			if verdict.Attempts != 1 {
+				t.Fatalf("attempts = %d, want 1", verdict.Attempts)
+			}
+			if verdict.NextRetryAt == "" {
+				t.Fatal("transient failure must schedule a retry")
+			}
+			deadline, err := time.Parse(time.RFC3339, verdict.NextRetryAt)
+			if err != nil {
+				t.Fatalf("retry deadline %q: %v", verdict.NextRetryAt, err)
+			}
+			if !deadline.After(time.Now().UTC()) {
+				t.Fatalf("retry deadline %s is not in the future", verdict.NextRetryAt)
+			}
+			if !strings.Contains(verdict.Detail, "transient") {
+				t.Fatalf("detail = %q, want the transient nature spelled out", verdict.Detail)
+			}
+			caps, err := db.ChannelOutputCap.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(caps) != 0 {
+				t.Fatalf("transient error must not learn a cap: %+v", caps)
+			}
+
+			// Inside the backoff window the member is not queued again.
+			rows, err := db.OutputAcceptance.Pending(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 0 {
+				t.Fatalf("member retried before its deadline: %+v", rows)
+			}
+
+			// Once the deadline passes the member is queued again, carrying
+			// the attempt count so the next failure backs off further.
+			if _, err := db.Exec(`UPDATE member_output_acceptance SET next_retry_at = ? WHERE member_id = ?`,
+				time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), pending.MemberID); err != nil {
+				t.Fatal(err)
+			}
+			rows, err = db.OutputAcceptance.Pending(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].MemberID != pending.MemberID || rows[0].Attempts != 1 {
+				t.Fatalf("pending after backoff = %+v, want member %d with 1 attempt", rows, pending.MemberID)
+			}
+
+			// A healthy answer on the retry settles the verdict for good.
+			relayFake.status = 200
+			relayFake.body = `{"choices":[{"message":{"content":"whole essay"},"finish_reason":"stop"}],"usage":{"completion_tokens":700}}`
+			if n := svc.RunPending(context.Background(), 10); n != 1 {
+				t.Fatalf("retry sweep checked = %d, want 1", n)
+			}
+			verdict, err = db.OutputAcceptance.Get(pending.MemberID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verdict == nil || !verdict.OK || verdict.NextRetryAt != "" {
+				t.Fatalf("verdict after retry = %+v, want ok=true with no retry pending", verdict)
+			}
+			if rows, err := db.OutputAcceptance.Pending(10); err != nil {
+				t.Fatal(err)
+			} else if len(rows) != 0 {
+				t.Fatalf("member still pending after passing retry: %+v", rows)
+			}
+		})
+	}
+}
+
+// TestAcceptanceServiceNetworkErrorRetries: a transport error (connection
+// refused, EOF after retries) is transient too. It must schedule a retry
+// instead of writing a permanent verdict.
+func TestAcceptanceServiceNetworkErrorRetries(t *testing.T) {
+	db, pending := acceptanceFixture(t)
+	relayFake := &acceptanceRelay{err: errors.New("dial tcp 10.0.0.7:443: connect: connection refused")}
+	svc := NewAcceptanceService(db, relayFake, nil)
+	if n := svc.RunPending(context.Background(), 10); n != 1 {
+		t.Fatalf("checked = %d, want 1", n)
+	}
+	verdict, err := db.OutputAcceptance.Get(pending.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict == nil || verdict.OK || verdict.Attempts != 1 || verdict.NextRetryAt == "" {
+		t.Fatalf("verdict = %+v, want a scheduled retry after a network error", verdict)
+	}
+	if rows, err := db.OutputAcceptance.Pending(10); err != nil {
+		t.Fatal(err)
+	} else if len(rows) != 0 {
+		t.Fatalf("member retried before its deadline: %+v", rows)
+	}
+}
+
+// TestAcceptanceServiceGivesUpAfterRetryBudget: the retry budget is bounded, so
+// an upstream that stays broken settles as a permanent failure instead of
+// spinning in the sweep forever.
+func TestAcceptanceServiceGivesUpAfterRetryBudget(t *testing.T) {
+	db, pending := acceptanceFixture(t)
+	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+		MemberID:    pending.MemberID,
+		ChannelID:   pending.ChannelID,
+		RouteID:     pending.RouteID,
+		Model:       pending.Model,
+		OK:          false,
+		Detail:      "upstream status 502: bad gateway (transient, retry 4/5 in 54m0s)",
+		Attempts:    AcceptanceMaxAttempts - 1,
+		NextRetryAt: time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Attempts != AcceptanceMaxAttempts-1 {
+		t.Fatalf("pending = %+v, want member %d with %d attempts", rows, pending.MemberID, AcceptanceMaxAttempts-1)
+	}
+
+	relayFake := &acceptanceRelay{status: 503, body: `{"error":"unavailable"}`}
+	svc := NewAcceptanceService(db, relayFake, nil)
+	if n := svc.RunPending(context.Background(), 10); n != 1 {
+		t.Fatalf("checked = %d, want 1", n)
+	}
+
+	verdict, err := db.OutputAcceptance.Get(pending.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict == nil || verdict.OK {
+		t.Fatalf("verdict = %+v, want failed", verdict)
+	}
+	if verdict.Attempts != AcceptanceMaxAttempts {
+		t.Fatalf("attempts = %d, want %d", verdict.Attempts, AcceptanceMaxAttempts)
+	}
+	if verdict.NextRetryAt != "" {
+		t.Fatalf("retry budget spent but still retrying: %+v", verdict)
+	}
+	if !strings.Contains(verdict.Detail, "gave up") {
+		t.Fatalf("detail = %q, want the exhausted budget explained", verdict.Detail)
+	}
+	if rows, err := db.OutputAcceptance.Pending(10); err != nil {
+		t.Fatal(err)
+	} else if len(rows) != 0 {
+		t.Fatalf("member still pending after giving up: %+v", rows)
+	}
+}
+
+func TestAcceptanceRetryBackoff(t *testing.T) {
+	cases := []struct {
+		attempts int
+		want     time.Duration
+	}{
+		{0, 2 * time.Minute},
+		{1, 2 * time.Minute},
+		{2, 6 * time.Minute},
+		{3, 18 * time.Minute},
+		{4, 54 * time.Minute},
+		{5, time.Hour},
+		{9, time.Hour},
+	}
+	for _, tc := range cases {
+		if got := acceptanceRetryDelay(tc.attempts); got != tc.want {
+			t.Fatalf("acceptanceRetryDelay(%d) = %s, want %s", tc.attempts, got, tc.want)
+		}
+	}
+	for _, code := range []int{408, 409, 425, 429, 500, 502, 503, 599} {
+		if !acceptanceRetryableStatus(code) {
+			t.Fatalf("status %d should be retryable", code)
+		}
+	}
+	for _, code := range []int{200, 400, 401, 403, 404, 422} {
+		if acceptanceRetryableStatus(code) {
+			t.Fatalf("status %d should settle immediately", code)
+		}
 	}
 }
 

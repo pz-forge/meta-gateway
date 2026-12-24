@@ -46,6 +46,17 @@ const (
 	// budget just means the model used the room it was given; below that it
 	// was silently capped.
 	acceptanceCapMargin = 0.9
+	// AcceptanceMaxAttempts is how many transient failures (429, 5xx, network)
+	// a member may collect before its verdict settles as a permanent failure.
+	// A budget is needed: without one a genuinely dead upstream would be
+	// retried forever and keep occupying sweep slots.
+	AcceptanceMaxAttempts = 5
+	// AcceptanceRetryBase and AcceptanceRetryCap bound the exponential backoff
+	// between retries: 2m, 6m, 18m, 54m (capped at 1h). A 429 that clears
+	// after a rate-limit window is picked up again within minutes instead of
+	// being forgotten for good.
+	AcceptanceRetryBase = 2 * time.Minute
+	AcceptanceRetryCap  = time.Hour
 )
 
 // acceptancePrompt asks for unambiguous long-form output. A short prompt
@@ -127,6 +138,38 @@ func acceptanceUnverifiable(err error) bool {
 		return true
 	}
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+// acceptanceRetryableStatus reports whether an upstream HTTP status is
+// transient. 429 (rate limited or quota refreshed later), 408/409/425
+// (concurrency and request races, common on shared relay pools) and every 5xx
+// say nothing about the channel's output ceiling, so pinning a permanent
+// failed verdict on them is wrong.
+func acceptanceRetryableStatus(code int) bool {
+	switch code {
+	case 408, 409, 425, 429:
+		return true
+	}
+	return code >= 500 && code <= 599
+}
+
+// acceptanceRetryDelay is the backoff after the given number of failed attempts
+// (1-based): base, base*3, base*9, ... capped at AcceptanceRetryCap.
+func acceptanceRetryDelay(attempts int) time.Duration {
+	if attempts < 1 {
+		attempts = 1
+	}
+	d := AcceptanceRetryBase
+	for i := 1; i < attempts; i++ {
+		d *= 3
+		if d >= AcceptanceRetryCap {
+			return AcceptanceRetryCap
+		}
+	}
+	if d > AcceptanceRetryCap {
+		return AcceptanceRetryCap
+	}
+	return d
 }
 
 // acceptanceSignals is what a response body tells us about truncation.
@@ -218,12 +261,45 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 	}
 	fail := func(detail string) bool {
 		rec.OK = false
+		rec.Attempts = p.Attempts
+		rec.NextRetryAt = ""
 		rec.Detail = clipDetail(detail)
 		if err := s.db.OutputAcceptance.Record(rec); err != nil {
 			s.logger.Warn("acceptance: record verdict", "member", p.MemberID, "error", err)
 		}
 		s.logger.Info("acceptance: member failed", "member", p.MemberID, "channel", rec.ChannelID,
 			"model", p.Model, "detail", rec.Detail)
+		return true
+	}
+	// retry handles a transient failure. While the attempt budget lasts it
+	// records the attempt plus a backoff deadline, so the member re-enters
+	// Pending when the deadline passes instead of being pinned as permanently
+	// failed by one 429 or one 500. Once the budget is spent the failure
+	// settles, so a genuinely broken upstream stops consuming sweep slots.
+	retry := func(detail string) bool {
+		attempts := p.Attempts + 1
+		rec.OK = false
+		rec.Attempts = attempts
+		if attempts >= AcceptanceMaxAttempts {
+			rec.NextRetryAt = ""
+			rec.Detail = clipDetail(fmt.Sprintf("%s (gave up after %d attempts)", detail, attempts))
+			if err := s.db.OutputAcceptance.Record(rec); err != nil {
+				s.logger.Warn("acceptance: record verdict", "member", p.MemberID, "error", err)
+			}
+			s.logger.Info("acceptance: member failed after transient retries", "member", p.MemberID,
+				"channel", rec.ChannelID, "model", p.Model, "attempts", attempts, "detail", rec.Detail)
+			return true
+		}
+		delay := acceptanceRetryDelay(attempts)
+		rec.NextRetryAt = time.Now().UTC().Add(delay).Format(time.RFC3339)
+		rec.Detail = clipDetail(fmt.Sprintf("%s (transient, retry %d/%d in %s)",
+			detail, attempts, AcceptanceMaxAttempts, delay))
+		if err := s.db.OutputAcceptance.Record(rec); err != nil {
+			s.logger.Warn("acceptance: record retry", "member", p.MemberID, "error", err)
+		}
+		s.logger.Info("acceptance: transient failure, will retry", "member", p.MemberID,
+			"channel", rec.ChannelID, "model", p.Model, "attempts", attempts,
+			"retry_in", delay.String(), "detail", clipDetail(detail))
 		return true
 	}
 
@@ -264,7 +340,7 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		rec.UpstreamModel = meta.UpstreamModel
 	}
 	if res == nil {
-		return fail("empty result from proxy")
+		return retry("empty result from proxy")
 	}
 	var body []byte
 	if res.Body != nil {
@@ -282,10 +358,14 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 				"member", p.MemberID, "channel", p.ChannelID, "model", p.Model, "code", code, "error", res.Err)
 			return false
 		}
-		return fail("upstream error: " + res.Err.Error())
+		return retry("upstream error: " + res.Err.Error())
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fail(fmt.Sprintf("upstream status %d: %s", res.StatusCode, string(body)))
+		detail := fmt.Sprintf("upstream status %d: %s", res.StatusCode, string(body))
+		if acceptanceRetryableStatus(res.StatusCode) {
+			return retry(detail)
+		}
+		return fail(detail)
 	}
 
 	sig := readAcceptanceSignals(body)
@@ -294,6 +374,10 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 	rec.CompletionTokens = sig.completion
 	rec.CapTokens = capTokens
 	rec.Detail = clipDetail(detail)
+	// A settled verdict (pass, silent cap, or empty reply) clears any pending
+	// retry and keeps the attempt count for auditability.
+	rec.Attempts = p.Attempts
+	rec.NextRetryAt = ""
 	if err := s.db.OutputAcceptance.Record(rec); err != nil {
 		s.logger.Warn("acceptance: record verdict", "member", p.MemberID, "error", err)
 	}

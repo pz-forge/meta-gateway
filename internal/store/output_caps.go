@@ -120,15 +120,23 @@ type MemberOutputAcceptance struct {
 	CapTokens        int    `json:"cap_tokens"`
 	Detail           string `json:"detail"`
 	CheckedAt        string `json:"checked_at"`
+	// Attempts counts consecutive transient failures (429, 5xx, network).
+	// NextRetryAt is set while the member waits for its next retry; an empty
+	// value means the verdict is settled (passed, capped, or permanently
+	// failed) and the member leaves the pending set for good.
+	Attempts    int    `json:"attempts"`
+	NextRetryAt string `json:"next_retry_at"`
 }
 
 // PendingAcceptanceMember is a newly added enabled route member that has not
-// received a long-output acceptance run yet.
+// received a long-output acceptance run yet, or whose last run failed for a
+// transient reason and whose backoff has elapsed.
 type PendingAcceptanceMember struct {
 	MemberID  int64  `json:"member_id"`
 	ChannelID int64  `json:"channel_id"`
 	RouteID   int64  `json:"route_id"`
 	Model     string `json:"model"`
+	Attempts  int    `json:"attempts"`
 }
 
 // OutputAcceptanceStore persists per-member acceptance verdicts.
@@ -148,8 +156,8 @@ func (s *OutputAcceptanceStore) Record(m *MemberOutputAcceptance) error {
 		ok = 1
 	}
 	_, err := s.db.Exec(`INSERT INTO member_output_acceptance
-		(member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at, attempts, next_retry_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(member_id) DO UPDATE SET
 			channel_id = excluded.channel_id,
 			route_id = excluded.route_id,
@@ -159,8 +167,10 @@ func (s *OutputAcceptanceStore) Record(m *MemberOutputAcceptance) error {
 			completion_tokens = excluded.completion_tokens,
 			cap_tokens = excluded.cap_tokens,
 			detail = excluded.detail,
-			checked_at = excluded.checked_at`,
-		m.MemberID, m.ChannelID, m.RouteID, m.Model, m.UpstreamModel, ok, m.CompletionTokens, m.CapTokens, m.Detail, checked)
+			checked_at = excluded.checked_at,
+			attempts = excluded.attempts,
+			next_retry_at = excluded.next_retry_at`,
+		m.MemberID, m.ChannelID, m.RouteID, m.Model, m.UpstreamModel, ok, m.CompletionTokens, m.CapTokens, m.Detail, checked, m.Attempts, m.NextRetryAt)
 	if err != nil {
 		return fmt.Errorf("output acceptance record: %w", err)
 	}
@@ -169,11 +179,11 @@ func (s *OutputAcceptanceStore) Record(m *MemberOutputAcceptance) error {
 
 // Get returns one member's verdict, or (nil, nil) when it has no record.
 func (s *OutputAcceptanceStore) Get(memberID int64) (*MemberOutputAcceptance, error) {
-	row := s.db.QueryRow(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at
+	row := s.db.QueryRow(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at, attempts, next_retry_at
 		FROM member_output_acceptance WHERE member_id = ?`, memberID)
 	var m MemberOutputAcceptance
 	var ok int
-	if err := row.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt); err != nil {
+	if err := row.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt, &m.Attempts, &m.NextRetryAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -228,7 +238,7 @@ func (s *OutputAcceptanceStore) PurgeOrphans() (int64, error) {
 
 // List returns every acceptance verdict, newest check first.
 func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
-	rows, err := s.db.Query(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at
+	rows, err := s.db.Query(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at, attempts, next_retry_at
 		FROM member_output_acceptance ORDER BY checked_at DESC, member_id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("output acceptance list: %w", err)
@@ -238,7 +248,7 @@ func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 	for rows.Next() {
 		var m MemberOutputAcceptance
 		var ok int
-		if err := rows.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt); err != nil {
+		if err := rows.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt, &m.Attempts, &m.NextRetryAt); err != nil {
 			return nil, fmt.Errorf("output acceptance list scan: %w", err)
 		}
 		m.OK = ok != 0
@@ -247,25 +257,31 @@ func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 	return out, rows.Err()
 }
 
-// Pending returns newly added enabled route members that still have no
-// acceptance verdict. Channels opted out of probes are skipped, and disabled
-// routes/members are ignored so the sweep only spends tokens on live members.
-// Members still cooling down and channels that are switched off are also
-// skipped: the sweep would only burn a batch slot on a row that cannot be
-// called, starving the live members queued behind it. Wildcard routes
-// (model_pattern with * or ?) are skipped as well: there is no single concrete
-// model to ask an upstream for, so probing the literal pattern can only come
-// back 4xx and pin a permanent failed verdict on a perfectly healthy member.
+// Pending returns enabled route members that still need a long-output
+// acceptance run: members with no verdict yet, plus members whose last run
+// failed for a transient reason and whose backoff deadline has passed. A
+// transient failure (429, 5xx, network) must not remove a healthy member from
+// the sweep forever, so it is retried instead of being settled. Channels opted
+// out of probes are skipped, and disabled routes/members are ignored so the
+// sweep only spends tokens on live members. Members still cooling down and
+// channels that are switched off are also skipped: the sweep would only burn a
+// batch slot on a row that cannot be called, starving the live members queued
+// behind it. Wildcard routes (model_pattern with * or ?) are skipped as well:
+// there is no single concrete model to ask an upstream for, so probing the
+// literal pattern can only come back 4xx and pin a permanent failed verdict on
+// a perfectly healthy member.
 func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, error) {
 	if limit <= 0 {
 		limit = 2
 	}
-	rows, err := s.db.Query(`SELECT rm.id, rm.route_id, rm.channel_id, r.model_pattern
+	rows, err := s.db.Query(`SELECT rm.id, rm.route_id, rm.channel_id, r.model_pattern, COALESCE(a.attempts, 0)
 		FROM route_members rm
 		JOIN routes r ON r.id = rm.route_id
 		JOIN channels c ON c.id = rm.channel_id
 		LEFT JOIN member_output_acceptance a ON a.member_id = rm.id
-		WHERE a.member_id IS NULL
+		WHERE (a.member_id IS NULL
+		       OR (trim(a.next_retry_at) <> ''
+		           AND julianday(a.next_retry_at) <= julianday('now')))
 		  AND rm.enabled = 1
 		  AND r.enabled = 1
 		  AND trim(r.model_pattern) <> ''
@@ -284,7 +300,7 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 	out := []PendingAcceptanceMember{}
 	for rows.Next() {
 		var p PendingAcceptanceMember
-		if err := rows.Scan(&p.MemberID, &p.RouteID, &p.ChannelID, &p.Model); err != nil {
+		if err := rows.Scan(&p.MemberID, &p.RouteID, &p.ChannelID, &p.Model, &p.Attempts); err != nil {
 			return nil, fmt.Errorf("output acceptance pending scan: %w", err)
 		}
 		out = append(out, p)
