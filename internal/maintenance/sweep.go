@@ -174,6 +174,37 @@ func NewBalanceSweeperWithRetention(account BalanceAccount, db *store.DB, retent
 
 // Start launches the sweep loop; the first snapshot attempt happens ~30s
 // after boot when there is no history yet, then once every 24h.
+// balanceSweepInterval is the daily cadence for balance snapshots and the
+// retention pruners.
+const balanceSweepInterval = 24 * time.Hour
+
+// sweepDueAt reports whether the boot pass should run the sweep right away.
+// The 24h ticker starts over on every process start and this gateway is
+// restarted often (auto-updates), so a ticker alone can be starved: once one
+// sweep exists, a fresh boot skips the run and the next tick lands after the
+// next restart, leaving the retention pruners idle for days. Compare against
+// the persisted last run instead, and keep the original empty-history
+// bootstrap so the balance chart still gets a point without waiting a day.
+func (s *BalanceSweeper) sweepDueAt(ctx context.Context, now time.Time) bool {
+	if s.account != nil {
+		if points, err := s.account.BalanceHistory(ctx, 2); err == nil && len(points) == 0 {
+			return true
+		}
+	}
+	if s.db == nil {
+		return false
+	}
+	last, err := s.db.LatestJobRun("balance_sweep")
+	if err != nil || last == nil {
+		return true
+	}
+	started, err := time.Parse("2006-01-02 15:04:05", last.StartedAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(started) >= balanceSweepInterval
+}
+
 func (s *BalanceSweeper) Start() {
 	s.lifecycleMu.Lock()
 	if s.started || s.stopped {
@@ -186,7 +217,7 @@ func (s *BalanceSweeper) Start() {
 	s.lifecycleMu.Unlock()
 	go func() {
 		defer close(s.done)
-		ticker := time.NewTicker(24 * time.Hour)
+		ticker := time.NewTicker(balanceSweepInterval)
 		defer ticker.Stop()
 		if s.account == nil || s.db == nil {
 			return
@@ -198,7 +229,7 @@ func (s *BalanceSweeper) Start() {
 			return
 		case <-first.C:
 		}
-		if points, err := s.account.BalanceHistory(ctx, 2); err == nil && len(points) == 0 {
+		if s.sweepDueAt(ctx, time.Now()) {
 			s.run(ctx)
 		}
 		for {

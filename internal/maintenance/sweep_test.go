@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -81,4 +82,85 @@ func countRows(t *testing.T, db *store.DB, query string) int {
 		t.Fatal(err)
 	}
 	return value
+}
+
+// historyAccount returns a fixed balance history so sweepDueAt can be driven
+// through the "history exists" branch that fakeAccount never reaches.
+type historyAccount struct {
+	points []store.BalanceHistoryPoint
+	err    error
+}
+
+func (historyAccount) RecordBalanceHistory(context.Context) (int, error) { return 0, nil }
+func (a historyAccount) BalanceHistory(context.Context, int) ([]store.BalanceHistoryPoint, error) {
+	return a.points, a.err
+}
+func (historyAccount) PruneBalanceHistory(context.Context, int) (int, error) { return 0, nil }
+
+// TestBalanceSweeperSweepDueAt pins the boot decision. The 24h ticker resets on
+// every process start and this gateway restarts on every self-update, so the
+// persisted last run (not the empty-history shortcut alone) has to decide
+// whether the boot pass runs: without it a gateway with balance history would
+// skip pruning for days and let proxy_logs / probe tables grow without bound.
+func TestBalanceSweeperSweepDueAt(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	withHistory := []store.BalanceHistoryPoint{{}}
+
+	boot := func(account BalanceAccount) *BalanceSweeper {
+		return NewBalanceSweeperWithRetention(account, db, RetentionConfig{}, nil)
+	}
+	record := func(started time.Time) {
+		t.Helper()
+		if err := db.RecordJobRun("balance_sweep", started, time.Millisecond, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Empty history keeps the original bootstrap: sweep right after boot even
+	// when a recorded run is recent.
+	record(now.Add(-time.Hour))
+	if !boot(fakeAccount{}).sweepDueAt(ctx, now) {
+		t.Fatal("empty balance history should sweep at boot")
+	}
+
+	// With history present, a recent run suppresses the boot pass; a missing
+	// run (fresh job_runs table) or one older than the daily interval runs it.
+	fresh := boot(historyAccount{points: withHistory})
+	if fresh.sweepDueAt(ctx, now) {
+		t.Fatal("recent recorded run should not sweep on boot")
+	}
+	if _, err := db.Exec(`DELETE FROM job_runs`); err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.sweepDueAt(ctx, now) {
+		t.Fatal("missing run record should sweep on boot")
+	}
+	record(now.Add(-balanceSweepInterval + time.Second))
+	if fresh.sweepDueAt(ctx, now) {
+		t.Fatal("run 1s inside the interval should not sweep")
+	}
+	record(now.Add(-balanceSweepInterval))
+	if !fresh.sweepDueAt(ctx, now) {
+		t.Fatal("run exactly one interval old should sweep")
+	}
+
+	// A failed history read used to skip the boot pass outright; fall back to
+	// the persisted run so an unrelated chart query can't starve the pruners.
+	errAccount := boot(historyAccount{err: errors.New("history query failed")})
+	record(now.Add(-time.Hour))
+	if errAccount.sweepDueAt(ctx, now) {
+		t.Fatal("history error with a recent run should not sweep")
+	}
+	if _, err := db.Exec(`INSERT INTO job_runs(job, started_at, duration_ms, status, error, summary_json) VALUES('balance_sweep', 'not-a-time', 0, 'ok', '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if !errAccount.sweepDueAt(ctx, now) {
+		t.Fatal("unparseable run timestamp should sweep rather than skip")
+	}
 }

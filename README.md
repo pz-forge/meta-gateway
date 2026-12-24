@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 271 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 272 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.2 | **日维护 sweep 的启动判定改为看已持久化的上次运行时间**：`BalanceSweeper.Start()` 原本只有 `BalanceHistory(2)` 为空时才会在启动 30 秒后立刻跑一次，否则等 24 小时 ticker；ticker 每次进程重启都重置。本机按自更新节奏每 25–40 分钟就重启一次（生产 `job_runs` 里 179 次 `balance_sweep` 全是启动触发的），一旦 `balance_history` 有了数据（或历史查询报错），启动会跳过、ticker 又永远等不到 → 余额快照与全部保留期清理（`proxy_logs`/probe 等）静默停摆。现在 `sweepDueAt`：历史为空仍启动即跑（保留首启 bootstrap）；否则看 `LatestJobRun("balance_sweep")`，缺失、时间戳不可解析或距上次 ≥24h 就跑，近期跑过才跳过。新增 `TestBalanceSweeperSweepDueAt`（空历史、近期运行、缺记录、差 1 秒、恰好 24h、历史查询报错回退、坏时间戳）。 |
 | v4.193.1 | **上游分组容量饱和 429 按渠道级限流处理**：不带数字等待窗口的容量拒绝（生产 channel 38 的 `model_capacity_exceeded The upstream capacity for the current group is saturated.`、new-api 的 `api_limit` + 「当前分组上游负载已饱和，请稍后再试」）此前只能被 `retryHintFromText` 当作普通 429，只冷却命中的 member，failover 会继续打同一饱和分组下的兄弟 member、下一请求还会再挑同渠道。现在 `isCapacitySaturationError` 识别 `model_capacity_exceeded`、`capacity for the current group is saturated`、「当前分组上游负载已饱和」「分组上游负载已饱和」，走 `rateLimitedChannel` 渠道级冷却并跳过兄弟 member，不计连续失败、不自动禁用；普通 429（`Too Many Requests`、账号额度、模型过载等）口径不变。新增 `TestIsCapacitySaturationError`（10 用例）与 `TestCapacitySaturationCoolsWholeChannelAndSkipsSiblings`（生产英文 + new-api 中文两种 payload）。 |
 | v4.193.0 | **reasoning 单独上报时的输出计费补齐**：部分 OpenAI 兼容上游把思考/推理 token 报在 `completion_tokens_details.reasoning_tokens`（Responses 形为 `output_tokens_details.reasoning_tokens`）里、并把它加进 `total_tokens` 而不是 `completion_tokens`（如 prompt 32 / completion 9 / reasoning 110 / total 151）。`internal/usage` 之前完全不解析这两个字段，只按 `completion_tokens` 计费，这类上游的输出会被少算（9 而非 119）。现在 `Tokens` 记录 `ReasoningTokens`，并在 provider 自己的 `total_tokens == prompt_tokens + completion_tokens + reasoning_tokens`（int64 精确相等）时把 reasoning 合入 `CompletionTokens`；OpenAI 常规口径（reasoning 已计入 completion）、total 缺失、不一致或不带 reasoning 的样本（如生产实测的 +59/-7 上游 total 漂移）一律保持原拆分，绝不猜测。`mergeTokens` 同时保留 reasoning 计数；新增 `TestExtractSeparateReasoningTokens`（8 组表格：分开上报、已含在 completion、零值、total 不含 reasoning、缺 total、Responses 形、字符串数值、上游漂移）与两个 SSE 用例。 |
 | v4.192.0 | **告警投递错误脱敏：不再把 Telegram Bot Token / ServerChan Key / Bark、Webhook 地址里的凭证写进日志与 `alert_events.delivery_error`**。生产 `alert_events` 一条实测记录里，Telegram 连接被重置时 `*url.Error` 把完整请求 URL（`/bot<token>/sendMessage`）原样带进了 `delivery_error`，而该字段会存库并在控制台告警列表里显示；ServerChan 的 key 在路径、Bark 与 webhook 的凭证常在路径或 query，同样会中招。修复：新增 `redactDeliveryURL`/`redactURLTransportError`（`*url.Error` 只保留 scheme+host 与原错误原因，不丢诊断信息）、`maskDeliverySecrets`（兜底把已配置的 bot token、ServerChan key、SMTP 密码、Bark/Webhook/旧版 URL 原文替换为 `[redacted]`）；在 telegram / webhook / bark / serverchan 四路的 `NewRequest` 错误与 `client.Do` 错误处统一脱敏，`SendAlertResult` 落库的 reason 也再过一遍遮罩。新增 `internal/webhook/redaction_test.go`：模拟四通道 TCP reset，断言 reason 与日志都不含任何配置密钥、路径与 query，但保留通道名、主机与原因，且 4 通道各重试一次共 8 次请求；另含 `maskDeliverySecrets` 全字段与 `redactURLTransportError` 单测。生产上已泄露的那条 `delivery_error` 同步就地脱敏（含备份库文件）。 |
