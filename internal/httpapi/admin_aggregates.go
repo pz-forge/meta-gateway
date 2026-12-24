@@ -258,6 +258,10 @@ func (h *AdminHandler) createAggregate(w http.ResponseWriter, r *http.Request) {
 			// can only fail on channel-foreign-key races, and the clean
 			// state is "no aggregate at all".
 			_ = h.db.Route.Delete(routeID)
+			// The acceptance prober may have sampled one of the half-built
+			// members in the window before this rollback; drop any verdict it
+			// recorded so it cannot outlive the member it described.
+			h.purgeOutputAcceptanceOrphans()
 			writeStoreError(w, err)
 			return
 		}
@@ -393,6 +397,9 @@ func (h *AdminHandler) deleteAggregate(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 			return
 		}
+		// The route's members cascade away, but member_output_acceptance has no
+		// foreign key: without this the verdicts of the deleted members linger.
+		h.purgeOutputAcceptanceOrphans()
 	}
 	if !withRoute && existing.RouteID > 0 {
 		// The route stays behind as a plain alias; drop the auto-collect

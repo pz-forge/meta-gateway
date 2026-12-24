@@ -126,6 +126,69 @@ func TestAggregateModelEndToEnd(t *testing.T) {
 	}
 }
 
+// TestAggregateDeletePurgesAcceptanceVerdicts covers the orphan verdict leak
+// through the aggregate delete path: an aggregate is a route, and deleting it
+// removes its members, but member_output_acceptance has no foreign key, so the
+// verdicts keyed by the member ids would linger forever.
+func TestAggregateDeletePurgesAcceptanceVerdicts(t *testing.T) {
+	dataDir := t.TempDir()
+	db, _ := store.OpenTest(dataDir)
+	defer db.Close()
+	enc, _ := crypto.New("aggregate-test-master-key-32-char!")
+	cfg := &config.Config{AdminToken: "admin-test", MetricsToken: "metrics-test", BackupDir: filepath.Join(dataDir, "backups"), MaxAdminBodyBytes: 1 << 20, AuditRetentionDays: 90, AuditRetentionRows: 100000, ExchangeAllowSecretExport: true, OutboundAllowCIDRs: []string{"127.0.0.1/32"}, Cooldown: time.Second}
+	server := httptest.NewServer(httpapi.NewTestRouter(t, cfg, db, enc))
+	defer server.Close()
+
+	var site struct{ ID int64 }
+	json.Unmarshal(post(t, server.URL+"/admin/sites", map[string]any{"name": "s", "base_url": "https://api.example.com", "platform": "openai-compatible", "status": "enabled"}), &site)
+	var cred struct{ ID int64 }
+	json.Unmarshal(post(t, server.URL+"/admin/sites/"+itoa(site.ID)+"/credentials", map[string]any{"kind": "api_key", "secret": "sk-test", "status": "enabled"}), &cred)
+	var channel struct{ ID int64 }
+	json.Unmarshal(post(t, server.URL+"/admin/channels", map[string]any{"site_id": site.ID, "credential_id": cred.ID, "name": "ch", "base_url": "https://api.example.com", "type_hint": "openai-compatible", "status": "enabled", "models_csv": "glm-5.3"}), &channel)
+
+	var created struct {
+		ID      int64 `json:"id"`
+		RouteID int64 `json:"route_id"`
+	}
+	json.Unmarshal(post(t, server.URL+"/admin/model-aggregates", map[string]any{
+		"name":    "agg-purge",
+		"members": []map[string]any{{"model": "glm-5.3", "source_channel_ids": []int64{channel.ID}}},
+	}), &created)
+	if created.RouteID == 0 {
+		t.Fatal("aggregate create returned no route id")
+	}
+
+	// Record a verdict for one of the aggregate's members.
+	members, err := db.RouteMember.ListByRoute(created.RouteID)
+	if err != nil {
+		t.Fatalf("list aggregate members: %v", err)
+	}
+	if len(members) == 0 {
+		t.Fatal("aggregate route has no members")
+	}
+	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+		MemberID:         members[0].ID,
+		ChannelID:        channel.ID,
+		RouteID:          created.RouteID,
+		Model:            "glm-5.3",
+		OK:               true,
+		CompletionTokens: 4096,
+	}); err != nil {
+		t.Fatalf("seed verdict: %v", err)
+	}
+
+	// Deleting the aggregate drops the route and its members; the verdict must
+	// not outlive them.
+	deleteStatus(t, fmt.Sprintf("%s/admin/model-aggregates/%d", server.URL, created.ID))
+	rows, err := db.OutputAcceptance.List()
+	if err != nil {
+		t.Fatalf("list verdicts: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("orphan verdicts after aggregate delete = %d, want 0", len(rows))
+	}
+}
+
 // TestAggregateKeepRoute keeps the route when with_route=false: the alias
 // survives as a plain route the operator can keep editing.
 func TestAggregateKeepRoute(t *testing.T) {
