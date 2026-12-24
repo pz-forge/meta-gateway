@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 245 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 246 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.172.0 | **上游静默截断检测与自动避让（修「对话会断」）**：部分上游对某个模型有自己更小的输出上限，客户端没设上限（或设得更大）时仍以 `finish_reason=length` 提前收尾（如 3 号渠道的 `deepseek-v4.1-flash` 恒停在 909 tokens），此前 200 被记为健康，路由继续把后续对话送过去；新增 `proxy.newPrematureTruncationBody` 包裹向下游输出的响应体，扫描 SSE/JSON 的 `finish_reason=length` / `stop_reason=max_tokens` / `max_output_tokens` / `finishReason=MAX_TOKENS` 并用 usage 的 `completion_tokens`/`output_tokens` 判断是否短于客户端预算（显式上限且用量缺失时保守不动作），命中后把该 member 冷却 5 分钟（`premature_truncation`）并 `StickyStore.Unbind` 解开会话粘滞，下一轮自动换到能完整输出的成员；测试补 `TestPrematureTruncation*`、`TestNormalStopDoesNotCoolServingMember`、`TestStickyStoreUnbind`。 |
 | v4.171.0 | **SSE 读取单行上限（内存 DoS 加固）**：`sse_stream.go` / `gemini_stream.go` 的 `ReadString('\n')` 与 `hook_stream.go` 的 `ReadBytes('\n')` 都没有单行上限，上游流若长时间不换行（异常或恶意）会持续累积内存直到 OOM；新增 `adapters.ReadSSELine`（`ReadSlice` 循环 + `MaxSSELineBytes = 1MiB`，返回已读字节 + `ErrSSELineTooLong`），转换适配器超限直接报错中断，插件事件钩子按原语义转为 oversized 原样透传；测试补 `TestReadSSELineBounded`、`TestSSEFrameReaderRejectsOversizedLine`、`TestGeminiStreamRejectsOversizedLine`、`TestReadSSEFrameBoundsSingleLongLine`。 |
 | v4.170.0 | **发现收缩保护跨重启持久化**：`shrinkStreak` 原为内存 map，每次部署重启清零——震荡渠道（如曾刷出千条变更的 50 号）在重启后第一轮若返回截断模型表会直接覆盖旧快照（保护退化）；新增迁移 173 `discovery_shrink_streaks` 表 + `DiscoveredModelStore.ShrinkStreak/SetShrinkStreak`，`nextShrinkStreak` 首次从库续接、`resetShrinkStreak` 清零删除；测试补 `TestShrinkStreakPersistence`、`TestShrinkGuardSurvivesRestart`。 |
 | v4.169.0 | **go.mod 工具链对齐到 1.26.12**：CI 通过 `go-version-file: go.mod` 固定在 1.26.4，而发布镜像 `golang:1.26-alpine` 已漂移到 1.26.12——测试环境落后 8 个补丁版本（含标准库安全修复），CI 既测不到新工具链行为也会漏掉旧 stdlib 漏洞；`go 1.26.12` 让本地容器、CI 与发布镜像三者一致。 |

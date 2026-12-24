@@ -1244,6 +1244,23 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				result.Body = &gateBoundBody{ReadCloser: body, release: func() { s.gate.Release(candidate.Channel.ID, gateGen) }}
 				gateHeld = false
 			}
+			// A 2xx can still be silently clipped: some upstreams enforce an
+			// output ceiling of their own and stop with finish_reason=length
+			// while the client left output unbounded (or asked for more tokens
+			// than were delivered). Watch the body the client receives and,
+			// once it ends, cool the member that capped it and drop any sticky
+			// binding to its channel so the next turn routes to a member that
+			// returns the whole answer. Probes never trigger this bookkeeping.
+			if result.Body != nil && !req.Probe && !req.Diagnostic {
+				requested := requestMaxOutputTokens(req.Body)
+				result.Body = newPrematureTruncationBody(result.Body, requested, func(completion int) {
+					log.Printf("proxy: premature output truncation request_id=%s channel_id=%d member_id=%d model=%s upstream_model=%s completion_tokens=%d requested_max_tokens=%d; cooling member for %s", req.RequestID, candidate.Channel.ID, candidate.Member.ID, req.Model, effectiveModel, completion, requested, prematureTruncationCooldown)
+					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, prematureTruncationCooldown, "premature_truncation", false)
+					if stickyStore != nil && sessionKey != "" {
+						stickyStore.Unbind(sessionKey, candidate.Channel.ID)
+					}
+				})
+			}
 			if req.UpstreamURLActual != "" {
 				// Echo the endpoint that served the request. Without it a client
 				// calling a custom path cannot tell which upstream answered once a

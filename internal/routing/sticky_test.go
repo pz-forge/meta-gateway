@@ -243,6 +243,33 @@ func TestSelectStickyWithoutStoreIsNormal(t *testing.T) {
 	}
 }
 
+func TestStickyStoreUnbind(t *testing.T) {
+	now := time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC)
+	store := NewStickyStore(time.Minute, fakeClock{now: now})
+	store.Bind("sess-1", 42, now)
+
+	if store.Unbind("", 42) || store.Unbind("sess-1", 0) {
+		t.Fatal("empty key or channel must not unbind")
+	}
+	// A stale channel ID (the session already failed over elsewhere) must not
+	// drop the newer binding.
+	if store.Unbind("sess-1", 7) {
+		t.Fatal("mismatched channel must not unbind")
+	}
+	if ch, ok := store.Lookup("sess-1", now); !ok || ch != 42 {
+		t.Fatalf("binding must survive mismatched unbind, got %d ok=%v", ch, ok)
+	}
+	if !store.Unbind("sess-1", 42) {
+		t.Fatal("matching unbind must report removal")
+	}
+	if _, ok := store.Lookup("sess-1", now); ok {
+		t.Fatal("binding must be gone after unbind")
+	}
+	if store.Unbind("sess-1", 42) {
+		t.Fatal("second unbind must be a no-op")
+	}
+}
+
 func TestExplainWithSessionAnnotates(t *testing.T) {
 	now := time.Date(2026, 7, 14, 0, 0, 0, 0, time.UTC)
 	repo := fakeRepo{route: &domain.Route{ID: 1}, candidates: []domain.RoutingCandidate{

@@ -137,6 +137,27 @@ func (s *StickyStore) Refresh(key string, channelID int64, now time.Time) bool {
 	return true
 }
 
+// Unbind drops the affinity for a session key when the stored binding still
+// points at channelID, reporting whether an entry was removed. It is used when
+// a request succeeded but the response was silently clipped by the upstream
+// (a length stop short of the client's output budget): the next turn must be
+// free to route to a channel that can deliver the whole answer instead of
+// staying pinned to the capping one. A concurrent failover that already
+// rebound the session elsewhere is left alone.
+func (s *StickyStore) Unbind(key string, channelID int64) bool {
+	if key == "" || channelID <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[key]
+	if !ok || entry.ChannelID != channelID {
+		return false
+	}
+	delete(s.entries, key)
+	return true
+}
+
 // RecordHit counts a sticky hit; RecordEscape counts a bound session that had
 // to fail over (the bound channel was unavailable).
 func (s *StickyStore) RecordHit()    { s.hits.Add(1) }
