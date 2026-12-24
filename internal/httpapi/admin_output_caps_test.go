@@ -160,6 +160,98 @@ func TestAdminOutputAcceptanceListPendingAndRecheck(t *testing.T) {
 	}
 }
 
+// TestAdminOutputAcceptanceFilterAndLimit covers the console panel's narrow
+// query: ?ok=0&limit=20 asks the server for only the failing tail instead of
+// shipping every verdict (1k+ members ≈ 280KB per poll). count/failed stay
+// global totals so the summary line does not change with the filter, and
+// malformed params are a 400 rather than silently ignored.
+func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
+	base, _, db := setupServer(t, "http://127.0.0.1:1")
+	ch, err := db.Channel.Create(&domain.Channel{Name: "acc-filter-ch", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := db.Route.Create(&domain.Route{ModelPattern: "acc-filter-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members []int64
+	for i := 0; i < 3; i++ {
+		m, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: ch, GroupName: "g" + strconv.Itoa(i), Weight: 10, Priority: 5, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		members = append(members, m)
+	}
+	record := func(member int64, ok bool, detail string) {
+		t.Helper()
+		if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+			MemberID: member, ChannelID: ch, RouteID: route, Model: "acc-filter-model",
+			OK: ok, CompletionTokens: 2048, Detail: detail,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(members[0], false, "silent output cap")
+	record(members[1], true, "budget spent")
+	record(members[2], true, "budget spent")
+
+	type listBody struct {
+		Items  []store.MemberOutputAcceptance `json:"items"`
+		Count  int                            `json:"count"`
+		Failed int                            `json:"failed"`
+	}
+	get := func(path string) (int, listBody) {
+		t.Helper()
+		status, payload := adminJSONBody(t, base, "admin-secret", http.MethodGet, path, nil)
+		var body listBody
+		if status == http.StatusOK {
+			if err := json.Unmarshal(payload, &body); err != nil {
+				t.Fatalf("decode %s: %v (%s)", path, err, payload)
+			}
+		}
+		return status, body
+	}
+
+	// Panel query: one failing row, global totals intact.
+	status, body := get("/admin/output-acceptance?ok=0&limit=20")
+	if status != http.StatusOK {
+		t.Fatalf("filtered status = %d", status)
+	}
+	if body.Count != 3 || body.Failed != 1 || len(body.Items) != 1 || body.Items[0].MemberID != members[0] {
+		t.Fatalf("failing filter = %+v, want 1 row member %d with count=3 failed=1", body, members[0])
+	}
+
+	// Passing filter honours limit and newest-first ordering (member 3 ties on
+	// checked_at, so the member_id DESC tiebreak keeps it deterministic).
+	status, body = get("/admin/output-acceptance?ok=1&limit=1")
+	if status != http.StatusOK || body.Count != 3 || body.Failed != 1 || len(body.Items) != 1 || body.Items[0].MemberID != members[2] {
+		t.Fatalf("passing filter+limit = status %d body %+v, want member %d only", status, body, members[2])
+	}
+	if status, body = get("/admin/output-acceptance?ok=true"); status != http.StatusOK || len(body.Items) != 2 {
+		t.Fatalf("ok=true = status %d items %d, want 2", status, len(body.Items))
+	}
+
+	// No params keeps the old full-list response for existing scripts.
+	if status, body = get("/admin/output-acceptance"); status != http.StatusOK || len(body.Items) != 3 {
+		t.Fatalf("unfiltered = status %d items %d, want 3", status, len(body.Items))
+	}
+	// Over-large limit is capped, not rejected.
+	if status, body = get("/admin/output-acceptance?limit=9999"); status != http.StatusOK || len(body.Items) != 3 {
+		t.Fatalf("capped limit = status %d items %d, want 3", status, len(body.Items))
+	}
+
+	for _, path := range []string{
+		"/admin/output-acceptance?ok=maybe",
+		"/admin/output-acceptance?limit=-1",
+		"/admin/output-acceptance?limit=abc",
+	} {
+		if status, payload := adminJSONBody(t, base, "admin-secret", http.MethodGet, path, nil); status != http.StatusBadRequest {
+			t.Fatalf("GET %s status = %d body %s, want 400", path, status, payload)
+		}
+	}
+}
+
 // TestMemberReenableOrRemapInvalidatesAcceptance: a member that comes back from
 // disabled, or whose upstream mapping now points somewhere else, is effectively
 // a new member — its old long-output verdict must not keep it out of the sweep.

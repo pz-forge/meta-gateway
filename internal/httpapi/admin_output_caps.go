@@ -69,7 +69,42 @@ func (h *AdminHandler) listOutputAcceptance(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, map[string]any{"pending": items, "count": len(items)})
 		return
 	}
-	items, err := h.db.OutputAcceptance.List()
+	// ?ok=0 (or false) narrows the list to failing verdicts and ?ok=1 to
+	// passing ones; ?limit=N caps the rows. Both are optional so the old
+	// full-list call keeps working. The console panel uses
+	// ?ok=0&limit=20 instead of pulling every verdict (with 1k+ members that
+	// is a ~280KB JSON payload refreshed every 30s).
+	var okFilter *bool
+	switch strings.ToLower(strings.TrimSpace(q.Get("ok"))) {
+	case "":
+	case "1", "true", "yes":
+		want := true
+		okFilter = &want
+	case "0", "false", "no":
+		want := false
+		okFilter = &want
+	default:
+		writeError(w, http.StatusBadRequest, "ok must be 0 or 1")
+		return
+	}
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, convErr := strconv.Atoi(raw)
+		if convErr != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a non-negative integer")
+			return
+		}
+		limit = n
+		if limit > 500 {
+			limit = 500
+		}
+	}
+	total, failed, err := h.db.OutputAcceptance.Counts()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	items, err := h.db.OutputAcceptance.ListFiltered(okFilter, limit)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -77,13 +112,7 @@ func (h *AdminHandler) listOutputAcceptance(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []store.MemberOutputAcceptance{}
 	}
-	failed := 0
-	for _, it := range items {
-		if !it.OK {
-			failed++
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items), "failed": failed})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": total, "failed": failed})
 }
 
 // deleteOutputAcceptance forgets one member's verdict so the background sweep

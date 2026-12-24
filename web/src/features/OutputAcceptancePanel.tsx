@@ -28,7 +28,10 @@ export function OutputAcceptancePanel() {
 
   const verdicts = useQuery({
     queryKey: ["output-acceptance"],
-    queryFn: ({ signal }) => service.outputAcceptance(signal),
+    // Server-side filter + cap: with 1k+ members the full list is ~280KB and
+    // was being re-fetched every 30s just to show the failing tail.
+    queryFn: ({ signal }) =>
+      service.outputAcceptance({ ok: false, limit: MAX_VISIBLE_FAILURES }, signal),
     refetchInterval: 30_000,
   });
 
@@ -51,10 +54,7 @@ export function OutputAcceptancePanel() {
   const data = verdicts.data;
   const total = data?.count ?? 0;
   const failed = data?.failed ?? 0;
-  const failures = (data?.items ?? [])
-    .filter((item) => !item.ok)
-    .sort((a, b) => (a.checked_at < b.checked_at ? 1 : a.checked_at > b.checked_at ? -1 : 0))
-    .slice(0, MAX_VISIBLE_FAILURES);
+  const failures = data?.items ?? [];
 
   return (
     <Panel

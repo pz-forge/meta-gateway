@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 262 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 263 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.188.0 | **`/admin/output-acceptance` 支持 `?ok=0/1` 与 `?limit=N`（服务端筛选+截断），验收面板改用它**：上一轮刚上线的验收面板每 30s 拉一次完整 verdict 列表（生产 1193 条 ≈ 284KB JSON），只为显示最多 20 条失败项。现在 `store.OutputAcceptance.ListFiltered(ok *bool, limit int)` 走 SQL `WHERE ok = ?` + `LIMIT ?`（`List()` 改为调用它，等价旧行为），新增 `Counts()` 用一次聚合查询给出全局 `count`/`failed`（返回体仍是 `{items,count,failed}`，`count`/`failed` 语义不变）；handler 解析 `ok`（`0/1/true/false/yes/no`，其余 400 `ok must be 0 or 1`）与 `limit`（负数/非数字 400，>500 截到 500）；面板改为请求 `?ok=0&limit=20`，去掉前端 filter/sort/slice。实测该查询把面板轮询体积从约 284KB 降到失败尾的大小。回归测试 `TestAdminOutputAcceptanceFilterAndLimit`（失败/通过筛选、limit、全局计数、无参全量、limit 截顶、非法参数 400）。 |
 | v4.187.0 | **控制台新增「长输出验收」面板**：后台巡检给每个路由成员写验收结论（`member_output_acceptance`，接口 `/admin/output-acceptance` 的 GET/DELETE 早就有了，但控制台完全没有入口——想知道哪个成员被截断/报错、为什么一直在退避只能 SSH 上去 curl，修完上游也没法让它立刻重验）。现在 `Dashboard` 在运营模式（`caps.consoleLinks`）多一张卡片：顶部显示「N 条结论里 M 条未通过」，按 `checked_at` 倒序列出未通过成员（`model → upstream_model · channel · member`、原因 `detail`、已尝试次数、检查时间、下次复查时间），每行「重新验收」按钮走 `DELETE /admin/output-acceptance?member_id=` 删掉旧 verdict、让巡检下一轮重新排队，全通过/无结论各有空态文案。`api.client` 新增 `outputAcceptance` / `recheckOutputAcceptance` 与 `OutputAcceptanceVerdict` 类型，i18n 中英各 9 条。回归测试 `OutputAcceptancePanel.test.tsx`（失败明细 + 重新验收发 DELETE、全通过空态、无结论空态）；`vitest` 657 通过（原 654）。 |
 | v4.186.0 | **验收调用超时不再被当成「没看见」（改按临时失败退避重试）**：`acceptanceUnverifiable` 之前把 `context.DeadlineExceeded` 和 `PinFailure` 一样归为「此刻不可验」→ `checkOne` 不落任何 verdict 直接返回，成员留在 pending 里：没有 `attempts`、没有 `next_retry_at`、没有 12h 冷却；而 `Pending` 是 `ORDER BY rm.id ASC LIMIT 2`、`Run` 每 30s 一轮且上轮超时后 `delay` 只剩 1s，于是任何一次挂死的上游（`AcceptanceTimeout=4m`）就会被每轮重新挑中、每轮烧掉 4 分钟，两个挂死成员直接把整条验收流水线堵死不再检查任何其他成员。现在只有真正「没发出请求」的情况（`PinFailure`：冷却中/渠道禁用/无凭据，或 `context.Canceled` 即进程退出）算不可验；打到 `AcceptanceTimeout` 的按临时失败走原有退避（`detail` 写 `upstream timed out after 4m0s (transient, retry n/5 in …)`，5 次后进 12h 复查）。回归测试 `TestAcceptanceServiceTimeoutCountsAsTransientFailure`、`TestAcceptanceUnverifiableClassification`，`TestAcceptanceServiceSkipsUnrunnableMembers` 去掉 deadline 用例并补 wrapped-canceled。 |
 | v4.185.0 | **验收重试预算耗尽后不再是永久埋掉（改为 12h 冷却后再验）**：v4.182.0 给临时失败（429/5xx/网络）加了 5 次重试预算，但预算一耗尽就把 `next_retry_at` 清空——`Pending` 只挑 `next_retry_at` 非空且到期的行，于是成员又被永久踢出验收，只是从「一次 500 就死」变成「两小时 500 就死」（预算 2m+6m+18m+54m+1h ≈ 2h20m）。生产实证：`channel 32` 的成员 927（`claude-haiku-5-5`）/ 928（`claude-sonnet-5-5`）在 v4.182.0 部署后已把 5 次预算烧完，`attempts=5, next_retry_at=''`，而该渠道其它 48 个成员全部通过。现在预算耗尽时改为保留 `ok=0` verdict（路由照常绕开）但写入 `AcceptanceRecheckInterval=12h` 的复查期限并重置 `attempts=0`，到期后重新进入 pending、重新拿一轮预算；迁移 `177_member_output_acceptance_recheck.sql` 把已经被旧逻辑埋掉的 `gave up after` 行重新武装（`attempts=0, next_retry_at=now`）。测试 `TestAcceptanceServiceGivesUpAfterRetryBudget` 重写：断言 `attempts=0`、复查期限约 12h 后、冷却期内不在 pending、到期后重新入队且上游恢复时能判通过。 |

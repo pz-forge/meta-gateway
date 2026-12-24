@@ -727,8 +727,18 @@ export const api = (client: ApiClient) => ({
   // Long-output acceptance: verdicts the background sweep wrote for route
   // members, plus the on-demand re-check (drop the verdict so the sweep
   // queues the member again).
-  outputAcceptance: (signal?: AbortSignal) =>
-    client.get<OutputAcceptanceResponse>("/admin/output-acceptance", signal),
+  // `onlyFailed`/`limit` ask the server to narrow the list (count/failed stay
+  // global totals), so the console does not pull every verdict on the box.
+  outputAcceptance: (opts: { ok?: boolean; limit?: number } = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (opts.ok !== undefined) params.set("ok", opts.ok ? "1" : "0");
+    if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return client.get<OutputAcceptanceResponse>(
+      `/admin/output-acceptance${qs ? `?${qs}` : ""}`,
+      signal,
+    );
+  },
   recheckOutputAcceptance: (memberId: number) =>
     client.delete(`/admin/output-acceptance?member_id=${memberId}`),
   missingModels: (signal?: AbortSignal) =>

@@ -78,10 +78,11 @@ describe("output acceptance panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "重新验收" }));
     await waitFor(() => expect(screen.getByText("成员 #928 已重新排队。")).toBeInTheDocument());
     expect(calls).toContain("DELETE /admin/output-acceptance?member_id=928");
+    expect(calls).toContain("GET /admin/output-acceptance?ok=0&limit=20");
   });
 
   it("reports all clear when every verdict passed", async () => {
-    setup({ items: [{ ...failedVerdict, ok: true, detail: "" }], count: 4, failed: 0 }, calls);
+    setup({ items: [], count: 4, failed: 0 }, calls);
     await waitFor(() =>
       expect(screen.getByText("所有路由成员的长输出验收都已通过。")).toBeInTheDocument(),
     );

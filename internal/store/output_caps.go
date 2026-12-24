@@ -239,10 +239,39 @@ func (s *OutputAcceptanceStore) PurgeOrphans() (int64, error) {
 	return n, nil
 }
 
-// List returns every acceptance verdict, newest check first.
-func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
-	rows, err := s.db.Query(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at, attempts, next_retry_at
-		FROM member_output_acceptance ORDER BY checked_at DESC, member_id DESC`)
+// Counts returns how many verdicts exist and how many of them failed,
+// regardless of which slice a filtered list asks for.
+func (s *OutputAcceptanceStore) Counts() (total, failed int, err error) {
+	err = s.db.QueryRow(`SELECT count(*), COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0)
+		FROM member_output_acceptance`).Scan(&total, &failed)
+	if err != nil {
+		return 0, 0, fmt.Errorf("output acceptance counts: %w", err)
+	}
+	return total, failed, nil
+}
+
+// ListFiltered returns verdicts, newest check first. A non-nil ok narrows the
+// list to failing (false) or passing (true) verdicts, and limit > 0 caps the
+// rows. The console panel only needs the failing tail, so it never has to pull
+// (or re-sort) every verdict on the box.
+func (s *OutputAcceptanceStore) ListFiltered(ok *bool, limit int) ([]MemberOutputAcceptance, error) {
+	query := `SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at, attempts, next_retry_at
+		FROM member_output_acceptance`
+	args := []any{}
+	if ok != nil {
+		query += ` WHERE ok = ?`
+		want := 0
+		if *ok {
+			want = 1
+		}
+		args = append(args, want)
+	}
+	query += ` ORDER BY checked_at DESC, member_id DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("output acceptance list: %w", err)
 	}
@@ -258,6 +287,11 @@ func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// List returns every acceptance verdict, newest check first.
+func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
+	return s.ListFiltered(nil, 0)
 }
 
 // Pending returns enabled route members that still need a long-output
