@@ -185,3 +185,119 @@ func TestExtractFromJSONBodyToleratesNonIntegerCounts(t *testing.T) {
 		t.Fatalf("malformed field poisoned usage: %+v", got)
 	}
 }
+
+func TestExtractSeparateReasoningTokens(t *testing.T) {
+	cases := []struct {
+		name                              string
+		body                              string
+		prompt, completion, total, reason int
+	}{
+		{
+			name:       "reasoning reported outside completion is folded into output",
+			body:       `{"usage":{"prompt_tokens":32,"completion_tokens":9,"total_tokens":151,"completion_tokens_details":{"reasoning_tokens":110}}}`,
+			prompt:     32,
+			completion: 119,
+			total:      151,
+			reason:     110,
+		},
+		{
+			name:       "reasoning already inside completion keeps OpenAI split",
+			body:       `{"usage":{"prompt_tokens":32,"completion_tokens":119,"total_tokens":151,"completion_tokens_details":{"reasoning_tokens":110}}}`,
+			prompt:     32,
+			completion: 119,
+			total:      151,
+			reason:     110,
+		},
+		{
+			name:       "zero reasoning reports no change",
+			body:       `{"usage":{"prompt_tokens":32,"completion_tokens":100,"total_tokens":132,"completion_tokens_details":{"reasoning_tokens":0}}}`,
+			prompt:     32,
+			completion: 100,
+			total:      132,
+			reason:     0,
+		},
+		{
+			name:       "total that omits reasoning keeps reported split",
+			body:       `{"usage":{"prompt_tokens":32,"completion_tokens":100,"total_tokens":132,"completion_tokens_details":{"reasoning_tokens":10}}}`,
+			prompt:     32,
+			completion: 100,
+			total:      132,
+			reason:     10,
+		},
+		{
+			name:       "missing total is never guessed at",
+			body:       `{"usage":{"prompt_tokens":32,"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":110}}}`,
+			prompt:     32,
+			completion: 9,
+			total:      41,
+			reason:     110,
+		},
+		{
+			name:       "responses shape output_tokens_details is folded too",
+			body:       `{"response":{"usage":{"input_tokens":32,"output_tokens":9,"total_tokens":151,"output_tokens_details":{"reasoning_tokens":110}}}}`,
+			prompt:     32,
+			completion: 119,
+			total:      151,
+			reason:     110,
+		},
+		{
+			name:       "quoted reasoning count is tolerated",
+			body:       `{"usage":{"prompt_tokens":32,"completion_tokens":9,"total_tokens":151,"completion_tokens_details":{"reasoning_tokens":"110"}}}`,
+			prompt:     32,
+			completion: 119,
+			total:      151,
+			reason:     110,
+		},
+		{
+			name:       "upstream total drift without reasoning is untouched",
+			body:       `{"usage":{"prompt_tokens":68555,"completion_tokens":57,"total_tokens":68605,"completion_tokens_details":{"reasoning_tokens":0}}}`,
+			prompt:     68555,
+			completion: 57,
+			total:      68605,
+			reason:     0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractFromJSONBody([]byte(tc.body))
+			if got.PromptTokens != tc.prompt || got.CompletionTokens != tc.completion || got.TotalTokens != tc.total || got.ReasoningTokens != tc.reason {
+				t.Fatalf("got prompt=%d completion=%d total=%d reasoning=%d, want %d/%d/%d/%d",
+					got.PromptTokens, got.CompletionTokens, got.TotalTokens, got.ReasoningTokens,
+					tc.prompt, tc.completion, tc.total, tc.reason)
+			}
+		})
+	}
+}
+
+func TestTeeStreamFoldsSeparateReasoning(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":9,\"total_tokens\":151,\"completion_tokens_details\":{\"reasoning_tokens\":110}}}\n\n" +
+		"data: [DONE]\n\n"
+	tee := NewTee(io.NopCloser(strings.NewReader(sse)), true)
+	if _, err := io.ReadAll(tee); err != nil {
+		t.Fatal(err)
+	}
+	_ = tee.Close()
+	tokens := tee.Tokens()
+	if tokens.PromptTokens != 32 || tokens.CompletionTokens != 119 || tokens.TotalTokens != 151 || tokens.ReasoningTokens != 110 {
+		t.Fatalf("stream reasoning fold: %+v", tokens)
+	}
+}
+
+func TestTeeStreamSeparateReasoningKeepsPartialTotalMerge(t *testing.T) {
+	// Anthropic-shaped stream: prompt in the first event, completion-only
+	// snapshot later. The later chunk has no total, so it must not invent a
+	// reasoning fold and must not derive a bogus total.
+	sse := "data: {\"message\":{\"usage\":{\"input_tokens\":40,\"output_tokens\":1}}}\n\n" +
+		"data: {\"usage\":{\"completion_tokens\":9,\"completion_tokens_details\":{\"reasoning_tokens\":110}}}\n\n" +
+		"data: [DONE]\n\n"
+	tee := NewTee(io.NopCloser(strings.NewReader(sse)), true)
+	if _, err := io.ReadAll(tee); err != nil {
+		t.Fatal(err)
+	}
+	_ = tee.Close()
+	tokens := tee.Tokens()
+	if tokens.PromptTokens != 40 || tokens.CompletionTokens != 9 || tokens.TotalTokens != 49 || tokens.ReasoningTokens != 110 {
+		t.Fatalf("partial stream reasoning: %+v", tokens)
+	}
+}

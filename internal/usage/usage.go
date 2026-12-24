@@ -56,6 +56,33 @@ type Tokens struct {
 	// count remains intact for logs and token quotas; only billing subtracts it.
 	PromptIncludesCacheRead bool
 	Estimated               bool
+	// ReasoningTokens is a provider's separately reported reasoning/thinking
+	// count (completion_tokens_details.reasoning_tokens or
+	// output_tokens_details.reasoning_tokens). Some OpenAI-compatible
+	// providers report it outside completion_tokens and add it into
+	// total_tokens; foldSeparateReasoning then includes it in CompletionTokens
+	// so output billing stays complete.
+	ReasoningTokens int
+}
+
+// foldSeparateReasoning includes separately reported reasoning tokens in
+// CompletionTokens when the provider's own total confirms they were not
+// already counted inside completion_tokens: total_tokens == prompt_tokens +
+// completion_tokens + reasoning_tokens. Providers that fold reasoning into
+// completion_tokens report total == prompt + completion and keep their split
+// untouched; a missing, inconsistent or overflowing total is never guessed at.
+func (t *Tokens) foldSeparateReasoning(reasoning int) {
+	if reasoning <= 0 || reasoning > math.MaxInt32 {
+		return
+	}
+	t.ReasoningTokens = reasoning
+	if t.TotalTokens <= 0 || t.TotalTokens > math.MaxInt32 || t.PromptTokens < 0 || t.CompletionTokens < 0 {
+		return
+	}
+	if int64(t.TotalTokens) != int64(t.PromptTokens)+int64(t.CompletionTokens)+int64(reasoning) {
+		return
+	}
+	t.CompletionTokens += reasoning
 }
 
 // Valid reports whether any token field is present.
@@ -97,6 +124,9 @@ func (t Tokens) BillingInputTokens() int {
 // It understands, in addition to OpenAI's usage object:
 //   - Anthropic: usage.cache_read_input_tokens / usage.cache_creation_input_tokens
 //   - OpenAI:    usage.prompt_tokens_details.cached_tokens
+//   - OpenAI:    usage.completion_tokens_details.reasoning_tokens /
+//     usage.output_tokens_details.reasoning_tokens (folded into output only
+//     when total_tokens confirms the provider reported reasoning separately)
 //   - Gemini:    top-level usageMetadata.promptTokenCount / candidatesTokenCount /
 //     totalTokenCount / cachedContentTokenCount
 //   - internal:  usage.cache_read_tokens / usage.cache_creation_tokens (adapter pipeline)
@@ -119,6 +149,14 @@ type usagePayload struct {
 	InputTokensDetails *struct {
 		CachedTokens tokenCount `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+	// OpenAI reasoning detail, reported outside completion_tokens by some
+	// compatible providers (Chat Completions and Responses shapes).
+	CompletionTokensDetails *struct {
+		ReasoningTokens tokenCount `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+	OutputTokensDetails *struct {
+		ReasoningTokens tokenCount `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 func ExtractFromJSONBody(body []byte) Tokens {
@@ -186,6 +224,19 @@ func ExtractFromJSONBody(body []byte) Tokens {
 		}
 		if tokens.CompletionTokens == 0 && rawUsage.OutputTokens > 0 {
 			tokens.CompletionTokens = int(rawUsage.OutputTokens)
+		}
+		// Some providers report reasoning separately and add it into
+		// total_tokens instead of completion_tokens; bill it as output only
+		// when total_tokens proves that split.
+		reasoning := 0
+		if rawUsage.CompletionTokensDetails != nil {
+			reasoning = int(rawUsage.CompletionTokensDetails.ReasoningTokens)
+		}
+		if reasoning == 0 && rawUsage.OutputTokensDetails != nil {
+			reasoning = int(rawUsage.OutputTokensDetails.ReasoningTokens)
+		}
+		if reasoning > 0 {
+			tokens.foldSeparateReasoning(reasoning)
 		}
 	}
 	if payload.UsageMetadata != nil {
@@ -317,6 +368,9 @@ func mergeTokens(previous, next Tokens) Tokens {
 	}
 	if next.CacheCreationTokens > 0 {
 		previous.CacheCreationTokens = next.CacheCreationTokens
+	}
+	if next.ReasoningTokens > 0 {
+		previous.ReasoningTokens = next.ReasoningTokens
 	}
 	return previous.Normalize()
 }
