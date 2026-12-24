@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 258 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 259 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.184.0 | **Gemini 上游转 OpenAI 时把缓存命中与思考 token 走标准字段透给下游**：`geminiToChat` 与 `GeminiToOpenAIStream` 过去只写内部别名 `cache_read_tokens`，OpenAI 口径的 `prompt_tokens_details.cached_tokens` / `completion_tokens_details.reasoning_tokens` 缺失——下游 new-api / LiteLLM / Responses pivot 只看标准字段，于是缓存命中的 prompt 被按全价算、thinking token 在客户端全隐身；而且转换后的 body 再被 `usage.ExtractFromJSONBody` 解析时 `PromptIncludesCacheRead=false`，同一份流元数据算出来的计费 prompt 是 1000 而不是 200。现在抽出 `geminiUsage(prompt, candidates, thoughts, total, cached)` 统一生成 usage，缓存 >0 时同时写别名与 `prompt_tokens_details.cached_tokens`，思考 >0 时写 `completion_tokens_details.reasoning_tokens`，缓存/思考为 0 时两字段都不出现（老客户端不受影响）。回归测试 `TestGeminiToChatExposesCacheAndReasoningDetails`、`TestGeminiToChatOmitsEmptyUsageDetails`、`TestGeminiToOpenAIStreamExposesCacheDetails`、`TestGeminiConvertedUsageBillsLikeRawGemini`（转换后 body 的 `BillingInputTokens()` 必须与原始 Gemini body 同为 200）。 |
 | v4.183.1 | **v4.183.0 补 Prettier 格式**（v4.183.0 的 `web/src/api/client.test.ts` 没过 `npm run format:check`，CI verify 失败、Release 跳过，本版只把该测试文件 `prettier --write` 一遍，功能与 v4.183.0 完全一致）：`format:check` / `eslint` / `typecheck` / 654 个 vitest 用例本地全绿 |
 | v4.183.0 | **模型目录超过 500 个时试验台不再直接崩**：`探索与观测 → 试验台` 打开时会一次性把整个模型目录 POST 给 `/admin/model-capabilities/resolve`，该接口对单次请求有 500 个名字的硬上限（`too many models (max 500)`）——生产当时有 536 条启用的具体路由，于是整个试验台直接显示「未知错误 / too many models (max 500)」，模型列表拉不出来，图像/文字两个页签都没法用。现在 `api.resolveModelCapabilities` 按 `CAPABILITY_RESOLVE_CHUNK=400` 分批请求并合并 `items`，名字再多也不会撞上限（空目录直接不发请求），`post()` 顺带支持 `AbortSignal` 让切换页面时的取消真正生效。回归测试 `chunks capability resolution past the endpoint's 500-name cap`（536 个名字 → 恰好 2 次请求、每次 ≤500、合并后 536 条齐全）与 `makes no capability resolve request for an empty catalogue`。 |
 | v4.182.0 | **验收不再被一次 429/5xx 判死刑**：`probe.checkOne` 此前把所有非 2xx 与 `res.Err` 都写成永久 `ok=false`，而 `Pending` 只挑「完全没有结论」的成员——于是一次 `500 Model service temporarily unavailable` 就把健康成员永久踢出验收队列（生产实证：成员 927、928 / channel 32）。现在区分临时错误（408/409/425/429、5xx、网络错误）与确定性错误（4xx 等）：临时错误写入 `attempts` 与指数退避的 `next_retry_at`（2m → 6m → 18m → 54m，封顶 1h），到期后成员重新进入 `Pending` 重验；累计 `AcceptanceMaxAttempts=5` 次才落永久失败并在 detail 标注 `gave up after N attempts`。迁移 `176` 新增 `attempts`/`next_retry_at` 两列，并把旧代码用临时错误写坏的 verdict（`upstream status 4xx/5xx`、`upstream error:`、`empty result from proxy`）重置为「立即重验」，避免上线后还要手工删行。回归测试 `TestAcceptanceServiceTransientStatusRetries`（429/500/502 → attempts=1、退避期内不入队、到期重验、成功后清空退避）、`TestAcceptanceServiceNetworkErrorRetries`、`TestAcceptanceServiceGivesUpAfterRetryBudget`、`TestAcceptanceRetryBackoff`；原 `TestAcceptanceServiceFailureRecordsNoCap` 改写为 `TestAcceptanceServicePermanentStatusSettlesFailure`（403 立即结算）。 |

@@ -144,24 +144,13 @@ func (s *GeminiToOpenAIStream) pullEvent() error {
 	}
 	var usage map[string]any
 	if payload.UsageMetadata != nil {
-		prompt := payload.UsageMetadata.PromptTokenCount
-		// Thinking tokens are billed output: fold them into completion_tokens
-		// and keep total_tokens = prompt + completion.
-		completion := payload.UsageMetadata.CandidatesTokenCount + payload.UsageMetadata.ThoughtsTokenCount
-		total := payload.UsageMetadata.TotalTokenCount
-		if total < prompt+completion {
-			total = prompt + completion
-		}
-		usage = map[string]any{
-			"prompt_tokens":     prompt,
-			"completion_tokens": completion,
-			"total_tokens":      total,
-		}
-		// Cache detail flows through the internal alias so the usage Tee
-		// (which only ever sees the converted OpenAI SSE) can meter it.
-		if cached := payload.UsageMetadata.CachedContentTokenCount; cached > 0 {
-			usage["cache_read_tokens"] = cached
-		}
+		usage = geminiUsage(
+			payload.UsageMetadata.PromptTokenCount,
+			payload.UsageMetadata.CandidatesTokenCount,
+			payload.UsageMetadata.ThoughtsTokenCount,
+			payload.UsageMetadata.TotalTokenCount,
+			payload.UsageMetadata.CachedContentTokenCount,
+		)
 	}
 	if finishReason != "" || usage != nil {
 		// Gemini may send a terminal usage-only event without a text delta.

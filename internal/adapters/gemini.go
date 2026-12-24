@@ -425,27 +425,46 @@ func geminiToChat(body []byte) ([]byte, error) {
 		"choices": choices,
 	}
 	if response.UsageMetadata != nil {
-		prompt := response.UsageMetadata.PromptTokenCount
-		// Gemini reports reasoning ("thinking") tokens separately, but OpenAI
-		// clients expect them inside completion_tokens and a total that adds up.
-		completion := response.UsageMetadata.CandidatesTokenCount + response.UsageMetadata.ThoughtsTokenCount
-		total := response.UsageMetadata.TotalTokenCount
-		if total < prompt+completion {
-			total = prompt + completion
-		}
-		usage := map[string]any{
-			"prompt_tokens":     prompt,
-			"completion_tokens": completion,
-			"total_tokens":      total,
-		}
-		// Cache detail rides the internal alias so the usage Tee meters it
-		// even though the body has been converted to the OpenAI shape.
-		if cached := response.UsageMetadata.CachedContentTokenCount; cached > 0 {
-			usage["cache_read_tokens"] = cached
-		}
-		outbound["usage"] = usage
+		outbound["usage"] = geminiUsage(
+			response.UsageMetadata.PromptTokenCount,
+			response.UsageMetadata.CandidatesTokenCount,
+			response.UsageMetadata.ThoughtsTokenCount,
+			response.UsageMetadata.TotalTokenCount,
+			response.UsageMetadata.CachedContentTokenCount,
+		)
 	}
 	return json.Marshal(outbound)
+}
+
+// geminiUsage builds the OpenAI usage block for a Gemini usageMetadata.
+//
+// Gemini's promptTokenCount already includes cached content, and its thinking
+// tokens arrive separately from candidatesTokenCount. Downstream OpenAI clients
+// (new-api, LiteLLM, the Responses pivot) only price a cache hit or a reasoning
+// token when it shows up in the standard prompt_tokens_details /
+// completion_tokens_details blocks, so both are emitted. The internal
+// cache_read_tokens alias stays because the usage Tee meters converted bodies
+// through it.
+func geminiUsage(prompt, candidates, thoughts, total, cached int) map[string]any {
+	// Thinking tokens are billed output: fold them into completion_tokens and
+	// keep total_tokens = prompt + completion.
+	completion := candidates + thoughts
+	if total < prompt+completion {
+		total = prompt + completion
+	}
+	usage := map[string]any{
+		"prompt_tokens":     prompt,
+		"completion_tokens": completion,
+		"total_tokens":      total,
+	}
+	if cached > 0 {
+		usage["cache_read_tokens"] = cached
+		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": cached}
+	}
+	if thoughts > 0 {
+		usage["completion_tokens_details"] = map[string]any{"reasoning_tokens": thoughts}
+	}
+	return usage
 }
 
 func mapGeminiFinishReason(reason string) string {
