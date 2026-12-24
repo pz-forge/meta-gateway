@@ -186,16 +186,14 @@ describe("api connection and usage contracts", () => {
     // resolve call used to 400 ("too many models (max 500)") and left the
     // workbench with no models at all.
     const names = Array.from({ length: 536 }, (_, index) => `model-${index}`);
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async (_path, init) => {
-        const body = JSON.parse(String(init?.body)) as { models: string[] };
-        expect(body.models.length).toBeLessThanOrEqual(500);
-        const items = Object.fromEntries(
-          body.models.map((model) => [model, { model, endpoints: ["chat"] }]),
-        );
-        return new Response(JSON.stringify({ items }), { status: 200 });
-      });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_path, init) => {
+      const body = JSON.parse(String(init?.body)) as { models: string[] };
+      expect(body.models.length).toBeLessThanOrEqual(500);
+      const items = Object.fromEntries(
+        body.models.map((model) => [model, { model, endpoints: ["chat"] }]),
+      );
+      return new Response(JSON.stringify({ items }), { status: 200 });
+    });
     const { api, CAPABILITY_RESOLVE_CHUNK } = await import("./client");
     const { items } = await api(new ApiClient("token")).resolveModelCapabilities(names);
     expect(fetchMock).toHaveBeenCalledTimes(Math.ceil(536 / CAPABILITY_RESOLVE_CHUNK));
