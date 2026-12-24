@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 267 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 268 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.191.1 | **给 `internal/crypto`（静态加密核心，此前 0% 覆盖）补齐安全回归测试**：这个包负责用 `MASTER_KEY` 派生 v2(PBKDF2) 密钥加密渠道密钥等静态机密，同时保留 v1(SHA-256) 旧密文解密，之前 163 行一行测试都没有——一旦有人误改格式、密钥派生或版本前缀，可能悄悄让生产库里的所有密钥解不开或失去密文完整性校验，而且没有任何测试会报警。新增 `internal/crypto/crypto_test.go`（9 个用例，覆盖 86.9% 语句）：v2 空串/二进制/多字节往返与随机 nonce 不复用；用测试内独立实现的旧算法伪造 `v1:` 密文验证旧数据仍可解、错误主密钥解不开；错密钥/翻转 nonce/正文/末字节均拒绝；缺分隔符、未知版本、坏 base64、短于 nonce、仅 nonce 等畸形输入返回对应错误（`errors.Is` 断言 `ErrInvalidCipher`/`ErrUnsupportedVers`）；空 MASTER_KEY 报 `ErrInvalidKey`；同主密钥跨实例派生一致可互解；`ExchangeFingerprint` 跨实例稳定、随 base URL/API key 变化、长度与 hex 格式正确且不等于裸 key 哈希。`crypto.go` 行为零改动，纯测试补齐；`-cover` 由 0% → 86.9%，`go test ./...` 全绿。 |
 | v4.191.0 | **验收面板补齐「排队成员列表」与「查看全部 / 只看失败」切换，并修掉排队时说“全部已通过”的矛盾文案**：`PendingAcceptanceMember` 增 `channel_name`（`Pending()` SELECT 加 `COALESCE(c.name,'')`，沿用已有 channels JOIN）；`/admin/output-acceptance` 列表响应新增 `pending_items`（最多 20 条，`pendingPreviewLimit`，按巡检取用顺序），`?pending=1` 的 `limit` 也截顶 500（此前无上限）；面板在有排队时列出排队成员的模型、渠道名与已试次数，并加「查看全部 / 只看失败」按钮（全部模式发 `limit=50`、不带 `ok` 过滤，行内显示 已通过/未通过）；`allPassed` 仅在 `failed==0 且 pending==0` 时显示，避免“还有 N 个成员在排队”和“所有路由成员都已通过”同屏打架；顺手把 README 补丁计数从 265 修正为 267（v4.190.0 那次漏加）。回归测试：store 断言 pending 行带 `ChannelName`；httpapi 断言 `pending_items` 头部与渠道名、新建 25 个无结论成员后预览截顶 20 且 `pending` 总数正确；前端新增排队列表与切换用例，vitest 662（原 661）。 |
 | v4.190.0 | **验收/上限面板显示渠道名，并显示还有多少成员在排队验收**：`/admin/output-acceptance` 与 `/admin/channel-output-caps` 的每行新增 `channel_name`（store `ListFiltered`/`List` 改为 `LEFT JOIN channels` 取 `COALESCE(ch.name,'')`，渠道已删则为空串）；`/admin/output-acceptance` 响应新增 `pending`（新增 `OutputAcceptanceStore.PendingCount()`，与 `Pending()` 共用抽出的 `pendingAcceptanceWhere`），否则面板只能看到「已验收的失败项」，看不出还有多少新路由成员在等长输出验收——这两个数一起看才判断得出队列是清完了还是刚开始。控制台：`OutputAcceptancePanel` 在有排队时显示「还有 N 个成员在排队等长输出验收」，行内改为 `渠道名 (#id) · member #id`（无渠道名回退 `channel #id`），`OutputCapsPanel` 同样显示渠道名；`types.ts` 加 `channel_name`/`pending`，i18n 加 `acceptance.pendingQueue`。回归测试：`TestChannelOutputCapListJoinsChannelName`（含孤儿行空名字）、store `PendingCount` 断言、httpapi 断言 `channel_name`/`pending` 且删掉 verdict 后 `pending` +1；vitest 661 通过（原 660）。 |
 | v4.189.1 | **修复 Release 工作流在缺 `CHANGELOG.md` 时直接失败**：fork 保留的上游 `release.yml` 在「Extract changelog section」步骤无条件 `awk` 读 `CHANGELOG.md`，工作区里没有该文件时 `awk: cannot open file` 以 exit 2 失败（v4.189.0 的 Release 就因此失败：镜像已推 GHCR 但 GitHub Release 没建）。已恢复被误删的 `CHANGELOG.md`（3667 行），并把该步骤改为仅文件存在时才解析，缺失时走既有的 `found=false` 告警 + 生成式 notes 分支。 |
