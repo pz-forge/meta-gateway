@@ -189,7 +189,7 @@ func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
 	if len(pending) != 1 || pending[0].MemberID != pendingMember {
 		t.Fatalf("pending = %+v, want only member %d", pending, pendingMember)
 	}
-	if pending[0].ChannelID != live || pending[0].RouteID != routeID || pending[0].Model != "acc-model" {
+	if pending[0].ChannelID != live || pending[0].RouteID != routeID || pending[0].Model != "acc-model" || pending[0].ChannelName != "acc-live" {
 		t.Fatalf("unexpected pending row: %+v", pending[0])
 	}
 	if n, err := db.OutputAcceptance.PendingCount(); err != nil || n != 1 {

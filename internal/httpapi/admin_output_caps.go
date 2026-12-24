@@ -58,6 +58,9 @@ func (h *AdminHandler) listOutputAcceptance(w http.ResponseWriter, r *http.Reque
 		if limit <= 0 {
 			limit = 100
 		}
+		if limit > 500 {
+			limit = 500
+		}
 		items, err := h.db.OutputAcceptance.Pending(limit)
 		if err != nil {
 			writeStoreError(w, err)
@@ -117,10 +120,31 @@ func (h *AdminHandler) listOutputAcceptance(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []store.MemberOutputAcceptance{}
 	}
+	// A bare "N queued" leaves the operator guessing which members are stuck,
+	// so include the head of the queue (the ones the sweep will test first).
+	pendingItems := []store.PendingAcceptanceMember{}
+	if pending > 0 {
+		sample := pending
+		if sample > pendingPreviewLimit {
+			sample = pendingPreviewLimit
+		}
+		if pendingItems, err = h.db.OutputAcceptance.Pending(sample); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if pendingItems == nil {
+			pendingItems = []store.PendingAcceptanceMember{}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items, "count": total, "failed": failed, "pending": pending,
+		"pending_items": pendingItems,
 	})
 }
+
+// pendingPreviewLimit bounds the inline queue sample so a large backlog can
+// never turn the 30s console poll back into a multi-hundred-KB payload.
+const pendingPreviewLimit = 20
 
 // deleteOutputAcceptance forgets one member's verdict so the background sweep
 // re-checks it on its next pass. This is the on-demand equivalent of the manual

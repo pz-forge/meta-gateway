@@ -197,10 +197,11 @@ func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
 	record(members[2], true, "budget spent")
 
 	type listBody struct {
-		Items   []store.MemberOutputAcceptance `json:"items"`
-		Count   int                            `json:"count"`
-		Failed  int                            `json:"failed"`
-		Pending int                            `json:"pending"`
+		Items        []store.MemberOutputAcceptance  `json:"items"`
+		Count        int                             `json:"count"`
+		Failed       int                             `json:"failed"`
+		Pending      int                             `json:"pending"`
+		PendingItems []store.PendingAcceptanceMember `json:"pending_items"`
 	}
 	get := func(path string) (int, listBody) {
 		t.Helper()
@@ -234,6 +235,13 @@ func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
 	if wantPending < 1 || body.Pending != wantPending {
 		t.Fatalf("pending = %d, want %d (seeded baseline member is queued)", body.Pending, wantPending)
 	}
+	wantQueue, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body.PendingItems) != len(wantQueue) || len(body.PendingItems) == 0 || body.PendingItems[0].MemberID != wantQueue[0].MemberID {
+		t.Fatalf("pending_items = %+v, want head %d from %+v", body.PendingItems, wantQueue[0].MemberID, wantQueue)
+	}
 
 	// Passing filter honours limit and newest-first ordering (member 3 ties on
 	// checked_at, so the member_id DESC tiebreak keeps it deterministic).
@@ -261,6 +269,28 @@ func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
 	}
 	if status, body = get("/admin/output-acceptance?ok=0&limit=20"); status != http.StatusOK || body.Pending != wantPending+1 {
 		t.Fatalf("pending after verdict delete = status %d pending %d, want %d", status, body.Pending, wantPending+1)
+	}
+
+	// The inline queue preview is bounded: a large backlog names the first 20
+	// queued members while pending still reports the full count, and each row
+	// carries the channel name so the operator knows where it lives.
+	for i := 0; i < 25; i++ {
+		if _, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: ch, GroupName: "q" + strconv.Itoa(i), Weight: 10, Priority: 5, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, body = get("/admin/output-acceptance?ok=0&limit=20")
+	if status != http.StatusOK || body.Pending != wantPending+26 || len(body.PendingItems) != 20 {
+		t.Fatalf("pending preview = status %d pending %d items %d, want %d and 20", status, body.Pending, len(body.PendingItems), wantPending+26)
+	}
+	named := false
+	for _, p := range body.PendingItems {
+		if p.ChannelName == "acc-filter-ch" && p.Model == "acc-filter-model" {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("pending preview rows missing channel name/model: %+v", body.PendingItems)
 	}
 
 	for _, path := range []string{

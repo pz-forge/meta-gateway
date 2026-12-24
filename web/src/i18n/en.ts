@@ -4086,6 +4086,11 @@ export const en: Dict = {
   "acceptance.detail": "Reason",
   "acceptance.progress": "Attempts {attempts} · checked {when}",
   "acceptance.pendingQueue": "{count} member(s) queued for a long-output acceptance run.",
+  "acceptance.pendingRetries": "attempts {attempts}",
+  "acceptance.showAll": "Show all verdicts",
+  "acceptance.onlyFailed": "Failing only",
+  "acceptance.statusPass": "passed",
+  "acceptance.statusFail": "failed",
   "outputCaps.title": "Learned output ceilings",
   "outputCaps.lede":
     "When an upstream stops far below the requested budget with finish_reason=length, the gateway records that silent ceiling and steers routing away from the channel for up to 24h. Forget a ceiling here once the upstream has raised its limit.",

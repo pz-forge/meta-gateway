@@ -2525,11 +2525,22 @@ export interface OutputAcceptanceVerdict {
   next_retry_at: string;
 }
 
+export interface PendingAcceptanceMember {
+  member_id: number;
+  channel_id: number;
+  channel_name?: string;
+  route_id: number;
+  model: string;
+  attempts: number;
+}
+
 export interface OutputAcceptanceResponse {
   items: OutputAcceptanceVerdict[];
   count: number;
   failed: number;
   pending: number;
+  /** Head of the queue (max 20) so the panel can name who is still waiting. */
+  pending_items?: PendingAcceptanceMember[];
 }
 
 /**

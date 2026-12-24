@@ -95,11 +95,70 @@ describe("output acceptance panel", () => {
     await waitFor(() => expect(screen.getByText(/还没有验收结论/)).toBeInTheDocument());
   });
 
-  it("names the channel and shows how many members are still queued for a run", async () => {
-    setup({ items: [], count: 3, failed: 0, pending: 2 }, calls);
+  it("names the channel and lists the head of the pending queue", async () => {
+    setup(
+      {
+        items: [],
+        count: 3,
+        failed: 0,
+        pending: 2,
+        pending_items: [
+          {
+            member_id: 931,
+            channel_id: 24,
+            channel_name: "靴貓公益站",
+            route_id: 12,
+            model: "deepseek-v4.1-flash",
+            attempts: 0,
+          },
+          {
+            member_id: 932,
+            channel_id: 25,
+            route_id: 13,
+            model: "gpt-5",
+            attempts: 2,
+          },
+        ],
+      },
+      calls,
+    );
     await waitFor(() =>
       expect(screen.getByText("还有 2 个成员在排队等长输出验收。")).toBeInTheDocument(),
     );
-    expect(screen.getByText("所有路由成员的长输出验收都已通过。")).toBeInTheDocument();
+    expect(screen.getByText(/靴貓公益站 \(#24\)/)).toBeInTheDocument();
+    expect(screen.getByText(/已试 2 次/)).toBeInTheDocument();
+    expect(screen.getByText(/channel #25/)).toBeInTheDocument();
+    // Queued members mean "every member passed" would be a lie.
+    expect(screen.queryByText("所有路由成员的长输出验收都已通过。")).not.toBeInTheDocument();
+  });
+
+  it("switches from failing-only to every verdict on demand", async () => {
+    setup(
+      {
+        items: [
+          {
+            ...failedVerdict,
+            member_id: 940,
+            ok: true,
+            detail: "",
+            attempts: 1,
+            next_retry_at: "",
+          },
+        ],
+        count: 4,
+        failed: 0,
+        pending: 0,
+        pending_items: [],
+      },
+      calls,
+    );
+    await waitFor(() => expect(screen.getByText(/已通过/)).toBeInTheDocument());
+    expect(calls).toContain("GET /admin/output-acceptance?ok=0&limit=20");
+
+    fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+    await waitFor(() => expect(calls).toContain("GET /admin/output-acceptance?limit=50"));
+    await waitFor(() => expect(screen.getByText(/已通过/)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "只看失败" })).toBeInTheDocument();
+    expect(screen.getByText(/member #/)).toBeInTheDocument();
   });
 });

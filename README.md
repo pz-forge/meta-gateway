@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 265 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 267 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.191.0 | **验收面板补齐「排队成员列表」与「查看全部 / 只看失败」切换，并修掉排队时说“全部已通过”的矛盾文案**：`PendingAcceptanceMember` 增 `channel_name`（`Pending()` SELECT 加 `COALESCE(c.name,'')`，沿用已有 channels JOIN）；`/admin/output-acceptance` 列表响应新增 `pending_items`（最多 20 条，`pendingPreviewLimit`，按巡检取用顺序），`?pending=1` 的 `limit` 也截顶 500（此前无上限）；面板在有排队时列出排队成员的模型、渠道名与已试次数，并加「查看全部 / 只看失败」按钮（全部模式发 `limit=50`、不带 `ok` 过滤，行内显示 已通过/未通过）；`allPassed` 仅在 `failed==0 且 pending==0` 时显示，避免“还有 N 个成员在排队”和“所有路由成员都已通过”同屏打架；顺手把 README 补丁计数从 265 修正为 267（v4.190.0 那次漏加）。回归测试：store 断言 pending 行带 `ChannelName`；httpapi 断言 `pending_items` 头部与渠道名、新建 25 个无结论成员后预览截顶 20 且 `pending` 总数正确；前端新增排队列表与切换用例，vitest 662（原 661）。 |
 | v4.190.0 | **验收/上限面板显示渠道名，并显示还有多少成员在排队验收**：`/admin/output-acceptance` 与 `/admin/channel-output-caps` 的每行新增 `channel_name`（store `ListFiltered`/`List` 改为 `LEFT JOIN channels` 取 `COALESCE(ch.name,'')`，渠道已删则为空串）；`/admin/output-acceptance` 响应新增 `pending`（新增 `OutputAcceptanceStore.PendingCount()`，与 `Pending()` 共用抽出的 `pendingAcceptanceWhere`），否则面板只能看到「已验收的失败项」，看不出还有多少新路由成员在等长输出验收——这两个数一起看才判断得出队列是清完了还是刚开始。控制台：`OutputAcceptancePanel` 在有排队时显示「还有 N 个成员在排队等长输出验收」，行内改为 `渠道名 (#id) · member #id`（无渠道名回退 `channel #id`），`OutputCapsPanel` 同样显示渠道名；`types.ts` 加 `channel_name`/`pending`，i18n 加 `acceptance.pendingQueue`。回归测试：`TestChannelOutputCapListJoinsChannelName`（含孤儿行空名字）、store `PendingCount` 断言、httpapi 断言 `channel_name`/`pending` 且删掉 verdict 后 `pending` +1；vitest 661 通过（原 660）。 |
 | v4.189.1 | **修复 Release 工作流在缺 `CHANGELOG.md` 时直接失败**：fork 保留的上游 `release.yml` 在「Extract changelog section」步骤无条件 `awk` 读 `CHANGELOG.md`，工作区里没有该文件时 `awk: cannot open file` 以 exit 2 失败（v4.189.0 的 Release 就因此失败：镜像已推 GHCR 但 GitHub Release 没建）。已恢复被误删的 `CHANGELOG.md`（3667 行），并把该步骤改为仅文件存在时才解析，缺失时走既有的 `found=false` 告警 + 生成式 notes 分支。 |
 | v4.189.0 | **控制台新增「输出上限学习」面板**：上游在远低于预算处 `finish_reason=length` 截断时，网关学到 `channel_output_caps` 上限并让路由最多 24h 避开该渠道（「输出上限持久化学习」），但 `/admin/channel-output-caps` 的 GET/DELETE 一直没有控制台入口——看学到了什么、清掉误学上限只能 SSH 改库，渠道会被一直绕开。新增 `OutputCapsPanel.tsx`：列出每条已学上限（`model`、`channel #id`、`cap_tokens`、`source`、观测次数、最近时间），每行「清除」走 `DELETE /admin/channel-output-caps?channel_id=&model=`（model 做 URL 编码，含斜杠也能清），空态说明当前无静默截断；`api.client` 新增 `channelOutputCaps` / `forgetChannelOutputCap` 与 `ChannelOutputCap` 类型，i18n 中英各 10 条 `outputCaps.*`；回归测试 `OutputCapsPanel.test.tsx`（列表+清除发 DELETE、`openai/gpt-5` 编码、空态）；`vitest` 660 通过（原 657）。 |

@@ -141,11 +141,12 @@ type MemberOutputAcceptance struct {
 // received a long-output acceptance run yet, or whose last run failed for a
 // transient reason and whose backoff has elapsed.
 type PendingAcceptanceMember struct {
-	MemberID  int64  `json:"member_id"`
-	ChannelID int64  `json:"channel_id"`
-	RouteID   int64  `json:"route_id"`
-	Model     string `json:"model"`
-	Attempts  int    `json:"attempts"`
+	MemberID    int64  `json:"member_id"`
+	ChannelID   int64  `json:"channel_id"`
+	ChannelName string `json:"channel_name"`
+	RouteID     int64  `json:"route_id"`
+	Model       string `json:"model"`
+	Attempts    int    `json:"attempts"`
 }
 
 // OutputAcceptanceStore persists per-member acceptance verdicts.
@@ -318,7 +319,7 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 	if limit <= 0 {
 		limit = 2
 	}
-	rows, err := s.db.Query(`SELECT rm.id, rm.route_id, rm.channel_id, r.model_pattern, COALESCE(a.attempts, 0)
+	rows, err := s.db.Query(`SELECT rm.id, rm.route_id, rm.channel_id, COALESCE(c.name, ''), r.model_pattern, COALESCE(a.attempts, 0)
 		FROM route_members rm
 		JOIN routes r ON r.id = rm.route_id
 		JOIN channels c ON c.id = rm.channel_id
@@ -333,7 +334,7 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 	out := []PendingAcceptanceMember{}
 	for rows.Next() {
 		var p PendingAcceptanceMember
-		if err := rows.Scan(&p.MemberID, &p.RouteID, &p.ChannelID, &p.Model, &p.Attempts); err != nil {
+		if err := rows.Scan(&p.MemberID, &p.RouteID, &p.ChannelID, &p.ChannelName, &p.Model, &p.Attempts); err != nil {
 			return nil, fmt.Errorf("output acceptance pending scan: %w", err)
 		}
 		out = append(out, p)
