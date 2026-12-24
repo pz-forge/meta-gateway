@@ -115,6 +115,7 @@ import type {
   ChannelModelTestResult,
   PluginHookStatus,
   OutputAcceptanceResponse,
+  ChannelOutputCap,
 } from "./types";
 
 import { teamCSRF, teamSessionGeneration } from "../team/transport";
@@ -741,6 +742,14 @@ export const api = (client: ApiClient) => ({
   },
   recheckOutputAcceptance: (memberId: number) =>
     client.delete(`/admin/output-acceptance?member_id=${memberId}`),
+  // Learned silent-output ceilings per channel/model; forgetting one lets the
+  // channel serve those models again instead of being steered away for 24h.
+  channelOutputCaps: (signal?: AbortSignal) =>
+    client.get<{ items: ChannelOutputCap[]; count: number }>("/admin/channel-output-caps", signal),
+  forgetChannelOutputCap: (channelId: number, model: string) =>
+    client.delete(
+      `/admin/channel-output-caps?channel_id=${channelId}&model=${encodeURIComponent(model)}`,
+    ),
   missingModels: (signal?: AbortSignal) =>
     client.get<{
       items: Array<{

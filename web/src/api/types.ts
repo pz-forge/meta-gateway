@@ -2529,3 +2529,18 @@ export interface OutputAcceptanceResponse {
   count: number;
   failed: number;
 }
+
+/**
+ * A silent output ceiling learned for one channel/model pair: the upstream
+ * returned finish_reason=length far below the requested budget. Routing avoids
+ * the channel for up to 24h while the row exists.
+ */
+export interface ChannelOutputCap {
+  channel_id: number;
+  model: string;
+  cap_tokens: number;
+  source: string;
+  observations: number;
+  first_seen: string;
+  last_seen: string;
+}

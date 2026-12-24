@@ -43,6 +43,7 @@ import { SiteNewsPanel } from "./SiteNewsPanel";
 import { ResponseCachePanel } from "./ResponseCachePanel";
 import { CatalogUnmatchedPanel } from "./CatalogUnmatchedPanel";
 import { OutputAcceptancePanel } from "./OutputAcceptancePanel";
+import { OutputCapsPanel } from "./OutputCapsPanel";
 import { UsageBillingPanel } from "./UsageBillingPanel";
 
 /** Bucket labels are formatted here so they follow the viewer's timezone. */
@@ -555,6 +556,7 @@ export function DashboardView({
         {caps.consoleLinks ? <ResponseCachePanel /> : null}
         {caps.consoleLinks ? <CatalogUnmatchedPanel /> : null}
         {caps.consoleLinks ? <OutputAcceptancePanel /> : null}
+        {caps.consoleLinks ? <OutputCapsPanel /> : null}
         {caps.consoleLinks ? <UsageBillingPanel /> : null}
 
         {/* 3. 全景流量波形与状态分布监视舱 (Traffic & Result Matrix)

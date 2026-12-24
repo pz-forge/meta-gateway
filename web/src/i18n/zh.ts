@@ -3819,4 +3819,15 @@ export const zh: Dict = {
   "acceptance.recheckFailed": "重新排队失败：{error}",
   "acceptance.detail": "原因",
   "acceptance.progress": "已尝试 {attempts} 次 · 检查于 {when}",
+  "outputCaps.title": "输出上限学习",
+  "outputCaps.lede":
+    "上游在远低于请求预算处就以 finish_reason=length 截断时，网关会记下这个静默上限，并在最多 24h 内让路由避开该渠道。上游调高上限后可以在这里忘掉旧上限。",
+  "outputCaps.empty": "没有已学到的输出上限 —— 目前没有上游在静默截断答案。",
+  "outputCaps.summary": "共 {count} 条已学上限",
+  "outputCaps.capTokens": "{tokens} tokens",
+  "outputCaps.observations": "已观测 {count} 次",
+  "outputCaps.lastSeen": "最近 {when}",
+  "outputCaps.forget": "清除",
+  "outputCaps.forgotten": "已清除渠道 #{channel} 的 {model} 上限。",
+  "outputCaps.forgetFailed": "清除失败：{error}",
 };

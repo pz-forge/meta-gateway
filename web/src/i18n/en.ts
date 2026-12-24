@@ -4085,4 +4085,16 @@ export const en: Dict = {
   "acceptance.recheckFailed": "Re-check failed: {error}",
   "acceptance.detail": "Reason",
   "acceptance.progress": "Attempts {attempts} · checked {when}",
+  "outputCaps.title": "Learned output ceilings",
+  "outputCaps.lede":
+    "When an upstream stops far below the requested budget with finish_reason=length, the gateway records that silent ceiling and steers routing away from the channel for up to 24h. Forget a ceiling here once the upstream has raised its limit.",
+  "outputCaps.empty":
+    "No learned output ceilings — no upstream is silently truncating answers right now.",
+  "outputCaps.summary": "{count} learned ceiling(s)",
+  "outputCaps.capTokens": "{tokens} tokens",
+  "outputCaps.observations": "observed {count}×",
+  "outputCaps.lastSeen": "last seen {when}",
+  "outputCaps.forget": "Forget",
+  "outputCaps.forgotten": "Ceiling for {model} on channel #{channel} forgotten.",
+  "outputCaps.forgetFailed": "Forget failed: {error}",
 };
