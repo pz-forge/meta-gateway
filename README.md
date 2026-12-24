@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 264 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 265 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.189.1 | **修复 Release 工作流在缺 `CHANGELOG.md` 时直接失败**：fork 保留的上游 `release.yml` 在「Extract changelog section」步骤无条件 `awk` 读 `CHANGELOG.md`，工作区里没有该文件时 `awk: cannot open file` 以 exit 2 失败（v4.189.0 的 Release 就因此失败：镜像已推 GHCR 但 GitHub Release 没建）。已恢复被误删的 `CHANGELOG.md`（3667 行），并把该步骤改为仅文件存在时才解析，缺失时走既有的 `found=false` 告警 + 生成式 notes 分支。 |
 | v4.189.0 | **控制台新增「输出上限学习」面板**：上游在远低于预算处 `finish_reason=length` 截断时，网关学到 `channel_output_caps` 上限并让路由最多 24h 避开该渠道（「输出上限持久化学习」），但 `/admin/channel-output-caps` 的 GET/DELETE 一直没有控制台入口——看学到了什么、清掉误学上限只能 SSH 改库，渠道会被一直绕开。新增 `OutputCapsPanel.tsx`：列出每条已学上限（`model`、`channel #id`、`cap_tokens`、`source`、观测次数、最近时间），每行「清除」走 `DELETE /admin/channel-output-caps?channel_id=&model=`（model 做 URL 编码，含斜杠也能清），空态说明当前无静默截断；`api.client` 新增 `channelOutputCaps` / `forgetChannelOutputCap` 与 `ChannelOutputCap` 类型，i18n 中英各 10 条 `outputCaps.*`；回归测试 `OutputCapsPanel.test.tsx`（列表+清除发 DELETE、`openai/gpt-5` 编码、空态）；`vitest` 660 通过（原 657）。 |
 | v4.188.0 | **`/admin/output-acceptance` 支持 `?ok=0/1` 与 `?limit=N`（服务端筛选+截断），验收面板改用它**：上一轮刚上线的验收面板每 30s 拉一次完整 verdict 列表（生产 1193 条 ≈ 284KB JSON），只为显示最多 20 条失败项。现在 `store.OutputAcceptance.ListFiltered(ok *bool, limit int)` 走 SQL `WHERE ok = ?` + `LIMIT ?`（`List()` 改为调用它，等价旧行为），新增 `Counts()` 用一次聚合查询给出全局 `count`/`failed`（返回体仍是 `{items,count,failed}`，`count`/`failed` 语义不变）；handler 解析 `ok`（`0/1/true/false/yes/no`，其余 400 `ok must be 0 or 1`）与 `limit`（负数/非数字 400，>500 截到 500）；面板改为请求 `?ok=0&limit=20`，去掉前端 filter/sort/slice。实测该查询把面板轮询体积从约 284KB 降到失败尾的大小。回归测试 `TestAdminOutputAcceptanceFilterAndLimit`（失败/通过筛选、limit、全局计数、无参全量、limit 截顶、非法参数 400）。 |
 | v4.187.0 | **控制台新增「长输出验收」面板**：后台巡检给每个路由成员写验收结论（`member_output_acceptance`，接口 `/admin/output-acceptance` 的 GET/DELETE 早就有了，但控制台完全没有入口——想知道哪个成员被截断/报错、为什么一直在退避只能 SSH 上去 curl，修完上游也没法让它立刻重验）。现在 `Dashboard` 在运营模式（`caps.consoleLinks`）多一张卡片：顶部显示「N 条结论里 M 条未通过」，按 `checked_at` 倒序列出未通过成员（`model → upstream_model · channel · member`、原因 `detail`、已尝试次数、检查时间、下次复查时间），每行「重新验收」按钮走 `DELETE /admin/output-acceptance?member_id=` 删掉旧 verdict、让巡检下一轮重新排队，全通过/无结论各有空态文案。`api.client` 新增 `outputAcceptance` / `recheckOutputAcceptance` 与 `OutputAcceptanceVerdict` 类型，i18n 中英各 9 条。回归测试 `OutputAcceptancePanel.test.tsx`（失败明细 + 重新验收发 DELETE、全通过空态、无结论空态）；`vitest` 657 通过（原 654）。 |
