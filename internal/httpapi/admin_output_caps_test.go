@@ -1,0 +1,236 @@
+package httpapi_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"testing"
+
+	"github.com/lan/meta-gateway/internal/domain"
+	"github.com/lan/meta-gateway/internal/store"
+)
+
+// TestAdminChannelOutputCapsListAndDelete covers the ops surface for the
+// learned silent ceilings: list what the gateway believes, and forget one so
+// the next request retries that channel without waiting for the 24h TTL.
+func TestAdminChannelOutputCapsListAndDelete(t *testing.T) {
+	base, _, db := setupServer(t, "http://127.0.0.1:1")
+
+	if err := db.ChannelOutputCap.Record(7, "deepseek-v4.1-flash", 909, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ChannelOutputCap.Record(7, "glm-5.3", 4000, "probe"); err != nil {
+		t.Fatal(err)
+	}
+
+	status, payload := adminJSONBody(t, base, "admin-secret", http.MethodGet, "/admin/channel-output-caps", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list status = %d body %s", status, payload)
+	}
+	var list struct {
+		Items []store.ChannelOutputCap `json:"items"`
+		Count int                      `json:"count"`
+	}
+	if err := json.Unmarshal(payload, &list); err != nil {
+		t.Fatalf("decode list: %v (%s)", err, payload)
+	}
+	if list.Count != 2 || len(list.Items) != 2 {
+		t.Fatalf("count = %d items = %d, want 2", list.Count, len(list.Items))
+	}
+
+	// Missing params must be a 400, not a silent full-table wipe.
+	for _, path := range []string{
+		"/admin/channel-output-caps",
+		"/admin/channel-output-caps?channel_id=7",
+		"/admin/channel-output-caps?model=deepseek-v4.1-flash",
+		"/admin/channel-output-caps?channel_id=0&model=x",
+	} {
+		status, payload := adminJSONBody(t, base, "admin-secret", http.MethodDelete, path, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("DELETE %s status = %d body %s, want 400", path, status, payload)
+		}
+	}
+	if n, _ := db.ChannelOutputCap.List(); len(n) != 2 {
+		t.Fatalf("bad deletes removed rows: %+v", n)
+	}
+
+	// Model names with slashes survive as a query param (not a path segment).
+	if err := db.ChannelOutputCap.Record(9, "meta-llama/Llama-3.3-70B", 500, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	status, payload = adminJSONBody(t, base, "admin-secret", http.MethodDelete,
+		"/admin/channel-output-caps?channel_id=9&model=meta-llama%2FLlama-3.3-70B", nil)
+	if status != http.StatusOK {
+		t.Fatalf("delete status = %d body %s", status, payload)
+	}
+	if got, err := db.ChannelOutputCap.Get(9, "meta-llama/Llama-3.3-70B"); err != nil || got != nil {
+		t.Fatalf("cap not deleted: got=%+v err=%v", got, err)
+	}
+
+	// And the original one stays until deleted.
+	status, payload = adminJSONBody(t, base, "admin-secret", http.MethodDelete,
+		"/admin/channel-output-caps?channel_id=7&model=deepseek-v4.1-flash", nil)
+	if status != http.StatusOK {
+		t.Fatalf("delete status = %d body %s", status, payload)
+	}
+	if got, _ := db.ChannelOutputCap.Get(7, "deepseek-v4.1-flash"); got != nil {
+		t.Fatalf("cap still present: %+v", got)
+	}
+	if got, _ := db.ChannelOutputCap.Get(7, "glm-5.3"); got == nil {
+		t.Fatal("unrelated cap was deleted")
+	}
+}
+
+// TestAdminOutputAcceptanceListPendingAndRecheck covers the acceptance ops
+// surface: inspect verdicts, see who is still pending, and forget one verdict
+// so the sweep re-checks the member (what used to take a manual SQL DELETE).
+func TestAdminOutputAcceptanceListPendingAndRecheck(t *testing.T) {
+	base, _, db := setupServer(t, "http://127.0.0.1:1")
+
+	// setupServer creates a route member after migrations, so it is pending.
+	status, payload := adminJSONBody(t, base, "admin-secret", http.MethodGet, "/admin/output-acceptance?pending=1", nil)
+	if status != http.StatusOK {
+		t.Fatalf("pending status = %d body %s", status, payload)
+	}
+	var pending struct {
+		Pending []store.PendingAcceptanceMember `json:"pending"`
+		Count   int                             `json:"count"`
+	}
+	if err := json.Unmarshal(payload, &pending); err != nil {
+		t.Fatalf("decode pending: %v (%s)", err, payload)
+	}
+	if pending.Count == 0 || len(pending.Pending) == 0 {
+		t.Fatalf("expected the setup member to be pending, got %+v", pending)
+	}
+	memberID := pending.Pending[0].MemberID
+
+	// Record a failing verdict, then check the list view and its failed count.
+	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+		MemberID: memberID, ChannelID: pending.Pending[0].ChannelID, RouteID: pending.Pending[0].RouteID,
+		Model: pending.Pending[0].Model, OK: false, CompletionTokens: 909, CapTokens: 909,
+		Detail: "silent output cap",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, payload = adminJSONBody(t, base, "admin-secret", http.MethodGet, "/admin/output-acceptance", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list status = %d body %s", status, payload)
+	}
+	var list struct {
+		Items  []store.MemberOutputAcceptance `json:"items"`
+		Count  int                            `json:"count"`
+		Failed int                            `json:"failed"`
+	}
+	if err := json.Unmarshal(payload, &list); err != nil {
+		t.Fatalf("decode list: %v (%s)", err, payload)
+	}
+	if list.Count != 1 || list.Failed != 1 || list.Items[0].MemberID != memberID || list.Items[0].CapTokens != 909 {
+		t.Fatalf("unexpected list: %+v", list)
+	}
+
+	// Missing member_id is a 400 and changes nothing.
+	status, payload = adminJSONBody(t, base, "admin-secret", http.MethodDelete, "/admin/output-acceptance", nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("delete without id status = %d body %s", status, payload)
+	}
+	if got, _ := db.OutputAcceptance.Get(memberID); got == nil {
+		t.Fatal("bad delete wiped the verdict")
+	}
+
+	// A valid delete forgets the verdict so the sweep can pick the member up.
+	status, payload = adminJSONBody(t, base, "admin-secret", http.MethodDelete, "/admin/output-acceptance?member_id="+strconv.FormatInt(memberID, 10), nil)
+	if status != http.StatusOK {
+		t.Fatalf("delete status = %d body %s", status, payload)
+	}
+	if got, err := db.OutputAcceptance.Get(memberID); err != nil || got != nil {
+		t.Fatalf("verdict not deleted: got=%+v err=%v", got, err)
+	}
+	stillPending, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range stillPending {
+		if p.MemberID == memberID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("member %d not pending after verdict delete: %+v", memberID, stillPending)
+	}
+}
+
+// TestMemberReenableOrRemapInvalidatesAcceptance: a member that comes back from
+// disabled, or whose upstream mapping now points somewhere else, is effectively
+// a new member — its old long-output verdict must not keep it out of the sweep.
+func TestMemberReenableOrRemapInvalidatesAcceptance(t *testing.T) {
+	srv, db, _ := revealTestServer(t)
+	ch, err := db.Channel.Create(&domain.Channel{Name: "acc-ch", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := db.Route.Create(&domain.Route{ModelPattern: "acc-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: ch, Weight: 10, Priority: 5, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func() {
+		t.Helper()
+		if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+			MemberID: member, ChannelID: ch, RouteID: route, Model: "acc-model",
+			OK: true, CompletionTokens: 2048, Detail: "budget spent",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/admin/route-members/" + strconv.FormatInt(member, 10)
+
+	// A harmless edit must keep the verdict.
+	record()
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"priority": 6}); status != http.StatusOK {
+		t.Fatalf("priority update status=%d %s", status, raw)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got == nil {
+		t.Fatal("unrelated edit dropped the acceptance verdict")
+	}
+
+	// Disabling is not re-enabling: the verdict stays while the member sits out.
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"enabled": false}); status != http.StatusOK {
+		t.Fatalf("disable status=%d %s", status, raw)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got == nil {
+		t.Fatal("disabling already dropped the verdict")
+	}
+
+	// Enabling it again makes it pending for a fresh long-output check.
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"enabled": true}); status != http.StatusOK {
+		t.Fatalf("re-enable status=%d %s", status, raw)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got != nil {
+		t.Fatalf("re-enabled member kept its stale verdict: %+v", got)
+	}
+	if pending, _ := db.OutputAcceptance.Pending(10); len(pending) != 1 || pending[0].MemberID != member {
+		t.Fatalf("re-enabled member not pending: %+v", pending)
+	}
+
+	// Re-pointing the member at a different upstream model invalidates too.
+	record()
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"mapping_json": `{"real":"acc-model-v2"}`}); status != http.StatusOK {
+		t.Fatalf("mapping update status=%d %s", status, raw)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got != nil {
+		t.Fatalf("remapped member kept its stale verdict: %+v", got)
+	}
+
+	// Re-writing the same mapping value is not a change.
+	record()
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"mapping_json": `{"real":"acc-model-v2"}`}); status != http.StatusOK {
+		t.Fatalf("same-mapping update status=%d %s", status, raw)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got == nil {
+		t.Fatal("identical mapping dropped the verdict")
+	}
+}

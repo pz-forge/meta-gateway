@@ -307,6 +307,12 @@ func (h *AdminHandler) Register(r chi.Router) {
 	r.Post("/prompt-guards", h.createPromptGuard)
 	r.Put("/prompt-guards/{id}", h.updatePromptGuard)
 	r.Delete("/prompt-guards/{id}", h.deletePromptGuard)
+	// Learned silent output ceilings (channel × model) and new-member
+	// long-output acceptance verdicts: inspect, forget, re-check on demand.
+	r.Get("/channel-output-caps", h.listChannelOutputCaps)
+	r.Delete("/channel-output-caps", h.deleteChannelOutputCap)
+	r.Get("/output-acceptance", h.listOutputAcceptance)
+	r.Delete("/output-acceptance", h.deleteOutputAcceptance)
 	// Database maintenance (orphan GC + VACUUM).
 	r.Post("/db/gc", h.runDBGC)
 	r.Get("/db/gc", h.lastDBGC)

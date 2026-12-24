@@ -402,6 +402,16 @@ func (h *AdminHandler) updateRouteMember(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "route member vanished after update")
 		return
 	}
+	// A member that was just re-enabled, or whose upstream mapping changed, is
+	// no longer the member that was accepted: drop the stale long-output verdict
+	// so the background acceptance sweep checks the new shape instead of
+	// trusting a pass recorded for the old configuration.
+	if (fields["enabled"] && !existing.Enabled && updated.Enabled) ||
+		(fields["mapping_json"] && existing.MappingJSON != updated.MappingJSON) {
+		if err := h.db.OutputAcceptance.Delete(id); err != nil && h.logger != nil {
+			h.logger.Warn("output acceptance invalidation failed", "member", id, "error", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

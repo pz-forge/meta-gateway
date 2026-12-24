@@ -167,6 +167,19 @@ func (s *OutputAcceptanceStore) Get(memberID int64) (*MemberOutputAcceptance, er
 	return &m, nil
 }
 
+// Delete forgets one member's verdict so the acceptance sweep checks it again
+// on its next pass. Used when an operator fixes an upstream and wants the
+// re-check to happen on demand instead of waiting for a new member.
+func (s *OutputAcceptanceStore) Delete(memberID int64) error {
+	if memberID <= 0 {
+		return nil
+	}
+	if _, err := s.db.Exec(`DELETE FROM member_output_acceptance WHERE member_id = ?`, memberID); err != nil {
+		return fmt.Errorf("output acceptance delete: %w", err)
+	}
+	return nil
+}
+
 // List returns every acceptance verdict, newest check first.
 func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 	rows, err := s.db.Query(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at

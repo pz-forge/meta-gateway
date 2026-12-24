@@ -206,4 +206,29 @@ func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("list len = %d, want 1: %+v", len(list), list)
 	}
+
+	// Delete forgets the verdict so the member becomes pending again;
+	// non-positive ids are a no-op, not a full-table wipe.
+	if err := db.OutputAcceptance.Delete(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.OutputAcceptance.Delete(-1); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.OutputAcceptance.Get(pendingMember); got == nil {
+		t.Fatal("invalid delete removed the verdict")
+	}
+	if err := db.OutputAcceptance.Delete(pendingMember); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.OutputAcceptance.Get(pendingMember); err != nil || got != nil {
+		t.Fatalf("verdict not deleted: got=%+v err=%v", got, err)
+	}
+	pending, err = db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].MemberID != pendingMember {
+		t.Fatalf("pending after delete = %+v, want member %d back", pending, pendingMember)
+	}
 }
