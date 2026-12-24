@@ -148,14 +148,34 @@ func (s *Service) nextShrinkStreak(channelID int64) int {
 	if s.shrinkStreak == nil {
 		s.shrinkStreak = make(map[int64]int)
 	}
-	s.shrinkStreak[channelID]++
-	return s.shrinkStreak[channelID]
+	streak, ok := s.shrinkStreak[channelID]
+	if !ok && s.db != nil && s.db.DiscoveredModel != nil {
+		// Continue the persisted streak after a process restart so a real
+		// collapse is still accepted on the second round instead of being
+		// held again from zero after every deploy.
+		if persisted, err := s.db.DiscoveredModel.ShrinkStreak(channelID); err == nil {
+			streak = persisted
+		}
+	}
+	streak++
+	s.shrinkStreak[channelID] = streak
+	if s.db != nil && s.db.DiscoveredModel != nil {
+		if err := s.db.DiscoveredModel.SetShrinkStreak(channelID, streak); err != nil {
+			log.Printf("discovery: persist shrink streak channel=%d: %v", channelID, err)
+		}
+	}
+	return streak
 }
 
 func (s *Service) resetShrinkStreak(channelID int64) {
 	s.shrinkMu.Lock()
 	defer s.shrinkMu.Unlock()
 	delete(s.shrinkStreak, channelID)
+	if s.db != nil && s.db.DiscoveredModel != nil {
+		if err := s.db.DiscoveredModel.SetShrinkStreak(channelID, 0); err != nil {
+			log.Printf("discovery: clear shrink streak channel=%d: %v", channelID, err)
+		}
+	}
 }
 
 func New(db *store.DB, enc *crypto.Encrypter, registry *adapters.Registry) *Service {

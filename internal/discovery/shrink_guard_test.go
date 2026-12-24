@@ -8,6 +8,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/lan/meta-gateway/internal/adapters"
+	"github.com/lan/meta-gateway/internal/crypto"
+	"github.com/lan/meta-gateway/internal/discovery"
 )
 
 func modelsJSON(n int) string {
@@ -108,5 +112,45 @@ func TestRefreshAcceptsModerateShrinkImmediately(t *testing.T) {
 	}
 	if models, err := db.DiscoveredModel.List(&channelID); err != nil || len(models) != 30 {
 		t.Fatalf("models=%d err=%v, want 30", len(models), err)
+	}
+}
+
+// The shrink guard counter must survive a process restart: a channel whose
+// catalogue genuinely collapsed is accepted on the second round even if the
+// gateway was redeployed in between.
+func TestShrinkGuardSurvivesRestart(t *testing.T) {
+	var catalogue atomic.Int32
+	catalogue.Store(40)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, modelsJSON(int(catalogue.Load())))
+	}))
+	defer upstream.Close()
+	db, service, channelID := setupService(t, upstream.URL, "openai-compatible")
+
+	if _, err := service.Refresh(t.Context(), channelID); err != nil {
+		t.Fatal(err)
+	}
+	catalogue.Store(5)
+	first, err := service.Refresh(t.Context(), channelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.ShrinkGuard {
+		t.Fatalf("first collapse not guarded: %+v", first)
+	}
+
+	// Simulate a restart: a brand new Service on the same database.
+	enc, _ := crypto.New("discovery-test-key")
+	restarted := discovery.New(db, enc, adapters.NewRegistry(nil))
+	second, err := restarted.Refresh(t.Context(), channelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ShrinkGuard {
+		t.Fatalf("shrink guard restarted from zero: %+v", second)
+	}
+	models, err := db.DiscoveredModel.List(&channelID)
+	if err != nil || len(models) != 5 {
+		t.Fatalf("models=%d err=%v, want 5 after restart", len(models), err)
 	}
 }

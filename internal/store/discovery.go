@@ -260,3 +260,34 @@ func (s *DiscoveredModelStore) Reconcile(ctx context.Context, input ReconcileInp
 	}
 	return result, nil
 }
+
+// ShrinkStreak returns the persisted consecutive suspicious-shrink counter for
+// a channel (0 when none has been recorded).
+func (s *DiscoveredModelStore) ShrinkStreak(channelID int64) (int, error) {
+	var streak int
+	err := s.db.QueryRow(`SELECT streak FROM discovery_shrink_streaks WHERE channel_id = ?`, channelID).Scan(&streak)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("shrink streak get: %w", err)
+	}
+	return streak, nil
+}
+
+// SetShrinkStreak upserts a channel's shrink counter; a non-positive value
+// removes the row.
+func (s *DiscoveredModelStore) SetShrinkStreak(channelID int64, streak int) error {
+	if streak <= 0 {
+		if _, err := s.db.Exec(`DELETE FROM discovery_shrink_streaks WHERE channel_id = ?`, channelID); err != nil {
+			return fmt.Errorf("shrink streak clear: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.db.Exec(`INSERT INTO discovery_shrink_streaks (channel_id, streak, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(channel_id) DO UPDATE SET streak = excluded.streak, updated_at = excluded.updated_at`,
+		channelID, streak, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("shrink streak set: %w", err)
+	}
+	return nil
+}
