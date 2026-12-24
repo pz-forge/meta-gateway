@@ -326,3 +326,63 @@ func TestChannelUpstreamChangeInvalidatesOutputObservations(t *testing.T) {
 		t.Fatalf("verdict left behind after channel delete: %+v", got)
 	}
 }
+
+// TestDeletingRoutesPurgesAcceptanceVerdicts: member_output_acceptance has no
+// foreign key to route_members, so deleting a member or a whole route used to
+// leave its verdict behind forever. Deletion must clear it without touching
+// other members' verdicts.
+func TestDeletingRoutesPurgesAcceptanceVerdicts(t *testing.T) {
+	srv, db, _ := revealTestServer(t)
+	site, err := db.Site.Create(&domain.Site{Name: "purge-site", BaseURL: "https://purge.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := db.Credential.Create(&domain.Credential{SiteID: site, Kind: "api_key", SecretEnc: []byte("sk-purge"), Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{Name: "purge-ch", SiteID: &site, CredentialID: &cred, BaseURL: "https://purge.example.com", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := db.Route.Create(&domain.Route{ModelPattern: "purge-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: ch, Priority: 1, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: ch, GroupName: "backup", Priority: 2, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(member int64) {
+		t.Helper()
+		if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+			MemberID: member, ChannelID: ch, RouteID: route, Model: "purge-model",
+			OK: true, CompletionTokens: 2048, Detail: "budget spent",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(m1)
+	record(m2)
+
+	if status, _, raw := adminCall(t, srv.URL, http.MethodDelete, "/admin/route-members/"+strconv.FormatInt(m1, 10), nil); status != http.StatusOK {
+		t.Fatalf("delete member status=%d %s", status, raw)
+	}
+	if got, err := db.OutputAcceptance.Get(m1); err != nil || got != nil {
+		t.Fatalf("verdict for deleted member survived: %+v, %v", got, err)
+	}
+	if got, err := db.OutputAcceptance.Get(m2); err != nil || got == nil {
+		t.Fatalf("other member's verdict was dropped: %+v, %v", got, err)
+	}
+
+	if status, _, raw := adminCall(t, srv.URL, http.MethodDelete, "/admin/routes/"+strconv.FormatInt(route, 10), nil); status != http.StatusOK {
+		t.Fatalf("delete route status=%d %s", status, raw)
+	}
+	if got, err := db.OutputAcceptance.Get(m2); err != nil || got != nil {
+		t.Fatalf("verdict for member of deleted route survived: %+v, %v", got, err)
+	}
+}

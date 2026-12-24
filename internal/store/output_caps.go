@@ -212,6 +212,20 @@ func (s *OutputAcceptanceStore) DeleteByChannel(channelID int64) (int64, error) 
 	return n, nil
 }
 
+// PurgeOrphans deletes verdicts whose route member is gone. Members vanish
+// through route deletion (foreign-key cascade), single member deletion and
+// group deletion, while member_output_acceptance carries no foreign key, so
+// those rows would otherwise sit in the table forever.
+func (s *OutputAcceptanceStore) PurgeOrphans() (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM member_output_acceptance
+		WHERE NOT EXISTS (SELECT 1 FROM route_members rm WHERE rm.id = member_output_acceptance.member_id)`)
+	if err != nil {
+		return 0, fmt.Errorf("output acceptance purge orphans: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // List returns every acceptance verdict, newest check first.
 func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 	rows, err := s.db.Query(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at

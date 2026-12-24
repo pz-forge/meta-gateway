@@ -420,3 +420,54 @@ func TestDeleteByChannel(t *testing.T) {
 		t.Fatalf("channel 7 verdict survived: %+v, %v", got, err)
 	}
 }
+
+// TestPurgeOrphansDropsVerdictsOfDeletedMembers: verdicts whose route member is
+// gone can never be used again (Pending joins route_members), so the purge has
+// to remove them while leaving live members' verdicts untouched.
+func TestPurgeOrphansDropsVerdictsOfDeletedMembers(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`DELETE FROM member_output_acceptance`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "purge-site", BaseURL: "https://purge.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := db.Channel.Create(&domain.Channel{
+		SiteID: ptr(site), Name: "purge-ch", BaseURL: "https://purge.example.com",
+		TypeHint: "openai-compatible", Status: domain.StatusEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "purge-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveMember, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: channel, Priority: 1, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []*store.MemberOutputAcceptance{
+		{MemberID: liveMember, ChannelID: channel, RouteID: routeID, Model: "purge-model", OK: true, CompletionTokens: 2048, Detail: "ok"},
+		{MemberID: 987654, ChannelID: channel, RouteID: routeID, Model: "purge-model", OK: false, CompletionTokens: 900, Detail: "cap"},
+	} {
+		if err := db.OutputAcceptance.Record(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n, err := db.OutputAcceptance.PurgeOrphans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("purged = %d, want 1", n)
+	}
+	if got, err := db.OutputAcceptance.Get(987654); err != nil || got != nil {
+		t.Fatalf("orphan verdict survived: %+v, %v", got, err)
+	}
+	if got, err := db.OutputAcceptance.Get(liveMember); err != nil || got == nil {
+		t.Fatalf("live verdict was dropped: %+v, %v", got, err)
+	}
+}

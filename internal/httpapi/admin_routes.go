@@ -234,7 +234,26 @@ func (h *AdminHandler) deleteRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidateRoutingCaches()
+	// route_members cascade with the route, but member_output_acceptance has no
+	// foreign key, so the verdicts of the deleted members would linger.
+	h.purgeOutputAcceptanceOrphans()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// purgeOutputAcceptanceOrphans drops verdicts whose route member no longer
+// exists (route and group deletion remove members without touching the
+// verdict table) so the table does not grow forever.
+func (h *AdminHandler) purgeOutputAcceptanceOrphans() {
+	n, err := h.db.OutputAcceptance.PurgeOrphans()
+	if err != nil {
+		if h.logger != nil {
+			h.logger.Warn("output acceptance orphan purge failed", "error", err)
+		}
+		return
+	}
+	if n > 0 && h.logger != nil {
+		h.logger.Info("output acceptance orphan verdicts purged", "rows", n)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +502,9 @@ func (h *AdminHandler) deleteRouteMember(w http.ResponseWriter, r *http.Request)
 	if h.memberHealthClearer != nil {
 		h.memberHealthClearer.ClearMemberRuntime(id, member.ChannelID, false)
 	}
+	if err := h.db.OutputAcceptance.Delete(id); err != nil && h.logger != nil {
+		h.logger.Warn("output acceptance cleanup failed", "member", id, "error", err)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -532,6 +554,9 @@ func (h *AdminHandler) deleteRouteMemberGroup(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if removed > 0 {
+		h.purgeOutputAcceptanceOrphans()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "removed": removed})
 }
