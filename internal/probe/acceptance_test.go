@@ -335,6 +335,30 @@ func TestAcceptanceServiceSkipsUnrunnableMembers(t *testing.T) {
 	}
 }
 
+// TestAcceptanceServiceSkipsWildcardModel: a wildcard route ("acc-*") has no
+// concrete model to probe; checkOne must refuse to send the literal pattern
+// upstream and must not leave a failed verdict behind.
+func TestAcceptanceServiceSkipsWildcardModel(t *testing.T) {
+	db, pending := acceptanceFixture(t)
+	relayFake := &acceptanceRelay{status: 200, body: `{"choices":[{"finish_reason":"stop"}],"usage":{"completion_tokens":12}}`}
+	svc := NewAcceptanceService(db, relayFake, nil)
+
+	pending.Model = "acc-*"
+	if recorded := svc.checkOne(context.Background(), pending); recorded {
+		t.Fatal("wildcard model recorded a verdict, want skip")
+	}
+	if relayFake.calls != 0 {
+		t.Fatalf("relay calls = %d, want 0", relayFake.calls)
+	}
+	verdict, err := db.OutputAcceptance.Get(pending.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict != nil {
+		t.Fatalf("wildcard model stored verdict %+v, want none", verdict)
+	}
+}
+
 // TestAcceptanceServiceRunStopsOnCancel ensures the background loop returns
 // promptly when the app shuts down.
 func TestAcceptanceServiceRunStopsOnCancel(t *testing.T) {

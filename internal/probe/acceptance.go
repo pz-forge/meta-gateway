@@ -203,6 +203,13 @@ func isLengthStopReason(reason string) bool {
 // its verdict. It reports whether a verdict was stored (a member that could not
 // be run at all stays pending without a verdict).
 func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAcceptanceMember) bool {
+	// A wildcard route has no single concrete model to send; asking an upstream
+	// for the literal pattern ("gpt-4*") only earns a 4xx and a permanent failed
+	// verdict for a healthy member. Pending already filters these out.
+	if strings.ContainsAny(p.Model, "*?") {
+		s.logger.Info("acceptance: skipping wildcard route", "route", p.RouteID, "member", p.MemberID, "model", p.Model)
+		return false
+	}
 	rec := &store.MemberOutputAcceptance{
 		MemberID:  p.MemberID,
 		ChannelID: p.ChannelID,

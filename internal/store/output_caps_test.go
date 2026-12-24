@@ -298,7 +298,6 @@ func TestPendingSkipsCoolingMembersAndDisabledChannels(t *testing.T) {
 	if ids := pendingIDs(); len(ids) != 1 || ids[0] != memberID {
 		t.Fatalf("blank cooldown pending = %v, want [%d]", ids, memberID)
 	}
-	setCooldown("")
 	if _, err := db.Exec(`UPDATE route_members SET cooldown_until = NULL WHERE id = ?`, memberID); err != nil {
 		t.Fatal(err)
 	}
@@ -315,5 +314,52 @@ func TestPendingSkipsCoolingMembersAndDisabledChannels(t *testing.T) {
 	}
 	if ids := pendingIDs(); len(ids) != 1 || ids[0] != memberID {
 		t.Fatalf("re-enabled channel pending = %v, want [%d]", ids, memberID)
+	}
+}
+
+// TestPendingSkipsWildcardRoutes: a wildcard route ("gpt-4*") has no single
+// concrete model to probe. Sending the literal pattern upstream only earns a
+// 4xx, which the acceptance sweep would store as a permanent failed verdict on
+// a healthy member — so wildcard routes must never show up as pending.
+func TestPendingSkipsWildcardRoutes(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`DELETE FROM member_output_acceptance`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "wild-site", BaseURL: "http://example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := db.Channel.Create(&domain.Channel{
+		SiteID: ptr(site), Name: "wild-ch", BaseURL: "http://wild.example.com",
+		TypeHint: "openai-compatible", Status: domain.StatusEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	concreteRoute, err := db.Route.Create(&domain.Route{ModelPattern: "wild-concrete", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	concreteMember, err := db.RouteMember.Create(&domain.RouteMember{RouteID: concreteRoute, ChannelID: channel, Priority: 1, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pattern := range []string{"wild-*", "wild-?-v1", "wild-*-mini"} {
+		route, err := db.Route.Create(&domain.Route{ModelPattern: pattern, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: channel, Priority: 1, Weight: 100, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pending, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].MemberID != concreteMember {
+		t.Fatalf("pending = %+v, want only concrete member %d", pending, concreteMember)
 	}
 }

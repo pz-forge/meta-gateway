@@ -206,7 +206,10 @@ func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
 // routes/members are ignored so the sweep only spends tokens on live members.
 // Members still cooling down and channels that are switched off are also
 // skipped: the sweep would only burn a batch slot on a row that cannot be
-// called, starving the live members queued behind it.
+// called, starving the live members queued behind it. Wildcard routes
+// (model_pattern with * or ?) are skipped as well: there is no single concrete
+// model to ask an upstream for, so probing the literal pattern can only come
+// back 4xx and pin a permanent failed verdict on a perfectly healthy member.
 func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, error) {
 	if limit <= 0 {
 		limit = 2
@@ -220,6 +223,8 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 		  AND rm.enabled = 1
 		  AND r.enabled = 1
 		  AND trim(r.model_pattern) <> ''
+		  AND instr(r.model_pattern, '*') = 0
+		  AND instr(r.model_pattern, '?') = 0
 		  AND COALESCE(c.probe_disabled, 0) = 0
 		  AND c.status = 'enabled'
 		  AND (rm.cooldown_until IS NULL OR trim(rm.cooldown_until) = ''
