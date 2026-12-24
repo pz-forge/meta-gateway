@@ -234,3 +234,95 @@ func TestMemberReenableOrRemapInvalidatesAcceptance(t *testing.T) {
 		t.Fatal("identical mapping dropped the verdict")
 	}
 }
+
+// TestChannelUpstreamChangeInvalidatesOutputObservations: learned token
+// ceilings and long-output verdicts are measured against the upstream behind a
+// channel. Re-pointing the channel (new base URL, credential, rewrite, ...)
+// makes them stale, so they must be dropped and the members re-verified —
+// otherwise fixing a capped channel would keep it skipped for up to 24h and
+// its members would stay marked failed forever. A cosmetic edit (rename) must
+// not throw the observations away, and deleting a channel must not leak them.
+func TestChannelUpstreamChangeInvalidatesOutputObservations(t *testing.T) {
+	srv, db, _ := revealTestServer(t)
+	site, err := db.Site.Create(&domain.Site{Name: "obs-site", BaseURL: "https://old.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := db.Credential.Create(&domain.Credential{SiteID: site, Kind: "api_key", SecretEnc: []byte("sk-obs"), Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{Name: "obs-ch", SiteID: &site, CredentialID: &cred, BaseURL: "https://old.example.com", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := db.Route.Create(&domain.Route{ModelPattern: "obs-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: ch, Weight: 10, Priority: 5, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func() {
+		t.Helper()
+		if err := db.ChannelOutputCap.Record(ch, "obs-model", 900, "relay"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+			MemberID: member, ChannelID: ch, RouteID: route, Model: "obs-model",
+			OK: false, CompletionTokens: 900, CapTokens: 900, Detail: "silent output cap",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/admin/channels/" + strconv.FormatInt(ch, 10)
+
+	// A cosmetic rename changes nothing about what the upstream answers.
+	seed()
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"name": "obs-ch-renamed"}); status != http.StatusOK {
+		t.Fatalf("rename status=%d %s", status, raw)
+	}
+	if got, _ := db.ChannelOutputCap.Get(ch, "obs-model"); got == nil {
+		t.Fatal("rename dropped the learned ceiling")
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got == nil {
+		t.Fatal("rename dropped the acceptance verdict")
+	}
+
+	// Pointing the channel at a different upstream invalidates both.
+	if status, _, raw := adminCall(t, srv.URL, http.MethodPut, path, map[string]any{"base_url": "https://new.example.com"}); status != http.StatusOK {
+		t.Fatalf("base_url update status=%d %s", status, raw)
+	}
+	if got, _ := db.ChannelOutputCap.Get(ch, "obs-model"); got != nil {
+		t.Fatalf("stale ceiling survived the upstream change: %+v", got)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got != nil {
+		t.Fatalf("stale verdict survived the upstream change: %+v", got)
+	}
+	pending, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range pending {
+		if p.MemberID == member {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("member %d not pending after upstream change: %+v", member, pending)
+	}
+
+	// Deleting the channel purges the rows that have no FK to cascade.
+	seed()
+	if status, _, raw := adminCall(t, srv.URL, http.MethodDelete, path, nil); status != http.StatusOK {
+		t.Fatalf("delete status=%d %s", status, raw)
+	}
+	if got, _ := db.ChannelOutputCap.List(); len(got) != 0 {
+		t.Fatalf("learned ceilings left behind after channel delete: %+v", got)
+	}
+	if got, _ := db.OutputAcceptance.Get(member); got != nil {
+		t.Fatalf("verdict left behind after channel delete: %+v", got)
+	}
+}

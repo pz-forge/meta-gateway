@@ -363,3 +363,60 @@ func TestPendingSkipsWildcardRoutes(t *testing.T) {
 		t.Fatalf("pending = %+v, want only concrete member %d", pending, concreteMember)
 	}
 }
+
+// TestDeleteByChannel drops every learned ceiling and member verdict of one
+// channel while leaving the other channels alone — used when a channel's
+// upstream changes and when a channel is deleted (the tables have no FK).
+func TestDeleteByChannel(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`DELETE FROM member_output_acceptance`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM channel_output_caps`); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := db.ChannelOutputCap.DeleteByChannel(0); err != nil || n != 0 {
+		t.Fatalf("cap delete by channel 0 = %d, %v; want 0, nil", n, err)
+	}
+	if n, err := db.OutputAcceptance.DeleteByChannel(-1); err != nil || n != 0 {
+		t.Fatalf("acceptance delete by channel -1 = %d, %v; want 0, nil", n, err)
+	}
+
+	for _, model := range []string{"m-a", "m-b"} {
+		if err := db.ChannelOutputCap.Record(7, model, 900, "relay"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.ChannelOutputCap.Record(8, "m-a", 800, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []*store.MemberOutputAcceptance{
+		{MemberID: 101, ChannelID: 7, RouteID: 1, Model: "m-a", OK: true, CompletionTokens: 2048, Detail: "ok"},
+		{MemberID: 102, ChannelID: 7, RouteID: 1, Model: "m-b", OK: false, CompletionTokens: 900, Detail: "cap"},
+		{MemberID: 103, ChannelID: 8, RouteID: 1, Model: "m-a", OK: true, CompletionTokens: 2048, Detail: "ok"},
+	} {
+		if err := db.OutputAcceptance.Record(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n, err := db.ChannelOutputCap.DeleteByChannel(7); err != nil || n != 2 {
+		t.Fatalf("cap delete by channel 7 = %d, %v; want 2, nil", n, err)
+	}
+	if n, err := db.OutputAcceptance.DeleteByChannel(7); err != nil || n != 2 {
+		t.Fatalf("acceptance delete by channel 7 = %d, %v; want 2, nil", n, err)
+	}
+	if got, err := db.ChannelOutputCap.Get(7, "m-a"); err != nil || got != nil {
+		t.Fatalf("channel 7 cap survived: %+v, %v", got, err)
+	}
+	if got, err := db.ChannelOutputCap.Get(8, "m-a"); err != nil || got == nil {
+		t.Fatalf("channel 8 cap was dropped: %+v, %v", got, err)
+	}
+	if got, err := db.OutputAcceptance.Get(103); err != nil || got == nil {
+		t.Fatalf("channel 8 verdict was dropped: %+v, %v", got, err)
+	}
+	if got, err := db.OutputAcceptance.Get(101); err != nil || got != nil {
+		t.Fatalf("channel 7 verdict survived: %+v, %v", got, err)
+	}
+}

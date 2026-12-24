@@ -91,6 +91,22 @@ func (s *ChannelOutputCapStore) Delete(channelID int64, model string) error {
 	return nil
 }
 
+// DeleteByChannel removes every learned ceiling of one channel and returns how
+// many rows went away. The upstream behind a channel can change (new base URL,
+// credential or request rewrite); ceilings measured before that change belong
+// to the old upstream and must not keep steering long requests away from it.
+func (s *ChannelOutputCapStore) DeleteByChannel(channelID int64) (int64, error) {
+	if channelID <= 0 {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`DELETE FROM channel_output_caps WHERE channel_id = ?`, channelID)
+	if err != nil {
+		return 0, fmt.Errorf("channel output cap delete by channel: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // MemberOutputAcceptance is the long-output acceptance verdict persisted for
 // one route member.
 type MemberOutputAcceptance struct {
@@ -178,6 +194,22 @@ func (s *OutputAcceptanceStore) Delete(memberID int64) error {
 		return fmt.Errorf("output acceptance delete: %w", err)
 	}
 	return nil
+}
+
+// DeleteByChannel forgets every member verdict of one channel and returns how
+// many rows went away. Used when the channel's upstream changes (the verdicts
+// were measured against the old one, so the members should be re-checked) and
+// when a channel is deleted (the table has no foreign key to cascade).
+func (s *OutputAcceptanceStore) DeleteByChannel(channelID int64) (int64, error) {
+	if channelID <= 0 {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`DELETE FROM member_output_acceptance WHERE channel_id = ?`, channelID)
+	if err != nil {
+		return 0, fmt.Errorf("output acceptance delete by channel: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // List returns every acceptance verdict, newest check first.

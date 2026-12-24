@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -555,6 +556,9 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidateRoutingCaches()
+	if channelOutputIdentity(existing) != channelOutputIdentity(&ch) {
+		h.resetOutputObservations(id)
+	}
 	updated, err := h.db.Channel.GetByID(id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -567,6 +571,49 @@ func (h *AdminHandler) updateChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// channelOutputIdentity fingerprints the parts of a channel that decide what
+// the upstream answers with. When one of them changes, an output ceiling or a
+// long-output verdict measured earlier belongs to a different upstream and must
+// not keep steering traffic, so the learned observations are dropped.
+func channelOutputIdentity(ch *domain.Channel) string {
+	if ch == nil {
+		return ""
+	}
+	site, credential := "", ""
+	if ch.SiteID != nil {
+		site = strconv.FormatInt(*ch.SiteID, 10)
+	}
+	if ch.CredentialID != nil {
+		credential = strconv.FormatInt(*ch.CredentialID, 10)
+	}
+	return strings.Join([]string{
+		site, credential, ch.BaseURL, ch.TypeHint,
+		ch.UpstreamPathOverride, ch.UpstreamPathMap, ch.UpstreamRequestMap, ch.UpstreamResponseMap,
+		ch.PayloadRules, ch.PostBodyOverrides, ch.HeaderOverride, ch.SystemPrompt,
+		ch.MaxReasoningEffort, ch.ProxyURL, ch.AutoPromptCache, ch.StreamPolicy,
+	}, "\x00")
+}
+
+// resetOutputObservations clears what we learned about a channel's output
+// behaviour: the learned token ceilings learned from truncated answers and the
+// long-output acceptance verdicts of its members. Both stay stale for up to a
+// day (or forever, for verdicts) unless dropped after the upstream changed, so
+// fixing a capped channel would otherwise keep it skipped for long requests.
+func (h *AdminHandler) resetOutputObservations(channelID int64) {
+	caps, err := h.db.ChannelOutputCap.DeleteByChannel(channelID)
+	if err != nil && h.logger != nil {
+		h.logger.Warn("channel output cap invalidation failed", "channel", channelID, "error", err)
+	}
+	verdicts, err := h.db.OutputAcceptance.DeleteByChannel(channelID)
+	if err != nil && h.logger != nil {
+		h.logger.Warn("output acceptance invalidation failed", "channel", channelID, "error", err)
+	}
+	if (caps > 0 || verdicts > 0) && h.logger != nil {
+		h.logger.Info("channel upstream changed, output observations cleared",
+			"channel", channelID, "caps", caps, "verdicts", verdicts)
+	}
+}
+
 func (h *AdminHandler) deleteChannel(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r, "id")
 	if !ok {
@@ -577,6 +624,9 @@ func (h *AdminHandler) deleteChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidateRoutingCaches()
+	// Neither output table has a foreign key, so a deleted channel would leave
+	// its learned ceilings and member verdicts behind for good.
+	h.resetOutputObservations(id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
