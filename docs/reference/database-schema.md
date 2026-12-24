@@ -6,7 +6,7 @@
 引擎是 SQLite（WAL 模式），迁移脚本是 `internal/store/NNN_*.sql`，按文件名的数字序执行。
 本页由生成器**实际迁移一个临时数据库再读回 schema**得出，所以它反映的是代码最终产生的结构，而不是对 SQL 文本的解析结果。
 
-当前：`internal/store/` 下 **175** 个 `.sql` 文件，其中 **175** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
+当前：`internal/store/` 下 **177** 个 `.sql` 文件，其中 **177** 个已应用。两者不等是正常的——迁移历史上存在编号重复与退休：`026` / `027` / `028` 各有两个文件（按后缀安全排序），`060` 被 `067` 退休。
 
 ## 迁移铁律
 
@@ -26,7 +26,7 @@
 
 ## 表
 
-共 **73** 个表。
+共 **75** 个表。
 
 ### admin_totp · 4 列
 
@@ -165,6 +165,18 @@
 | `model` | TEXT | 是 | — | — |
 | `reason` | TEXT | 是 | '' | — |
 | `created_at` | TEXT | 是 | — | — |
+
+### channel_output_caps · 7 列
+
+| 列 | 类型 | NOT NULL | 默认值 | 主键 |
+| --- | --- | --- | --- | --- |
+| `channel_id` | INTEGER | 是 | — | 是 |
+| `model` | TEXT | 是 | — | 是 |
+| `cap_tokens` | INTEGER | 是 | — | — |
+| `source` | TEXT | 是 | 'relay' | — |
+| `observations` | INTEGER | 是 | 1 | — |
+| `first_seen` | TEXT | 是 | '' | — |
+| `last_seen` | TEXT | 是 | '' | — |
 
 ### channels · 60 列
 
@@ -427,6 +439,21 @@
 | `updated_at` | TEXT | 是 | — | — |
 | `quota_total_cost` | REAL | 是 | 0 | — |
 | `quota_used_cost` | REAL | 是 | 0 | — |
+
+### member_output_acceptance · 10 列
+
+| 列 | 类型 | NOT NULL | 默认值 | 主键 |
+| --- | --- | --- | --- | --- |
+| `member_id` | INTEGER | — | — | 是 |
+| `channel_id` | INTEGER | 是 | 0 | — |
+| `route_id` | INTEGER | 是 | 0 | — |
+| `model` | TEXT | 是 | '' | — |
+| `upstream_model` | TEXT | 是 | '' | — |
+| `ok` | INTEGER | 是 | 0 | — |
+| `completion_tokens` | INTEGER | 是 | 0 | — |
+| `cap_tokens` | INTEGER | 是 | 0 | — |
+| `detail` | TEXT | 是 | '' | — |
+| `checked_at` | TEXT | 是 | '' | — |
 
 ### model_aggregates · 7 列
 

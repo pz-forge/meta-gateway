@@ -528,6 +528,36 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				continue
 			}
 		}
+		// Learned silent-output-cap gate: a member that previously clipped an
+		// answer (finish_reason=length short of the client's budget) is kept in
+		// channel_output_caps with the ceiling its upstream enforced. Skip it
+		// when the client left output unbounded or asked for more than that
+		// ceiling — but only if another candidate can take the request, so a
+		// route whose every member is capped still serves instead of failing.
+		if !req.Probe {
+			if capTokens := s.learnedOutputCap(candidate.Channel.ID, effectiveModel); capTokens > 0 {
+				maxOut := requestMaxOutputTokens(req.Body)
+				if (maxOut <= 0 || maxOut > capTokens) && s.hasUncappedAlternative(decision, candidate.Member.ID, maxOut, excludedMembers) {
+					excludedMembers[candidate.Member.ID] = struct{}{}
+					constraint.PreferChannel = candidate.Channel.ID
+					if last != nil && last.Body != nil {
+						_ = last.Body.Close()
+					}
+					last = preserve(&relay.Result{StatusCode: http.StatusServiceUnavailable, Err: fmt.Errorf("model %s silently capped at %d output tokens on channel %d", effectiveModel, capTokens, candidate.Channel.ID)})
+					lastMeta = &AttemptMeta{
+						ChannelID:     candidate.Channel.ID,
+						ChannelName:   candidate.Channel.Name,
+						MemberID:      candidate.Member.ID,
+						Priority:      candidate.Member.Priority,
+						Weight:        candidate.Member.Weight,
+						UpstreamModel: effectiveModel,
+					}
+					log.Printf("proxy: channel=%d model=%s skipped: learned output cap %d tokens (requested max output %d)", candidate.Channel.ID, effectiveModel, capTokens, maxOut)
+					attempt--
+					continue
+				}
+			}
+		}
 		// Channel-scoped rules are evaluated only once the candidate is known;
 		// applying them before selection would incorrectly affect every channel.
 		requestBody, guardReject, guardExcludeChannel := channelPromptGuards(promptGuardRules, candidate.Channel.ID, req.Model, req.Body)
@@ -1255,6 +1285,10 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				requested := requestMaxOutputTokens(req.Body)
 				result.Body = newPrematureTruncationBody(result.Body, requested, func(completion int) {
 					log.Printf("proxy: premature output truncation request_id=%s channel_id=%d member_id=%d model=%s upstream_model=%s completion_tokens=%d requested_max_tokens=%d; cooling member for %s", req.RequestID, candidate.Channel.ID, candidate.Member.ID, req.Model, effectiveModel, completion, requested, prematureTruncationCooldown)
+					// Persist the ceiling this upstream enforced so later
+					// requests skip the capped member instead of rediscovering
+					// the clip every cooldown cycle.
+					s.learnChannelOutputCap(candidate.Channel.ID, effectiveModel, completion, "relay")
 					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, prematureTruncationCooldown, "premature_truncation", false)
 					if stickyStore != nil && sessionKey != "" {
 						stickyStore.Unbind(sessionKey, candidate.Channel.ID)

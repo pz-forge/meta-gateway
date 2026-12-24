@@ -1,0 +1,223 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// ChannelOutputCap is the silent output ceiling learned for one upstream
+// channel/model pair: the member ended with finish_reason=length before the
+// client's output budget was spent, and emitted this many completion tokens.
+type ChannelOutputCap struct {
+	ChannelID    int64  `json:"channel_id"`
+	Model        string `json:"model"`
+	CapTokens    int    `json:"cap_tokens"`
+	Source       string `json:"source"`
+	Observations int    `json:"observations"`
+	FirstSeen    string `json:"first_seen"`
+	LastSeen     string `json:"last_seen"`
+}
+
+// ChannelOutputCapStore persists learned silent output ceilings.
+type ChannelOutputCapStore struct{ db *sql.DB }
+
+// Record upserts the observed ceiling for a channel/model pair. Repeated
+// observations refresh last_seen and bump observations; the most recent
+// ceiling wins so an upstream that changes its limit overwrites the old one.
+func (s *ChannelOutputCapStore) Record(channelID int64, model string, capTokens int, source string) error {
+	if channelID <= 0 || model == "" || capTokens <= 0 {
+		return nil
+	}
+	if source == "" {
+		source = "relay"
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(`INSERT INTO channel_output_caps
+		(channel_id, model, cap_tokens, source, observations, first_seen, last_seen)
+		VALUES (?, ?, ?, ?, 1, ?, ?)
+		ON CONFLICT(channel_id, model) DO UPDATE SET
+			cap_tokens = excluded.cap_tokens,
+			source = excluded.source,
+			observations = channel_output_caps.observations + 1,
+			last_seen = excluded.last_seen`,
+		channelID, model, capTokens, source, now, now)
+	if err != nil {
+		return fmt.Errorf("channel output cap record: %w", err)
+	}
+	return nil
+}
+
+// Get returns the recorded ceiling for a channel/model pair, or (nil, nil)
+// when none has been learned.
+func (s *ChannelOutputCapStore) Get(channelID int64, model string) (*ChannelOutputCap, error) {
+	row := s.db.QueryRow(`SELECT channel_id, model, cap_tokens, source, observations, first_seen, last_seen
+		FROM channel_output_caps WHERE channel_id = ? AND model = ?`, channelID, model)
+	var c ChannelOutputCap
+	if err := row.Scan(&c.ChannelID, &c.Model, &c.CapTokens, &c.Source, &c.Observations, &c.FirstSeen, &c.LastSeen); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("channel output cap get: %w", err)
+	}
+	return &c, nil
+}
+
+// List returns every learned ceiling, most recently observed first.
+func (s *ChannelOutputCapStore) List() ([]ChannelOutputCap, error) {
+	rows, err := s.db.Query(`SELECT channel_id, model, cap_tokens, source, observations, first_seen, last_seen
+		FROM channel_output_caps ORDER BY last_seen DESC, channel_id, model`)
+	if err != nil {
+		return nil, fmt.Errorf("channel output cap list: %w", err)
+	}
+	defer rows.Close()
+	out := []ChannelOutputCap{}
+	for rows.Next() {
+		var c ChannelOutputCap
+		if err := rows.Scan(&c.ChannelID, &c.Model, &c.CapTokens, &c.Source, &c.Observations, &c.FirstSeen, &c.LastSeen); err != nil {
+			return nil, fmt.Errorf("channel output cap list scan: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Delete removes a learned ceiling (e.g. after the upstream raised its limit).
+func (s *ChannelOutputCapStore) Delete(channelID int64, model string) error {
+	if _, err := s.db.Exec(`DELETE FROM channel_output_caps WHERE channel_id = ? AND model = ?`, channelID, model); err != nil {
+		return fmt.Errorf("channel output cap delete: %w", err)
+	}
+	return nil
+}
+
+// MemberOutputAcceptance is the long-output acceptance verdict persisted for
+// one route member.
+type MemberOutputAcceptance struct {
+	MemberID         int64  `json:"member_id"`
+	ChannelID        int64  `json:"channel_id"`
+	RouteID          int64  `json:"route_id"`
+	Model            string `json:"model"`
+	UpstreamModel    string `json:"upstream_model"`
+	OK               bool   `json:"ok"`
+	CompletionTokens int    `json:"completion_tokens"`
+	CapTokens        int    `json:"cap_tokens"`
+	Detail           string `json:"detail"`
+	CheckedAt        string `json:"checked_at"`
+}
+
+// PendingAcceptanceMember is a newly added enabled route member that has not
+// received a long-output acceptance run yet.
+type PendingAcceptanceMember struct {
+	MemberID  int64  `json:"member_id"`
+	ChannelID int64  `json:"channel_id"`
+	RouteID   int64  `json:"route_id"`
+	Model     string `json:"model"`
+}
+
+// OutputAcceptanceStore persists per-member acceptance verdicts.
+type OutputAcceptanceStore struct{ db *sql.DB }
+
+// Record upserts one member's acceptance verdict.
+func (s *OutputAcceptanceStore) Record(m *MemberOutputAcceptance) error {
+	if m == nil || m.MemberID <= 0 {
+		return nil
+	}
+	checked := m.CheckedAt
+	if checked == "" {
+		checked = time.Now().UTC().Format(time.RFC3339)
+	}
+	ok := 0
+	if m.OK {
+		ok = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO member_output_acceptance
+		(member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(member_id) DO UPDATE SET
+			channel_id = excluded.channel_id,
+			route_id = excluded.route_id,
+			model = excluded.model,
+			upstream_model = excluded.upstream_model,
+			ok = excluded.ok,
+			completion_tokens = excluded.completion_tokens,
+			cap_tokens = excluded.cap_tokens,
+			detail = excluded.detail,
+			checked_at = excluded.checked_at`,
+		m.MemberID, m.ChannelID, m.RouteID, m.Model, m.UpstreamModel, ok, m.CompletionTokens, m.CapTokens, m.Detail, checked)
+	if err != nil {
+		return fmt.Errorf("output acceptance record: %w", err)
+	}
+	return nil
+}
+
+// Get returns one member's verdict, or (nil, nil) when it has no record.
+func (s *OutputAcceptanceStore) Get(memberID int64) (*MemberOutputAcceptance, error) {
+	row := s.db.QueryRow(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at
+		FROM member_output_acceptance WHERE member_id = ?`, memberID)
+	var m MemberOutputAcceptance
+	var ok int
+	if err := row.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("output acceptance get: %w", err)
+	}
+	m.OK = ok != 0
+	return &m, nil
+}
+
+// List returns every acceptance verdict, newest check first.
+func (s *OutputAcceptanceStore) List() ([]MemberOutputAcceptance, error) {
+	rows, err := s.db.Query(`SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at
+		FROM member_output_acceptance ORDER BY checked_at DESC, member_id DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("output acceptance list: %w", err)
+	}
+	defer rows.Close()
+	out := []MemberOutputAcceptance{}
+	for rows.Next() {
+		var m MemberOutputAcceptance
+		var ok int
+		if err := rows.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt); err != nil {
+			return nil, fmt.Errorf("output acceptance list scan: %w", err)
+		}
+		m.OK = ok != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// Pending returns newly added enabled route members that still have no
+// acceptance verdict. Channels opted out of probes are skipped, and disabled
+// routes/members are ignored so the sweep only spends tokens on live members.
+func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, error) {
+	if limit <= 0 {
+		limit = 2
+	}
+	rows, err := s.db.Query(`SELECT rm.id, rm.route_id, rm.channel_id, r.model_pattern
+		FROM route_members rm
+		JOIN routes r ON r.id = rm.route_id
+		JOIN channels c ON c.id = rm.channel_id
+		LEFT JOIN member_output_acceptance a ON a.member_id = rm.id
+		WHERE a.member_id IS NULL
+		  AND rm.enabled = 1
+		  AND r.enabled = 1
+		  AND trim(r.model_pattern) <> ''
+		  AND COALESCE(c.probe_disabled, 0) = 0
+		ORDER BY rm.id ASC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("output acceptance pending: %w", err)
+	}
+	defer rows.Close()
+	out := []PendingAcceptanceMember{}
+	for rows.Next() {
+		var p PendingAcceptanceMember
+		if err := rows.Scan(&p.MemberID, &p.RouteID, &p.ChannelID, &p.Model); err != nil {
+			return nil, fmt.Errorf("output acceptance pending scan: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

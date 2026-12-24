@@ -39,6 +39,10 @@ type DB struct {
 	Usage           *UsageStore
 	ModelRatio      *ModelRatioStore
 	Group           *GroupStore
+	// ChannelOutputCap holds learned silent output ceilings per channel×model.
+	ChannelOutputCap *ChannelOutputCapStore
+	// OutputAcceptance holds long-output acceptance verdicts per route member.
+	OutputAcceptance *OutputAcceptanceStore
 	// Display holds the site's money presentation (symbol + rate).
 	Display *DisplaySettingsStore
 }
@@ -103,32 +107,34 @@ func openWithMaxConns(dataDir string, maxOpenConns int, migrate bool) (*DB, erro
 	credentialStore := newCredentialStore(sqldb)
 	siteStore.onDelete = credentialStore.ClearCache
 	db := &DB{
-		DB:              sqldb,
-		Site:            siteStore,
-		Credential:      credentialStore,
-		Channel:         &ChannelStore{db: sqldb, onCredentialsChanged: credentialStore.ClearCache, onSitesChanged: siteStore.ClearCache},
-		DiscoveredModel: &DiscoveredModelStore{db: sqldb, credential: credentialStore},
-		Route:           &RouteStore{db: sqldb},
-		RouteMember:     &RouteMemberStore{db: sqldb},
-		DownstreamKey:   newDownstreamKeyStore(sqldb),
-		ProxyLog:        &ProxyLogStore{db: sqldb},
-		CheckinLog:      &CheckinLogStore{db: sqldb},
-		AuditEvent:      &AuditEventStore{db: sqldb},
-		BackupRecord:    &BackupRecordStore{db: sqldb},
-		Plugin:          &PluginStore{db: sqldb},
-		WebDAVSettings:  &WebDAVSettingsStore{db: sqldb},
-		AdminTOTP:       &AdminTOTPStore{db: sqldb},
-		ModelMetadata:   &ModelMetadataStore{db: sqldb},
-		ModelCapability: &ModelCapabilityStore{db: sqldb},
-		ModelCatalog:    &ModelCatalogStore{db: sqldb},
-		ErrorRule:       &ErrorPassRuleStore{db: sqldb},
-		HealthHistory:   &HealthHistoryStore{db: sqldb},
-		AlertRule:       &AlertRuleStore{db: sqldb},
-		PromptGuard:     &PromptGuardStore{db: sqldb},
-		RuntimeSettings: &RuntimeSettingsStore{db: sqldb},
-		Usage:           &UsageStore{db: sqldb},
-		ModelRatio:      newModelRatioStore(sqldb),
-		Group:           newGroupStore(sqldb),
+		DB:               sqldb,
+		Site:             siteStore,
+		Credential:       credentialStore,
+		Channel:          &ChannelStore{db: sqldb, onCredentialsChanged: credentialStore.ClearCache, onSitesChanged: siteStore.ClearCache},
+		DiscoveredModel:  &DiscoveredModelStore{db: sqldb, credential: credentialStore},
+		Route:            &RouteStore{db: sqldb},
+		RouteMember:      &RouteMemberStore{db: sqldb},
+		DownstreamKey:    newDownstreamKeyStore(sqldb),
+		ProxyLog:         &ProxyLogStore{db: sqldb},
+		CheckinLog:       &CheckinLogStore{db: sqldb},
+		AuditEvent:       &AuditEventStore{db: sqldb},
+		BackupRecord:     &BackupRecordStore{db: sqldb},
+		Plugin:           &PluginStore{db: sqldb},
+		WebDAVSettings:   &WebDAVSettingsStore{db: sqldb},
+		AdminTOTP:        &AdminTOTPStore{db: sqldb},
+		ModelMetadata:    &ModelMetadataStore{db: sqldb},
+		ModelCapability:  &ModelCapabilityStore{db: sqldb},
+		ModelCatalog:     &ModelCatalogStore{db: sqldb},
+		ErrorRule:        &ErrorPassRuleStore{db: sqldb},
+		HealthHistory:    &HealthHistoryStore{db: sqldb},
+		AlertRule:        &AlertRuleStore{db: sqldb},
+		PromptGuard:      &PromptGuardStore{db: sqldb},
+		RuntimeSettings:  &RuntimeSettingsStore{db: sqldb},
+		Usage:            &UsageStore{db: sqldb},
+		ModelRatio:       newModelRatioStore(sqldb),
+		Group:            newGroupStore(sqldb),
+		ChannelOutputCap: &ChannelOutputCapStore{db: sqldb},
+		OutputAcceptance: &OutputAcceptanceStore{db: sqldb},
 	}
 	// Exchange needs the full DB handle to clear the site/credential caches
 	// after direct-SQL imports.

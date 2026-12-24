@@ -560,6 +560,17 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	probeScheduler := probe.NewScheduler(db, probeService, probe.Schedule{}, logger, nil)
 	RegisterStopper(probeScheduler.Stop)
 
+	// New-member long-output acceptance: every newly added route member gets
+	// one long-output call, so a silent upstream ceiling (HTTP 200 plus
+	// finish_reason=length well below the requested budget) is learned when the
+	// member joins instead of by a user's cut-off conversation. The observed
+	// ceiling lands in channel_output_caps and feeds the learned output-cap gate
+	// in the proxy, which steers later requests around the truncated channel.
+	acceptanceService := probe.NewAcceptanceService(db, proxyService, logger)
+	acceptanceCtx, stopAcceptance := context.WithCancel(context.Background())
+	go acceptanceService.Run(acceptanceCtx)
+	RegisterStopper(stopAcceptance)
+
 	// Keepalive: one small call to an account that has gone quiet, before the
 	// site's own "no call for N days" rule becomes a ban. It shares the probe's
 	// call plan (internal/callplan) so a site that bans probing is called in the

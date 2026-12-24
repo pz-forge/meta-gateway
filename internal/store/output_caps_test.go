@@ -1,0 +1,209 @@
+package store_test
+
+import (
+	"testing"
+
+	"github.com/lan/meta-gateway/internal/domain"
+	"github.com/lan/meta-gateway/internal/store"
+)
+
+// TestChannelOutputCapRecordGetListDelete verifies the learned silent output
+// ceiling store: upsert bumps observations and keeps the latest ceiling.
+func TestChannelOutputCapRecordGetListDelete(t *testing.T) {
+	db := openTestDB(t)
+
+	got, err := db.ChannelOutputCap.Get(7, "deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Fatalf("expected no learned cap, got %+v", got)
+	}
+
+	// Invalid inputs are ignored rather than stored.
+	if err := db.ChannelOutputCap.Record(0, "m", 100, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ChannelOutputCap.Record(7, "", 100, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ChannelOutputCap.Record(7, "m", 0, "relay"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.ChannelOutputCap.Record(7, "deepseek-v4.1-flash", 909, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.ChannelOutputCap.Get(7, "deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		t.Fatal("expected learned cap")
+	}
+	if got.CapTokens != 909 || got.Source != "relay" || got.Observations != 1 {
+		t.Fatalf("unexpected first record: %+v", got)
+	}
+	if got.FirstSeen == "" || got.LastSeen == "" {
+		t.Fatalf("timestamps not set: %+v", got)
+	}
+
+	// A second observation overwrites the ceiling and bumps observations.
+	if err := db.ChannelOutputCap.Record(7, "deepseek-v4.1-flash", 800, "probe"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.ChannelOutputCap.Get(7, "deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CapTokens != 800 || got.Source != "probe" || got.Observations != 2 {
+		t.Fatalf("unexpected updated record: %+v", got)
+	}
+	if got.FirstSeen > got.LastSeen {
+		t.Fatalf("first_seen/last_seen broken: %+v", got)
+	}
+
+	// Different model on the same channel is a separate key.
+	if err := db.ChannelOutputCap.Record(7, "glm-5.3", 4000, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ChannelOutputCap.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("list len = %d, want 2: %+v", len(list), list)
+	}
+
+	if err := db.ChannelOutputCap.Delete(7, "deepseek-v4.1-flash"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.ChannelOutputCap.Get(7, "deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Fatalf("cap not deleted: %+v", got)
+	}
+}
+
+// TestOutputAcceptanceRecordGetAndPending verifies that only newly added,
+// enabled members of enabled routes on probe-enabled channels are pending, and
+// that recording a verdict takes a member out of the pending set.
+func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
+	db := openTestDB(t)
+	// The migration backfills legacy members as accepted; start from a clean
+	// table so this test controls exactly which members exist.
+	if _, err := db.Exec(`DELETE FROM member_output_acceptance`); err != nil {
+		t.Fatal(err)
+	}
+
+	site, err := db.Site.Create(&domain.Site{Name: "acc-site", BaseURL: "http://example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newChannel := func(name string, probeDisabled bool) int64 {
+		ch, err := db.Channel.Create(&domain.Channel{
+			SiteID: ptr(site), Name: name, BaseURL: "http://" + name + ".example.com",
+			TypeHint: "openai-compatible", Status: domain.StatusEnabled,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if probeDisabled {
+			if _, err := db.Exec(`UPDATE channels SET probe_disabled = 1 WHERE id = ?`, ch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return ch
+	}
+	live := newChannel("acc-live", false)
+	live2 := newChannel("acc-live-2", false)
+	optedOut := newChannel("acc-opted-out", true)
+
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "acc-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabledRouteID, err := db.Route.Create(&domain.Route{ModelPattern: "acc-off", Enabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pendingMember, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: live, Priority: 1, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Disabled member, disabled route, probe-opted-out channel: none pending.
+	if _, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: live2, Priority: 1, Weight: 100, Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RouteMember.Create(&domain.RouteMember{RouteID: disabledRouteID, ChannelID: live, Priority: 1, Weight: 100, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: optedOut, Priority: 1, Weight: 100, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].MemberID != pendingMember {
+		t.Fatalf("pending = %+v, want only member %d", pending, pendingMember)
+	}
+	if pending[0].ChannelID != live || pending[0].RouteID != routeID || pending[0].Model != "acc-model" {
+		t.Fatalf("unexpected pending row: %+v", pending[0])
+	}
+
+	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+		MemberID: pendingMember, ChannelID: live, RouteID: routeID, Model: "acc-model",
+		UpstreamModel: "deepseek-v4.1-flash", OK: false, CompletionTokens: 909, CapTokens: 909,
+		Detail: "silent output cap",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.OutputAcceptance.Get(pendingMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		t.Fatal("expected stored verdict")
+	}
+	if got.OK || got.CapTokens != 909 || got.CompletionTokens != 909 || got.UpstreamModel != "deepseek-v4.1-flash" {
+		t.Fatalf("unexpected verdict: %+v", got)
+	}
+	if got.CheckedAt == "" || got.Detail != "silent output cap" {
+		t.Fatalf("missing checked_at/detail: %+v", got)
+	}
+
+	pending, err = db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("pending after verdict = %+v, want none", pending)
+	}
+
+	// A passing verdict upserts the same row.
+	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+		MemberID: pendingMember, ChannelID: live, RouteID: routeID, Model: "acc-model", OK: true,
+		CompletionTokens: 2048, Detail: "budget spent",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.OutputAcceptance.Get(pendingMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || !got.OK || got.CapTokens != 0 {
+		t.Fatalf("unexpected upserted verdict: %+v", got)
+	}
+	list, err := db.OutputAcceptance.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("list len = %d, want 1: %+v", len(list), list)
+	}
+}

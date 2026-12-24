@@ -1,0 +1,286 @@
+package probe
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lan/meta-gateway/internal/callplan"
+	"github.com/lan/meta-gateway/internal/domain"
+	"github.com/lan/meta-gateway/internal/proxy"
+	"github.com/lan/meta-gateway/internal/store"
+)
+
+// New-member long-output acceptance.
+//
+// A tiny "hi" probe proves a member answers, but not that its answer is whole:
+// some relays (new-api behind a low max_output_tokens ceiling) return HTTP 200
+// with finish_reason=length after a few hundred tokens no matter what the
+// client asked for. The gateway used to learn that only from live traffic —
+// the user's conversation was cut mid-sentence first. This sweep asks every
+// newly added route member for a genuinely long reply, once, and persists both
+// the verdict (member_output_acceptance) and the observed ceiling, so routing
+// can steer around the truncated channel before the next user hits it.
+const (
+	// AcceptanceMaxTokens is the output budget the acceptance call asks for.
+	// Large enough to expose the caps seen in the wild (hundreds to ~2k), small
+	// enough to stay cheap: one call per newly added member, once.
+	AcceptanceMaxTokens = 2048
+	// AcceptanceTimeout bounds one acceptance call; long-form generation plus
+	// reasoning models can take minutes, so it is far above the tiny probe.
+	AcceptanceTimeout = 4 * time.Minute
+	// AcceptanceInterval is how often the background sweep looks for new
+	// members without a verdict.
+	AcceptanceInterval = 30 * time.Second
+	// AcceptanceBatch caps how many members one sweep checks.
+	AcceptanceBatch = 2
+	// acceptanceBodyLimit caps how much response JSON we read.
+	acceptanceBodyLimit = 8 << 20
+	// acceptanceCapMargin: a length-stopped reply at >= 90% of the requested
+	// budget just means the model used the room it was given; below that it
+	// was silently capped.
+	acceptanceCapMargin = 0.9
+)
+
+// acceptancePrompt asks for unambiguous long-form output. A short prompt
+// question would let a capped upstream stop naturally with finish_reason=stop
+// and mask the ceiling.
+const acceptancePrompt = "请写一篇约 1500 字的中文说明文，主题是「城市里的树」。要求分 6 个自然段，每段 200 字以上，不要使用列表或小标题，直接输出正文。"
+
+// AcceptanceService checks newly added route members once with a long-output
+// request and persists the verdict.
+type AcceptanceService struct {
+	db      *store.DB
+	relay   Relay
+	logger  *slog.Logger
+	running sync.Mutex
+}
+
+func NewAcceptanceService(db *store.DB, relay Relay, logger *slog.Logger) *AcceptanceService {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &AcceptanceService{db: db, relay: relay, logger: logger}
+}
+
+// Run sweeps for pending members until ctx is cancelled.
+func (s *AcceptanceService) Run(ctx context.Context) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		started := time.Now()
+		s.RunPending(ctx, AcceptanceBatch)
+		delay := AcceptanceInterval
+		if elapsed := time.Since(started); elapsed >= delay {
+			delay = time.Second
+		}
+		timer.Reset(delay)
+	}
+}
+
+// RunPending checks up to limit pending members sequentially and returns how
+// many verdicts were recorded. Safe to call from tests or an admin action.
+func (s *AcceptanceService) RunPending(ctx context.Context, limit int) int {
+	s.running.Lock()
+	defer s.running.Unlock()
+	pending, err := s.db.OutputAcceptance.Pending(limit)
+	if err != nil {
+		s.logger.Warn("acceptance: list pending members", "error", err)
+		return 0
+	}
+	checked := 0
+	for _, p := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+		s.checkOne(ctx, p)
+		checked++
+	}
+	return checked
+}
+
+// acceptanceSignals is what a response body tells us about truncation.
+type acceptanceSignals struct {
+	limit      bool
+	completion int
+}
+
+// acceptanceVerdict decides whether the reply was silently truncated. A reply
+// that stopped for any reason other than a token ceiling — or that used
+// (almost) the whole requested budget — passes; a length-stopped reply that
+// spent clearly less than the budget exposes the upstream's hidden ceiling.
+func acceptanceVerdict(sig acceptanceSignals, requested int) (ok bool, capTokens int, detail string) {
+	if !sig.limit {
+		return true, 0, fmt.Sprintf("finish_reason=stop, completion_tokens=%d", sig.completion)
+	}
+	if sig.completion <= 0 {
+		return false, 0, "finish_reason=length without usage; cannot size the ceiling"
+	}
+	if float64(sig.completion) >= float64(requested)*acceptanceCapMargin {
+		return true, 0, fmt.Sprintf("finish_reason=length at %d/%d tokens (budget spent)", sig.completion, requested)
+	}
+	return false, sig.completion, fmt.Sprintf(
+		"silent output cap: finish_reason=length at %d tokens although %d were requested",
+		sig.completion, requested)
+}
+
+// readAcceptanceSignals scans a non-streaming response JSON for the stop
+// reason and the highest completion/output token count, covering OpenAI
+// (finish_reason/completion_tokens), Anthropic (stop_reason/output_tokens),
+// Gemini (finishReason) and Responses (reason/max_output_tokens) shapes.
+func readAcceptanceSignals(body []byte) acceptanceSignals {
+	var sig acceptanceSignals
+	var root any
+	if err := json.Unmarshal(body, &root); err != nil {
+		return sig
+	}
+	var walk func(any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			for k, val := range t {
+				switch k {
+				case "finish_reason", "stop_reason", "finishReason", "reason":
+					if str, ok := val.(string); ok && isLengthStopReason(str) {
+						sig.limit = true
+					}
+				case "completion_tokens", "output_tokens", "candidatesTokenCount":
+					if f, ok := val.(float64); ok && int(f) > sig.completion {
+						sig.completion = int(f)
+					}
+				}
+				walk(val)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(root)
+	return sig
+}
+
+func isLengthStopReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "length", "max_tokens", "max_output_tokens", "model_length":
+		return true
+	}
+	return false
+}
+
+// checkOne runs the long-output request against one pinned member and writes
+// its verdict.
+func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAcceptanceMember) {
+	rec := &store.MemberOutputAcceptance{
+		MemberID:  p.MemberID,
+		ChannelID: p.ChannelID,
+		RouteID:   p.RouteID,
+		Model:     p.Model,
+	}
+	fail := func(detail string) {
+		rec.OK = false
+		rec.Detail = clipDetail(detail)
+		if err := s.db.OutputAcceptance.Record(rec); err != nil {
+			s.logger.Warn("acceptance: record verdict", "member", p.MemberID, "error", err)
+		}
+		s.logger.Info("acceptance: member failed", "member", p.MemberID, "channel", rec.ChannelID,
+			"model", p.Model, "detail", rec.Detail)
+	}
+
+	policy, err := s.db.Channel.CallPolicyFor(p.ChannelID)
+	if err != nil {
+		s.logger.Warn("acceptance: resolve call policy, using the real form", "channel", p.ChannelID, "error", err)
+		policy = domain.CallPolicyRealCallsOnly
+	}
+	plan, err := callplan.Request(policy, domain.PurposeProbe, callplan.Spec{
+		Model:     p.Model,
+		Prompt:    acceptancePrompt,
+		MaxTokens: AcceptanceMaxTokens,
+		ChannelID: p.ChannelID,
+	}, acceptancePrompt)
+	if err != nil {
+		fail("build request: " + err.Error())
+		return
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, AcceptanceTimeout)
+	defer cancel()
+	started := time.Now()
+	res, meta := s.relay.ChatCompletionsWithMeta(callCtx, proxy.Request{
+		RequestID:       fmt.Sprintf("accept-%d-%d", p.MemberID, time.Now().Unix()),
+		Model:           p.Model,
+		Body:            plan.Body,
+		Stream:          false,
+		PreferChannelID: p.ChannelID,
+		PreferMemberID:  p.MemberID,
+		// Keeps acceptance traffic out of health/proxy-log bookkeeping and
+		// bypasses the learned-cap gate it is meant to feed.
+		Probe: true,
+	})
+	elapsed := time.Since(started)
+	if meta != nil {
+		if meta.ChannelID > 0 {
+			rec.ChannelID = meta.ChannelID
+		}
+		rec.UpstreamModel = meta.UpstreamModel
+	}
+	if res == nil {
+		fail("empty result from proxy")
+		return
+	}
+	var body []byte
+	if res.Body != nil {
+		body, _ = io.ReadAll(io.LimitReader(res.Body, acceptanceBodyLimit))
+		_ = res.Body.Close()
+	}
+	if res.Err != nil {
+		fail("upstream error: " + res.Err.Error())
+		return
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		fail(fmt.Sprintf("upstream status %d: %s", res.StatusCode, string(body)))
+		return
+	}
+
+	sig := readAcceptanceSignals(body)
+	ok, capTokens, detail := acceptanceVerdict(sig, AcceptanceMaxTokens)
+	rec.OK = ok
+	rec.CompletionTokens = sig.completion
+	rec.CapTokens = capTokens
+	rec.Detail = clipDetail(detail)
+	if err := s.db.OutputAcceptance.Record(rec); err != nil {
+		s.logger.Warn("acceptance: record verdict", "member", p.MemberID, "error", err)
+	}
+	if capTokens > 0 {
+		upstream := rec.UpstreamModel
+		if upstream == "" {
+			upstream = p.Model
+		}
+		if err := s.db.ChannelOutputCap.Record(rec.ChannelID, upstream, capTokens, "probe"); err != nil {
+			s.logger.Warn("acceptance: record output cap", "channel", rec.ChannelID, "model", upstream, "error", err)
+		}
+	}
+	s.logger.Info("acceptance: member checked",
+		"member", p.MemberID, "channel", rec.ChannelID, "model", p.Model,
+		"upstream_model", rec.UpstreamModel, "ok", ok, "completion_tokens", sig.completion,
+		"cap_tokens", capTokens, "elapsed_ms", elapsed.Milliseconds())
+}
+
+func clipDetail(detail string) string {
+	detail = strings.TrimSpace(detail)
+	if len(detail) > 300 {
+		return detail[:300]
+	}
+	return detail
+}

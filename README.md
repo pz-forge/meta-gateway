@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 246 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 247 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.173.0 | **新成员长输出验收 + 输出上限持久化学习**：v4.172.0 只在用户被截断后才避让，本轮把静默截断的学习提前到成员加入时并持久化——① 新成员加入路由后，后台验收（`probe.AcceptanceService`，每 30s 扫一次、每批 2 个）用 pinned 到该 member 的非流式长输出请求（提示词要求约 1500 字、`max_tokens=2048`、超时 4 分钟、`Probe=true` 不占健康/日志）实测一次，若 `finish_reason=length`（含 `stop_reason=max_tokens` / `incomplete_details.reason=max_output_tokens` / `finishReason=MAX_TOKENS`）且用量低于预算 90%，判定为静默上限并把 `completion_tokens` 写入 `channel_output_caps`（`source=probe`），其它情况记通过；传输错误/非 2xx 只记失败不编造上限；存量成员由迁移 `175` 回填为已验收，不补跑。② 输出上限持久化学习：`channel_output_caps`（迁移 `174`）按 `(channel_id, model)` 记上限，实时截断回调也写入（`source=relay`，`observations` 累加，24h TTL 过期即忽略以便上游提额后重试）；代理候选循环新增 learned-cap 闸门——当该渠道该模型有已学上限且请求预算超过它（或未设上限）时，只要路由里还有未被排除、未冷却且自身能容纳该预算的候选，就跳过当前 member 并设 `PreferChannel`，全部候选都被限时不硬失败、照常放行；`Probe` 请求豁免闸门。测试补 `TestChannelOutputCap*`、`TestOutputAcceptance*`、`TestLearnedOutputCap*`、`TestHasUncappedAlternative`、`TestLearnedCapGate*`、`TestReadAcceptanceSignals`、`TestAcceptanceVerdict`、`TestAcceptanceService*`；未新增 truncation 告警规则（按要求略过）。 |
 | v4.172.0 | **上游静默截断检测与自动避让（修「对话会断」）**：部分上游对某个模型有自己更小的输出上限，客户端没设上限（或设得更大）时仍以 `finish_reason=length` 提前收尾（如 3 号渠道的 `deepseek-v4.1-flash` 恒停在 909 tokens），此前 200 被记为健康，路由继续把后续对话送过去；新增 `proxy.newPrematureTruncationBody` 包裹向下游输出的响应体，扫描 SSE/JSON 的 `finish_reason=length` / `stop_reason=max_tokens` / `max_output_tokens` / `finishReason=MAX_TOKENS` 并用 usage 的 `completion_tokens`/`output_tokens` 判断是否短于客户端预算（显式上限且用量缺失时保守不动作），命中后把该 member 冷却 5 分钟（`premature_truncation`）并 `StickyStore.Unbind` 解开会话粘滞，下一轮自动换到能完整输出的成员；测试补 `TestPrematureTruncation*`、`TestNormalStopDoesNotCoolServingMember`、`TestStickyStoreUnbind`。 |
 | v4.171.0 | **SSE 读取单行上限（内存 DoS 加固）**：`sse_stream.go` / `gemini_stream.go` 的 `ReadString('\n')` 与 `hook_stream.go` 的 `ReadBytes('\n')` 都没有单行上限，上游流若长时间不换行（异常或恶意）会持续累积内存直到 OOM；新增 `adapters.ReadSSELine`（`ReadSlice` 循环 + `MaxSSELineBytes = 1MiB`，返回已读字节 + `ErrSSELineTooLong`），转换适配器超限直接报错中断，插件事件钩子按原语义转为 oversized 原样透传；测试补 `TestReadSSELineBounded`、`TestSSEFrameReaderRejectsOversizedLine`、`TestGeminiStreamRejectsOversizedLine`、`TestReadSSEFrameBoundsSingleLongLine`。 |
 | v4.170.0 | **发现收缩保护跨重启持久化**：`shrinkStreak` 原为内存 map，每次部署重启清零——震荡渠道（如曾刷出千条变更的 50 号）在重启后第一轮若返回截断模型表会直接覆盖旧快照（保护退化）；新增迁移 173 `discovery_shrink_streaks` 表 + `DiscoveredModelStore.ShrinkStreak/SetShrinkStreak`，`nextShrinkStreak` 首次从库续接、`resetShrinkStreak` 清零删除；测试补 `TestShrinkStreakPersistence`、`TestShrinkGuardSurvivesRestart`。 |
