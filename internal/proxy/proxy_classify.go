@@ -359,6 +359,32 @@ func retryHintFromText(text string) time.Duration {
 	return best
 }
 
+// isCapacitySaturationError reports whether a 429 message says the upstream's
+// shared group/key capacity is saturated. Such messages carry no wait window,
+// so retryHintFromText finds no hint, yet the refusal belongs to the shared
+// upstream group rather than one model variant: production channel 38 answers
+// `{"error":{"code":"model_capacity_exceeded","message":"The upstream capacity
+// for the current group is saturated. Please try again later."}}` and new-api
+// returns "当前分组上游负载已饱和，请稍后再试". Cooling only the hit member would
+// send the failover walk into a sibling variant on the same saturated channel.
+func isCapacitySaturationError(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"model_capacity_exceeded",
+		"capacity for the current group is saturated",
+		"当前分组上游负载已饱和",
+		"分组上游负载已饱和",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // upstreamErrorText extracts the upstream error message from a non-2xx relay
 // result body (OpenAI-style {error:{message}}), for error-pattern matching.
 // The body is restored after reading so the client still receives it.

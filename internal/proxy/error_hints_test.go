@@ -76,3 +76,26 @@ func TestRetryHintFromText(t *testing.T) {
 		}
 	}
 }
+
+func TestIsCapacitySaturationError(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{`model_capacity_exceeded The upstream capacity for the current group is saturated. Please try again later.`, true},
+		{`api_limit system_error 当前分组上游负载已饱和，请稍后再试 (request id: 202612211412441234567890abcdef)`, true},
+		{`THE UPSTREAM CAPACITY FOR THE CURRENT GROUP IS SATURATED`, true},
+		{`分组上游负载已饱和`, true},
+		{`Too Many Requests`, false},
+		{`您已达到请求数限制：1分钟内最多请求10次`, false},
+		{`insufficient_quota: You exceeded your current quota`, false},
+		{`model is overloaded, retry in 2s`, false},
+		{`The upstream capacity for the current model is saturated`, false},
+		{``, false},
+	}
+	for _, tc := range cases {
+		if got := isCapacitySaturationError(tc.text); got != tc.want {
+			t.Errorf("isCapacitySaturationError(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}

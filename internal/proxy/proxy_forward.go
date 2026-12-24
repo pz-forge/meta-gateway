@@ -1389,6 +1389,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						// this channel would answer 429 the same way right now.
 						rateLimitedChannel = true
 					}
+					if isCapacitySaturationError(text) {
+						// Shared upstream group capacity saturated
+						// ("upstream capacity for the current group is
+						// saturated" / "当前分组上游负载已饱和"): no wait window in
+						// the text, but sibling variants on the same channel
+						// share the saturated group, so leave the channel for
+						// the rest of this request instead of burning them.
+						rateLimitedChannel = true
+					}
 				}
 				if category == "account_error" {
 					// The upstream account itself is dead for now (out of
