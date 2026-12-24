@@ -133,11 +133,18 @@ func (s *AcceptanceService) RunPending(ctx context.Context, limit int) int {
 
 // acceptanceUnverifiable reports whether a failed call tells us nothing about
 // the member's output ceiling. A pinned row that is cooling down, switched off
-// or has no usable credential never reaches the upstream, and a call cut by our
-// own deadline produced no answer either. Recording "upstream error" for those
-// used to write a permanent failed verdict for a member that simply was not
-// runnable at that moment and drop it out of the pending set for good; those
-// calls are skipped instead so the next sweep retries.
+// or has no usable credential never reaches the upstream, and a sweep that is
+// shutting down (context.Canceled) asked for nothing either; those calls are
+// skipped so the next sweep retries.
+//
+// A call that ran into AcceptanceTimeout is different: the upstream was asked
+// and answered nothing for four minutes. Skipping that left the member in the
+// pending set with no attempt counted and no deadline, and because Pending
+// takes the lowest member ids every 30s a hung relay was picked again right
+// away (Run retries after 1s once a sweep overran) and burned a four-minute
+// slot on every pass forever, starving the members behind it. It is treated as
+// a transient failure now: counted, backed off, and after the budget parked on
+// the 12h recheck.
 func acceptanceUnverifiable(err error) bool {
 	if err == nil {
 		return false
@@ -146,7 +153,7 @@ func acceptanceUnverifiable(err error) bool {
 	if errors.As(err, &pin) {
 		return true
 	}
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	return errors.Is(err, context.Canceled)
 }
 
 // acceptanceRetryableStatus reports whether an upstream HTTP status is
@@ -374,6 +381,11 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 			s.logger.Info("acceptance: member not runnable, keeping it pending",
 				"member", p.MemberID, "channel", p.ChannelID, "model", p.Model, "code", code, "error", res.Err)
 			return false
+		}
+		// A hang is reported in our words: "context deadline exceeded" alone
+		// does not tell an operator which timeout ran out.
+		if errors.Is(res.Err, context.DeadlineExceeded) {
+			return retry(fmt.Sprintf("upstream timed out after %s", AcceptanceTimeout))
 		}
 		return retry("upstream error: " + res.Err.Error())
 	}

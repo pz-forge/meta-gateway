@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 260 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 261 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.186.0 | **验收调用超时不再被当成「没看见」（改按临时失败退避重试）**：`acceptanceUnverifiable` 之前把 `context.DeadlineExceeded` 和 `PinFailure` 一样归为「此刻不可验」→ `checkOne` 不落任何 verdict 直接返回，成员留在 pending 里：没有 `attempts`、没有 `next_retry_at`、没有 12h 冷却；而 `Pending` 是 `ORDER BY rm.id ASC LIMIT 2`、`Run` 每 30s 一轮且上轮超时后 `delay` 只剩 1s，于是任何一次挂死的上游（`AcceptanceTimeout=4m`）就会被每轮重新挑中、每轮烧掉 4 分钟，两个挂死成员直接把整条验收流水线堵死不再检查任何其他成员。现在只有真正「没发出请求」的情况（`PinFailure`：冷却中/渠道禁用/无凭据，或 `context.Canceled` 即进程退出）算不可验；打到 `AcceptanceTimeout` 的按临时失败走原有退避（`detail` 写 `upstream timed out after 4m0s (transient, retry n/5 in …)`，5 次后进 12h 复查）。回归测试 `TestAcceptanceServiceTimeoutCountsAsTransientFailure`、`TestAcceptanceUnverifiableClassification`，`TestAcceptanceServiceSkipsUnrunnableMembers` 去掉 deadline 用例并补 wrapped-canceled。 |
 | v4.185.0 | **验收重试预算耗尽后不再是永久埋掉（改为 12h 冷却后再验）**：v4.182.0 给临时失败（429/5xx/网络）加了 5 次重试预算，但预算一耗尽就把 `next_retry_at` 清空——`Pending` 只挑 `next_retry_at` 非空且到期的行，于是成员又被永久踢出验收，只是从「一次 500 就死」变成「两小时 500 就死」（预算 2m+6m+18m+54m+1h ≈ 2h20m）。生产实证：`channel 32` 的成员 927（`claude-haiku-5-5`）/ 928（`claude-sonnet-5-5`）在 v4.182.0 部署后已把 5 次预算烧完，`attempts=5, next_retry_at=''`，而该渠道其它 48 个成员全部通过。现在预算耗尽时改为保留 `ok=0` verdict（路由照常绕开）但写入 `AcceptanceRecheckInterval=12h` 的复查期限并重置 `attempts=0`，到期后重新进入 pending、重新拿一轮预算；迁移 `177_member_output_acceptance_recheck.sql` 把已经被旧逻辑埋掉的 `gave up after` 行重新武装（`attempts=0, next_retry_at=now`）。测试 `TestAcceptanceServiceGivesUpAfterRetryBudget` 重写：断言 `attempts=0`、复查期限约 12h 后、冷却期内不在 pending、到期后重新入队且上游恢复时能判通过。 |
 | v4.184.0 | **Gemini 上游转 OpenAI 时把缓存命中与思考 token 走标准字段透给下游**：`geminiToChat` 与 `GeminiToOpenAIStream` 过去只写内部别名 `cache_read_tokens`，OpenAI 口径的 `prompt_tokens_details.cached_tokens` / `completion_tokens_details.reasoning_tokens` 缺失——下游 new-api / LiteLLM / Responses pivot 只看标准字段，于是缓存命中的 prompt 被按全价算、thinking token 在客户端全隐身；而且转换后的 body 再被 `usage.ExtractFromJSONBody` 解析时 `PromptIncludesCacheRead=false`，同一份流元数据算出来的计费 prompt 是 1000 而不是 200。现在抽出 `geminiUsage(prompt, candidates, thoughts, total, cached)` 统一生成 usage，缓存 >0 时同时写别名与 `prompt_tokens_details.cached_tokens`，思考 >0 时写 `completion_tokens_details.reasoning_tokens`，缓存/思考为 0 时两字段都不出现（老客户端不受影响）。回归测试 `TestGeminiToChatExposesCacheAndReasoningDetails`、`TestGeminiToChatOmitsEmptyUsageDetails`、`TestGeminiToOpenAIStreamExposesCacheDetails`、`TestGeminiConvertedUsageBillsLikeRawGemini`（转换后 body 的 `BillingInputTokens()` 必须与原始 Gemini body 同为 200）。 |
 | v4.183.1 | **v4.183.0 补 Prettier 格式**（v4.183.0 的 `web/src/api/client.test.ts` 没过 `npm run format:check`，CI verify 失败、Release 跳过，本版只把该测试文件 `prettier --write` 一遍，功能与 v4.183.0 完全一致）：`format:check` / `eslint` / `typecheck` / 654 个 vitest 用例本地全绿 |

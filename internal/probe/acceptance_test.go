@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -424,6 +425,64 @@ func TestAcceptanceServiceNetworkErrorRetries(t *testing.T) {
 	}
 }
 
+// TestAcceptanceServiceTimeoutCountsAsTransientFailure: a call that hangs
+// until AcceptanceTimeout says more than "we did not look" — the upstream was
+// asked and answered nothing for minutes. It used to fall into the
+// unverifiable bucket, which stored no verdict and no deadline, so Pending
+// (ORDER BY rm.id, limit 2, sweep every 30s) picked the same hung member again
+// on the very next pass and burned a whole AcceptanceTimeout slot forever.
+func TestAcceptanceServiceTimeoutCountsAsTransientFailure(t *testing.T) {
+	db, pending := acceptanceFixture(t)
+	relayFake := &acceptanceRelay{err: fmt.Errorf("relay: %w", context.DeadlineExceeded)}
+	svc := NewAcceptanceService(db, relayFake, nil)
+	if n := svc.RunPending(context.Background(), 10); n != 1 {
+		t.Fatalf("checked = %d, want 1", n)
+	}
+	verdict, err := db.OutputAcceptance.Get(pending.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict == nil || verdict.OK || verdict.Attempts != 1 || verdict.NextRetryAt == "" {
+		t.Fatalf("verdict = %+v, want a scheduled transient retry after a hang", verdict)
+	}
+	if !strings.Contains(verdict.Detail, "timed out after") || !strings.Contains(verdict.Detail, "transient") {
+		t.Fatalf("detail = %q, want the timeout and the retry explained", verdict.Detail)
+	}
+	retryAt, err := time.Parse(time.RFC3339, verdict.NextRetryAt)
+	if err != nil {
+		t.Fatalf("next_retry_at = %q: %v", verdict.NextRetryAt, err)
+	}
+	if until := time.Until(retryAt); until < AcceptanceRetryBase-time.Minute || until > AcceptanceRetryBase+time.Minute {
+		t.Fatalf("retry in %s, want about %s", until, AcceptanceRetryBase)
+	}
+	if rows, err := db.OutputAcceptance.Pending(10); err != nil {
+		t.Fatal(err)
+	} else if len(rows) != 0 {
+		t.Fatalf("hung member retried before its backoff: %+v", rows)
+	}
+}
+
+func TestAcceptanceUnverifiableClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"pin failure", &proxy.PinFailure{Code: "pinned_upstream_cooling_down"}, true},
+		{"canceled", context.Canceled, true},
+		{"wrapped canceled", fmt.Errorf("sweep: %w", context.Canceled), true},
+		{"deadline exceeded", context.DeadlineExceeded, false},
+		{"wrapped deadline exceeded", fmt.Errorf("relay: %w", context.DeadlineExceeded), false},
+		{"network error", errors.New("dial tcp: connection refused"), false},
+	}
+	for _, tc := range cases {
+		if got := acceptanceUnverifiable(tc.err); got != tc.want {
+			t.Errorf("%s: acceptanceUnverifiable = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestAcceptanceServiceGivesUpAfterRetryBudget: the retry budget is bounded, so
 // an upstream that stays broken stops consuming sweep slots — but the member is
 // only parked for a cooldown, not buried for good: an outage that outlasts the
@@ -543,10 +602,10 @@ func TestAcceptanceRetryBackoff(t *testing.T) {
 }
 
 // TestAcceptanceServiceSkipsUnrunnableMembers: a member the pin refused to
-// call (cooling down, switched off, no credential) or a call cut by our own
-// deadline says nothing about its output ceiling. No verdict may be stored and
-// the member must stay pending so the next sweep retries, instead of being
-// written off forever as "upstream error: pinned_upstream_cooling_down".
+// call (cooling down, switched off, no credential) or a sweep that is shutting
+// down says nothing about its output ceiling. No verdict may be stored and the
+// member must stay pending so the next sweep retries, instead of being written
+// off forever as "upstream error: pinned_upstream_cooling_down".
 func TestAcceptanceServiceSkipsUnrunnableMembers(t *testing.T) {
 	cases := []struct {
 		name string
@@ -555,8 +614,8 @@ func TestAcceptanceServiceSkipsUnrunnableMembers(t *testing.T) {
 		{"cooling down", &proxy.PinFailure{Code: "pinned_upstream_cooling_down"}},
 		{"channel disabled", &proxy.PinFailure{Code: "pinned_upstream_channel_disabled"}},
 		{"no credential", &proxy.PinFailure{Code: "pinned_upstream_no_credential"}},
-		{"deadline", context.DeadlineExceeded},
 		{"canceled", context.Canceled},
+		{"wrapped canceled", fmt.Errorf("acceptance sweep: %w", context.Canceled)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
