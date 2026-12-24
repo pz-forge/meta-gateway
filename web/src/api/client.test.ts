@@ -180,6 +180,38 @@ describe("api connection and usage contracts", () => {
       priority: 0,
     });
   });
+
+  it("chunks capability resolution past the endpoint's 500-name cap", async () => {
+    // Production has 536 enabled routes: sending the whole catalogue in one
+    // resolve call used to 400 ("too many models (max 500)") and left the
+    // workbench with no models at all.
+    const names = Array.from({ length: 536 }, (_, index) => `model-${index}`);
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_path, init) => {
+        const body = JSON.parse(String(init?.body)) as { models: string[] };
+        expect(body.models.length).toBeLessThanOrEqual(500);
+        const items = Object.fromEntries(
+          body.models.map((model) => [model, { model, endpoints: ["chat"] }]),
+        );
+        return new Response(JSON.stringify({ items }), { status: 200 });
+      });
+    const { api, CAPABILITY_RESOLVE_CHUNK } = await import("./client");
+    const { items } = await api(new ApiClient("token")).resolveModelCapabilities(names);
+    expect(fetchMock).toHaveBeenCalledTimes(Math.ceil(536 / CAPABILITY_RESOLVE_CHUNK));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(Object.keys(items)).toHaveLength(536);
+    expect(items["model-0"]).toBeDefined();
+    expect(items["model-535"]).toBeDefined();
+  });
+
+  it("makes no capability resolve request for an empty catalogue", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const { api } = await import("./client");
+    const { items } = await api(new ApiClient("token")).resolveModelCapabilities([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(items).toEqual({});
+  });
 });
 
 describe("cookie administrator transport", () => {

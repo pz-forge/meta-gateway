@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 256 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 257 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.183.0 | **模型目录超过 500 个时试验台不再直接崩**：`探索与观测 → 试验台` 打开时会一次性把整个模型目录 POST 给 `/admin/model-capabilities/resolve`，该接口对单次请求有 500 个名字的硬上限（`too many models (max 500)`）——生产当时有 536 条启用的具体路由，于是整个试验台直接显示「未知错误 / too many models (max 500)」，模型列表拉不出来，图像/文字两个页签都没法用。现在 `api.resolveModelCapabilities` 按 `CAPABILITY_RESOLVE_CHUNK=400` 分批请求并合并 `items`，名字再多也不会撞上限（空目录直接不发请求），`post()` 顺带支持 `AbortSignal` 让切换页面时的取消真正生效。回归测试 `chunks capability resolution past the endpoint's 500-name cap`（536 个名字 → 恰好 2 次请求、每次 ≤500、合并后 536 条齐全）与 `makes no capability resolve request for an empty catalogue`。 |
 | v4.182.0 | **验收不再被一次 429/5xx 判死刑**：`probe.checkOne` 此前把所有非 2xx 与 `res.Err` 都写成永久 `ok=false`，而 `Pending` 只挑「完全没有结论」的成员——于是一次 `500 Model service temporarily unavailable` 就把健康成员永久踢出验收队列（生产实证：成员 927、928 / channel 32）。现在区分临时错误（408/409/425/429、5xx、网络错误）与确定性错误（4xx 等）：临时错误写入 `attempts` 与指数退避的 `next_retry_at`（2m → 6m → 18m → 54m，封顶 1h），到期后成员重新进入 `Pending` 重验；累计 `AcceptanceMaxAttempts=5` 次才落永久失败并在 detail 标注 `gave up after N attempts`。迁移 `176` 新增 `attempts`/`next_retry_at` 两列，并把旧代码用临时错误写坏的 verdict（`upstream status 4xx/5xx`、`upstream error:`、`empty result from proxy`）重置为「立即重验」，避免上线后还要手工删行。回归测试 `TestAcceptanceServiceTransientStatusRetries`（429/500/502 → attempts=1、退避期内不入队、到期重验、成功后清空退避）、`TestAcceptanceServiceNetworkErrorRetries`、`TestAcceptanceServiceGivesUpAfterRetryBudget`、`TestAcceptanceRetryBackoff`；原 `TestAcceptanceServiceFailureRecordsNoCap` 改写为 `TestAcceptanceServicePermanentStatusSettlesFailure`（403 立即结算）。 |
 | v4.181.0 | **GC 兜住三张按 id 索引的派生表**：前几轮只在 admin handler 里补 purge，但 `site` 删除、exchange 导入、model-alias 重写是直接跑 SQL 删 `routes`/`route_members`，压根不经过 handler —— 于是 `channel_output_caps`、`member_output_acceptance`、`discovery_shrink_streaks` 的孤儿行只有 GC 能兜。此前 `GC()` 清了孤儿 `route_members` 却没清这三张表：SQLite 会复用最高空闲 rowid，新建渠道可能继承已删渠道的学习上限（长请求被误绕开）、新成员可能继承「已验收」结论而永不重验。现在 GC 在 `route_members` 之后补三个 job（成员 verdict 同时校验 `member_id` 与 `channel_id`），结果计入 `GCResult` 并在维护日志里输出。回归测试 `TestGCDeletesOrphanedOutputObservations`（去掉三个 job 时 `channel_output_caps deleted = 0` 失败，带修复后 1/2/1 全清且存活行保留）。 |
 | v4.180.0 | **删聚合 / 建聚合失败回滚也清验收孤儿**：v4.178.0 只补了「删单个成员」「删路由」两个入口的 `purgeOutputAcceptanceOrphans()`，但聚合（model-aggregate）本身也是一条 route —— `deleteAggregate` 走 `Route.Delete` 级联删掉成员后 verdict 仍悬空（生产已见 5 条孤儿），`createAggregate` 建成员中途失败回滚删 route 时同理（验收线程可能在回滚窗口采到半成品成员并写 verdict）。现在两处都补上清理。回归测试 `TestAggregateDeletePurgesAcceptanceVerdicts`（不带修复时孤儿 verdict=1 失败，带修复后为 0）。 |

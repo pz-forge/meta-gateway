@@ -296,10 +296,11 @@ export class ApiClient {
   async getList<T>(path: string, signal?: AbortSignal) {
     return (await this.get<T[] | null>(path, signal)) ?? [];
   }
-  post<T>(path: string, body?: unknown) {
+  post<T>(path: string, body?: unknown, signal?: AbortSignal) {
     return this.request<T>(path, {
       method: "POST",
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   }
   put<T>(path: string, body: unknown) {
@@ -330,6 +331,13 @@ function localGatewayOrigin(path: string): ApiErrorOrigin | undefined {
 function isErrorBody(value: unknown): value is { error: string } {
   return isRecord(value) && typeof value.error === "string";
 }
+
+/**
+ * Names per `/admin/model-capabilities/resolve` request. The handler rejects
+ * more than 500 (`too many models (max 500)`), so stay well below it and let
+ * `resolveModelCapabilities` stitch the pages back together.
+ */
+export const CAPABILITY_RESOLVE_CHUNK = 400;
 
 export const api = (client: ApiClient) => ({
   setChannelModelAlias: (id: number, model: string, alias: string) =>
@@ -1117,10 +1125,29 @@ export const api = (client: ApiClient) => ({
     client.put<ModelCapability>(`/admin/model-capabilities/${encodeURIComponent(name)}`, body),
   deleteModelCapability: (name: string) =>
     client.delete(`/admin/model-capabilities/${encodeURIComponent(name)}`),
-  resolveModelCapabilities: (models: string[]) =>
-    client.post<{ items: Record<string, ModelCapability> }>("/admin/model-capabilities/resolve", {
-      models,
-    }),
+  /**
+   * Resolves the effective capability of each model name.
+   *
+   * The endpoint refuses more than `MAX_CAPABILITY_RESOLVE_NAMES` names per
+   * request, while the workbench resolves the whole catalogue at once — a real
+   * deployment is bigger than that (536 enabled routes in production on
+   * 2026-12-24). A single oversized call used to 400 with "too many models (max
+   * 500)" and the studio came up empty as "未知错误", so the names are chunked
+   * here and the answers merged: every caller stays correct however large the
+   * catalogue grows.
+   */
+  resolveModelCapabilities: async (models: string[], signal?: AbortSignal) => {
+    const items: Record<string, ModelCapability> = {};
+    for (let i = 0; i < models.length; i += CAPABILITY_RESOLVE_CHUNK) {
+      const page = await client.post<{ items: Record<string, ModelCapability> }>(
+        "/admin/model-capabilities/resolve",
+        { models: models.slice(i, i + CAPABILITY_RESOLVE_CHUNK) },
+        signal,
+      );
+      Object.assign(items, page.items);
+    }
+    return { items };
+  },
   autoTagModelCapabilities: (models: string[]) =>
     client.post<{ ok: boolean; requested: number }>("/admin/model-capabilities/auto-tag", {
       models,
