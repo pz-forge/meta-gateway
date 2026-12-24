@@ -198,7 +198,7 @@ func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title,
 				return
 			}
 			reasonsMu.Lock()
-			reasons = append(reasons, name+": "+clipReason(err.Error()))
+			reasons = append(reasons, name+": "+clipReason(maskDeliverySecrets(err.Error(), cfg, cfgURL)))
 			reasonsMu.Unlock()
 		}()
 	}
@@ -259,6 +259,57 @@ func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title,
 // of a transient delivery failure.
 const deliveryRetryDelay = 500 * time.Millisecond
 
+// redactDeliveryURL keeps only scheme+host from a delivery URL. Telegram puts
+// the bot token in the path (/bot<token>/sendMessage), ServerChan puts its key
+// in the path, and Bark/custom webhooks commonly carry credentials in the path
+// or query string, so any URL echoed in a transport error must be stripped
+// before it is logged or stored in alert_events.delivery_error (which is shown
+// in the console). Production hit this: a Telegram TCP reset persisted the bot
+// token verbatim in delivery_error.
+func redactDeliveryURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(redacted)"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// redactURLTransportError rewrites a *url.Error (from http.Client.Do or
+// http.NewRequest) so its URL is host-only while the underlying cause is kept.
+func redactURLTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var uerr *url.Error
+	if !errors.As(err, &uerr) {
+		return err
+	}
+	return &url.Error{Op: uerr.Op, URL: redactDeliveryURL(uerr.URL), Err: uerr.Err}
+}
+
+// maskDeliverySecrets is a second line of defense: even if some delivery path
+// or future channel leaks a configured secret outside a *url.Error, mask any
+// literal occurrence of the alert secrets before the reason is stored.
+func maskDeliverySecrets(s string, cfg AlertConfig, legacyWebhookURL string) string {
+	secrets := []string{
+		cfg.TelegramBotToken,
+		cfg.ServerChanKey,
+		cfg.SMTPPassword,
+		cfg.WebhookURL,
+		legacyWebhookURL,
+		cfg.BarkURL,
+	}
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	return s
+}
+
 // retryableDeliveryError marks a delivery failure worth retrying once:
 // connection-level errors and upstream 5xx/429 responses. Permanent failures
 // (bad token, chat not found, malformed payload) are returned unwrapped.
@@ -298,12 +349,13 @@ func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL strin
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request: %w", redactURLTransportError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "meta-gateway-alert/1")
 	resp, err := n.client.Do(req)
 	if err != nil {
+		err = redactURLTransportError(err)
 		log.Printf("alert: webhook %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
@@ -324,10 +376,11 @@ func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message stri
 	target := strings.TrimRight(barkURL, "/") + "/" + url.PathEscape(title) + "/" + url.PathEscape(message)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request: %w", redactURLTransportError(err))
 	}
 	resp, err := n.client.Do(req)
 	if err != nil {
+		err = redactURLTransportError(err)
 		log.Printf("alert: bark %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
@@ -350,11 +403,12 @@ func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message st
 	form.Set("desp", message)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://sctapi.ftqq.com/"+key+".send", strings.NewReader(form.Encode()))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request: %w", redactURLTransportError(err))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := n.client.Do(req)
 	if err != nil {
+		err = redactURLTransportError(err)
 		log.Printf("alert: serverchan %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
@@ -378,11 +432,12 @@ func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+botToken+"/sendMessage", bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request: %w", redactURLTransportError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := n.client.Do(req)
 	if err != nil {
+		err = redactURLTransportError(err)
 		log.Printf("alert: telegram %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
