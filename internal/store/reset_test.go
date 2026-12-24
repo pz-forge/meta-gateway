@@ -104,6 +104,9 @@ func TestFactoryResetWipesDerivedTablesAddedLater(t *testing.T) {
 		{"discovery_snapshots", `INSERT INTO discovery_snapshots (channel_id, revision) VALUES (?, 1)`, []any{channel}},
 		{"credential_models", `INSERT INTO credential_models (credential_id, model_name) VALUES (?, 'm')`, []any{cred}},
 		{"model_changes", `INSERT INTO model_changes (channel_id, model_name, kind, detected_at) VALUES (?, 'm', 'added', '2026-12-20T00:00:00Z')`, []any{channel}},
+		{"channel_output_caps", `INSERT INTO channel_output_caps (channel_id, model, cap_tokens) VALUES (?, 'm', 900)`, []any{channel}},
+		{"member_output_acceptance", `INSERT INTO member_output_acceptance (member_id, channel_id, route_id, model, ok) VALUES (1, ?, 1, 'm', 0)`, []any{channel}},
+		{"discovery_shrink_streaks", `INSERT INTO discovery_shrink_streaks (channel_id, streak) VALUES (?, 2)`, []any{channel}},
 	}
 	for _, seed := range seeds {
 		if _, err := db.Exec(seed.sql, seed.args...); err != nil {
@@ -122,5 +125,68 @@ func TestFactoryResetWipesDerivedTablesAddedLater(t *testing.T) {
 		if count != 0 {
 			t.Errorf("%s still has %d rows after reset", seed.table, count)
 		}
+	}
+}
+
+// TestFactoryResetClearsOutputObservationsKeyedById: learned output ceilings and
+// acceptance verdicts are keyed by channel/member id and the reset restarts ids
+// from 1. Left behind, a stale ceiling steered long requests away from a fresh
+// channel and an old verdict made a brand-new member look already verified.
+func TestFactoryResetClearsOutputObservationsKeyedById(t *testing.T) {
+	db := openTestDB(t)
+	site, err := db.Site.Create(&domain.Site{Name: "obs", BaseURL: "http://x", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := db.Channel.Create(&domain.Channel{SiteID: &site, Name: "ch", BaseURL: "http://x", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := db.Route.Create(&domain.Route{ModelPattern: "m", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route, ChannelID: channel, Priority: 1, Weight: 10, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ChannelOutputCap.Record(channel, "m", 900, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
+		MemberID: member, ChannelID: channel, RouteID: route, Model: "m",
+		OK: false, CompletionTokens: 900, CapTokens: 900, Detail: "silent output cap",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.FactoryReset(); err != nil {
+		t.Fatal(err)
+	}
+
+	route2, err := db.Route.Create(&domain.Route{ModelPattern: "m", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel2, err := db.Channel.Create(&domain.Channel{SiteID: &site, Name: "ch", BaseURL: "http://x", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member2, err := db.RouteMember.Create(&domain.RouteMember{RouteID: route2, ChannelID: channel2, Priority: 1, Weight: 10, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route2 != route || channel2 != channel || member2 != member {
+		t.Fatalf("ids after reset = route %d channel %d member %d, want %d/%d/%d reused", route2, channel2, member2, route, channel, member)
+	}
+	pending, err := db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].MemberID != member2 {
+		t.Fatalf("pending after reset = %+v, want member %d", pending, member2)
+	}
+	if got, err := db.ChannelOutputCap.Get(channel2, "m"); err != nil || got != nil {
+		t.Fatalf("stale ceiling survived reset: %+v, %v", got, err)
 	}
 }

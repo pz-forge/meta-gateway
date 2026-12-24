@@ -18,6 +18,14 @@ var businessTables = []string{
 	"model_changes",
 	"routes",
 	"route_members",
+	// Learned silent output ceilings and long-output acceptance verdicts are
+	// keyed by channel/member id. Ids restart from 1 after the reset, so a stale
+	// ceiling would steer brand-new channels and an old verdict would make a new
+	// member look already verified (Pending joins on member_id).
+	"channel_output_caps",
+	"member_output_acceptance",
+	// The discovery shrink guard is keyed by channel id too.
+	"discovery_shrink_streaks",
 	"model_change_remaps",
 	"aggregate_auto_skips",
 	"model_aggregates",

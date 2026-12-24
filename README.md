@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 252 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 253 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.179.0 | **Factory Reset 后不再继承旧的学习结果**：`channel_output_caps`、`member_output_acceptance`（v4.173.0 新增）和 `discovery_shrink_streaks` 都按 channel/member id 索引，而 `FactoryReset` 会重置 `sqlite_sequence` 让 id 从 1 重新发。三张表都没进 `businessTables`：reset 后新建的成员如果拿到旧 verdict 的 id，`Pending` 的 LEFT JOIN 会把它当成「已验收」永不检查；新建渠道拿到旧 ceiling 的 id 则会让长请求被误绕开。现在三张表一起清掉。回归测试 `TestFactoryResetClearsOutputObservationsKeyedById`（不带修复时 pending=[] 失败，带修复后新成员回到 pending）、`TestFactoryResetWipesDerivedTablesAddedLater` 的 seed 列表补上三张表。 |
 | v4.178.0 | **删成员 / 删路由时验收结论不再变孤儿**：`member_output_acceptance` 对 `route_members` 没有外键，`route_members` 却会随路由删除级联消失、也会被单个成员删除与成员组删除清掉——生产上已经攒出 5 条「成员早没了」的孤儿 verdict，每次删成员/组/路由还会继续长。现在删单个成员直接 `OutputAcceptance.Delete(id)`；删路由、删成员组调用新增的 `OutputAcceptanceStore.PurgeOrphans()`（`DELETE … WHERE NOT EXISTS (SELECT 1 FROM route_members rm WHERE rm.id = member_output_acceptance.member_id)`）并记录清理行数；`Pending` 本来就用 JOIN，不受影响。测试补 `TestDeletingRoutesPurgesAcceptanceVerdicts`（删单个成员只清它自己的 verdict、另一个成员的保留 → 删路由后残留也清掉）与 `TestPurgeOrphansDropsVerdictsOfDeletedMembers`（孤儿 1 条被清、活成员 verdict 保留）。 |
 | v4.177.0 | **渠道换了上游，旧的学习结果不再继续带节奏**：`channel_output_caps` 的学习上限和 `member_output_acceptance` 的验收结论都是针对「这个渠道背后的上游」量出来的。此前只有改 route member（重新启用 / 改 `mapping_json`）才会作废旧验收结论，管理员改了渠道的 `base_url`/凭据/请求改写/`system_prompt` 等，旧上限照样生效最长 24 小时（期间长请求继续绕开这个已经修好的渠道），失败的验收结论更是永久留着。现在 `AdminHandler.channelOutputIdentity` 给渠道的「上游相关字段」算指纹，`PUT /admin/channels/{id}` 前后指纹不同就调 `resetOutputObservations`：`ChannelOutputCap.DeleteByChannel` + `OutputAcceptance.DeleteByChannel` 清空该渠道的上限与成员结论，成员回到 pending 等下一轮重验；改名等无关编辑不动；`DELETE /admin/channels/{id}` 也顺手清理这两张表里没有外键级联的残留行。测试补 `TestChannelUpstreamChangeInvalidatesOutputObservations`（改名保留 → 换 `base_url` 清空且成员重回 pending → 删除渠道不留残留）、`TestDeleteByChannel`。 |
 | v4.176.0 | **通配路由成员不再被验收误判**：`routes.model_pattern` 支持 `*`/`?` 通配（`store.MatchModelPattern`），但 `OutputAcceptanceStore.Pending` 把 `r.model_pattern` 原样当作要探测的模型名交出——后台验收于是拿字面量 `gpt-4*` 去问上游，必然 4xx，然后给这条通配路由下**每一个健康成员**都钉上永久 `ok=false`，从此不会再验。现在 `Pending` 直接跳过含 `*`/`?` 的 `model_pattern`（通配路由本就没有「单一具体模型」可探），`probe.checkOne` 再加一层防御：模型名含通配符时只记日志、不请求上游、不写结论。测试补 `TestPendingSkipsWildcardRoutes`（`wild-*`、`wild-?-v1`、`wild-*-mini` 三条通配路由均不入待验，同渠道具体模型成员正常入队）与 `TestAcceptanceServiceSkipsWildcardModel`（`acc-*` 不触发 relay 调用且无 verdict）。 |
