@@ -382,3 +382,78 @@ func TestGCDeletesOrphanedDerivedTables(t *testing.T) {
 		}
 	}
 }
+
+// TestGCDeletesOrphanedOutputObservations covers the three id-keyed derived
+// tables that never cascade with the row they describe. Bulk delete paths
+// (site delete, exchange import, model-alias rewrite) drop routes and members
+// with plain SQL and skip the admin handlers that purge these, so GC has to
+// catch them: a leftover cap would steer a brand-new channel that reuses the
+// same rowid, and a leftover verdict would make a new member look already
+// acceptance-checked.
+func TestGCDeletesOrphanedOutputObservations(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "gc-obs", BaseURL: "http://obs.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{SiteID: ptr(site), Name: "gc-obs-ch", BaseURL: "http://obs.example.com", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeID, err := db.Route.Create(&domain.Route{ModelPattern: "gc-obs-model", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberID, err := db.RouteMember.Create(&domain.RouteMember{RouteID: routeID, ChannelID: ch, Priority: 1, Weight: 100, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		// channel_output_caps: orphan channel + valid row.
+		`INSERT INTO channel_output_caps (channel_id, model, cap_tokens, source, observations, first_seen, last_seen) VALUES (9999, 'm', 100, 'relay', 1, 'x', 'x')`,
+		`INSERT INTO channel_output_caps (channel_id, model, cap_tokens, source, observations, first_seen, last_seen) VALUES (` + itoa(int(ch)) + `, 'm', 100, 'relay', 1, 'x', 'x')`,
+		// member_output_acceptance: orphan member, orphan member+channel, valid row.
+		`INSERT INTO member_output_acceptance (member_id, channel_id, route_id, model, ok, detail, checked_at) VALUES (9999, 0, 0, 'm', 1, '', 'x')`,
+		`INSERT INTO member_output_acceptance (member_id, channel_id, route_id, model, ok, detail, checked_at) VALUES (9998, 9999, 0, 'm', 1, '', 'x')`,
+		`INSERT INTO member_output_acceptance (member_id, channel_id, route_id, model, ok, detail, checked_at) VALUES (` + itoa(int(memberID)) + `, ` + itoa(int(ch)) + `, ` + itoa(int(routeID)) + `, 'm', 1, '', 'x')`,
+		// discovery_shrink_streaks: orphan channel + valid row.
+		`INSERT INTO discovery_shrink_streaks (channel_id, streak, updated_at) VALUES (9999, 2, 'x')`,
+		`INSERT INTO discovery_shrink_streaks (channel_id, streak, updated_at) VALUES (` + itoa(int(ch)) + `, 2, 'x')`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("seed %q: %v", s, err)
+		}
+	}
+	res, err := db.GC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := map[string]int64{
+		"channel_output_caps":      res.ChannelOutputCaps,
+		"member_output_acceptance": res.MemberOutputAcceptance,
+		"discovery_shrink_streaks": res.ShrinkStreaks,
+	}
+	wantDeleted := map[string]int64{
+		"channel_output_caps": 1, "member_output_acceptance": 2, "discovery_shrink_streaks": 1,
+	}
+	for k, w := range wantDeleted {
+		if deleted[k] != w {
+			t.Fatalf("%s deleted = %d, want %d", k, deleted[k], w)
+		}
+	}
+	for table, wantCount := range map[string]int{
+		"channel_output_caps": 1, "member_output_acceptance": 1, "discovery_shrink_streaks": 1,
+	} {
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != wantCount {
+			t.Fatalf("%s rows after GC = %d, want %d", table, n, wantCount)
+		}
+	}
+}

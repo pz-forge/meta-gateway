@@ -38,6 +38,9 @@ type GCResult struct {
 	TeamRequests            int64 `json:"team_requests"`
 	SiteProbeRuns           int64 `json:"site_probe_runs"`
 	SiteProbeSamples        int64 `json:"site_probe_samples"`
+	ChannelOutputCaps       int64 `json:"channel_output_caps"`
+	MemberOutputAcceptance  int64 `json:"member_output_acceptance"`
+	ShrinkStreaks           int64 `json:"discovery_shrink_streaks"`
 	FreelistPages           int64 `json:"freelist_pages"`
 	PageSize                int64 `json:"page_size"`
 	VacuumFreedBytes        int64 `json:"vacuum_freed_bytes"`
@@ -92,6 +95,20 @@ func (db *DB) GC() (*GCResult, error) {
 		{"site_probe_external_history", `DELETE FROM site_probe_external_history WHERE site_id != 0 AND site_id NOT IN (SELECT id FROM sites)`, &res.SiteProbeExternalHist},
 		{"team_requests", `DELETE FROM team_requests WHERE user_id NOT IN (SELECT id FROM team_users) OR (key_id != 0 AND key_id NOT IN (SELECT id FROM downstream_keys))`, &res.TeamRequests},
 		{"route_members", `DELETE FROM route_members WHERE route_id NOT IN (SELECT id FROM routes) OR channel_id NOT IN (SELECT id FROM channels)`, &res.RouteMembers},
+		// Learned output ceilings, long-output acceptance verdicts and the
+		// discovery shrink counter are keyed by channel/member id and never
+		// cascade with the row they describe. Bulk delete paths (site delete,
+		// exchange import, model-alias rewrite) drop routes and members with
+		// plain SQL and never reach the admin handlers that purge these, so the
+		// rows outlive what they describe. That matters beyond wasted space:
+		// SQLite reuses the highest free rowid, so a new channel can inherit a
+		// deleted channel's cap and a new member can inherit a verdict that
+		// says it was already acceptance-checked. These jobs run after
+		// route_members above so a member removed in this same pass takes its
+		// verdict with it.
+		{"channel_output_caps", `DELETE FROM channel_output_caps WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ChannelOutputCaps},
+		{"member_output_acceptance", `DELETE FROM member_output_acceptance WHERE member_id NOT IN (SELECT id FROM route_members) OR channel_id NOT IN (SELECT id FROM channels)`, &res.MemberOutputAcceptance},
+		{"discovery_shrink_streaks", `DELETE FROM discovery_shrink_streaks WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ShrinkStreaks},
 		{"proxy_logs", `DELETE FROM proxy_logs WHERE channel_id NOT IN (SELECT id FROM channels)`, &res.ProxyLogs},
 		// Deleting a channel can remove the surviving row of a request's
 		// failover chain (the last attempt to land). The remaining attempts are

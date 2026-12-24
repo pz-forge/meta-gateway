@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 254 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 255 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.181.0 | **GC 兜住三张按 id 索引的派生表**：前几轮只在 admin handler 里补 purge，但 `site` 删除、exchange 导入、model-alias 重写是直接跑 SQL 删 `routes`/`route_members`，压根不经过 handler —— 于是 `channel_output_caps`、`member_output_acceptance`、`discovery_shrink_streaks` 的孤儿行只有 GC 能兜。此前 `GC()` 清了孤儿 `route_members` 却没清这三张表：SQLite 会复用最高空闲 rowid，新建渠道可能继承已删渠道的学习上限（长请求被误绕开）、新成员可能继承「已验收」结论而永不重验。现在 GC 在 `route_members` 之后补三个 job（成员 verdict 同时校验 `member_id` 与 `channel_id`），结果计入 `GCResult` 并在维护日志里输出。回归测试 `TestGCDeletesOrphanedOutputObservations`（去掉三个 job 时 `channel_output_caps deleted = 0` 失败，带修复后 1/2/1 全清且存活行保留）。 |
 | v4.180.0 | **删聚合 / 建聚合失败回滚也清验收孤儿**：v4.178.0 只补了「删单个成员」「删路由」两个入口的 `purgeOutputAcceptanceOrphans()`，但聚合（model-aggregate）本身也是一条 route —— `deleteAggregate` 走 `Route.Delete` 级联删掉成员后 verdict 仍悬空（生产已见 5 条孤儿），`createAggregate` 建成员中途失败回滚删 route 时同理（验收线程可能在回滚窗口采到半成品成员并写 verdict）。现在两处都补上清理。回归测试 `TestAggregateDeletePurgesAcceptanceVerdicts`（不带修复时孤儿 verdict=1 失败，带修复后为 0）。 |
 | v4.179.0 | **Factory Reset 后不再继承旧的学习结果**：`channel_output_caps`、`member_output_acceptance`（v4.173.0 新增）和 `discovery_shrink_streaks` 都按 channel/member id 索引，而 `FactoryReset` 会重置 `sqlite_sequence` 让 id 从 1 重新发。三张表都没进 `businessTables`：reset 后新建的成员如果拿到旧 verdict 的 id，`Pending` 的 LEFT JOIN 会把它当成「已验收」永不检查；新建渠道拿到旧 ceiling 的 id 则会让长请求被误绕开。现在三张表一起清掉。回归测试 `TestFactoryResetClearsOutputObservationsKeyedById`（不带修复时 pending=[] 失败，带修复后新成员回到 pending）、`TestFactoryResetWipesDerivedTablesAddedLater` 的 seed 列表补上三张表。 |
 | v4.178.0 | **删成员 / 删路由时验收结论不再变孤儿**：`member_output_acceptance` 对 `route_members` 没有外键，`route_members` 却会随路由删除级联消失、也会被单个成员删除与成员组删除清掉——生产上已经攒出 5 条「成员早没了」的孤儿 verdict，每次删成员/组/路由还会继续长。现在删单个成员直接 `OutputAcceptance.Delete(id)`；删路由、删成员组调用新增的 `OutputAcceptanceStore.PurgeOrphans()`（`DELETE … WHERE NOT EXISTS (SELECT 1 FROM route_members rm WHERE rm.id = member_output_acceptance.member_id)`）并记录清理行数；`Pending` 本来就用 JOIN，不受影响。测试补 `TestDeletingRoutesPurgesAcceptanceVerdicts`（删单个成员只清它自己的 verdict、另一个成员的保留 → 删路由后残留也清掉）与 `TestPurgeOrphansDropsVerdictsOfDeletedMembers`（孤儿 1 条被清、活成员 verdict 保留）。 |
