@@ -57,6 +57,15 @@ const (
 	// being forgotten for good.
 	AcceptanceRetryBase = 2 * time.Minute
 	AcceptanceRetryCap  = time.Hour
+	// AcceptanceRecheckInterval is how long an exhausted member is left alone
+	// before the sweep gives it one more try. Spending the retry budget must
+	// stop the sweep from hammering a broken upstream, but it must not bury the
+	// member for good: the whole budget is over in ~2h20m (2m+6m+18m+54m+1h),
+	// while relays regularly answer 500 "Model service temporarily
+	// unavailable" for a whole afternoon (prod: members 927/928 on channel 32).
+	// Once the cooldown passes the member re-enters the pending set with a
+	// fresh attempt budget.
+	AcceptanceRecheckInterval = 12 * time.Hour
 )
 
 // acceptancePrompt asks for unambiguous long-form output. A short prompt
@@ -281,13 +290,21 @@ func (s *AcceptanceService) checkOne(ctx context.Context, p store.PendingAccepta
 		rec.OK = false
 		rec.Attempts = attempts
 		if attempts >= AcceptanceMaxAttempts {
-			rec.NextRetryAt = ""
-			rec.Detail = clipDetail(fmt.Sprintf("%s (gave up after %d attempts)", detail, attempts))
+			// Budget spent: back off hard instead of burying the member for
+			// good. The verdict stays failed (routing still steers around it),
+			// but a recheck deadline puts it back in the pending set later so
+			// an outage that outlasts the ~2h20m retry window does not turn
+			// into a permanent exclusion.
+			rec.Attempts = 0
+			rec.NextRetryAt = time.Now().UTC().Add(AcceptanceRecheckInterval).Format(time.RFC3339)
+			rec.Detail = clipDetail(fmt.Sprintf("%s (gave up after %d attempts, re-check in %s)",
+				detail, attempts, AcceptanceRecheckInterval))
 			if err := s.db.OutputAcceptance.Record(rec); err != nil {
 				s.logger.Warn("acceptance: record verdict", "member", p.MemberID, "error", err)
 			}
 			s.logger.Info("acceptance: member failed after transient retries", "member", p.MemberID,
-				"channel", rec.ChannelID, "model", p.Model, "attempts", attempts, "detail", rec.Detail)
+				"channel", rec.ChannelID, "model", p.Model, "attempts", attempts,
+				"recheck_in", AcceptanceRecheckInterval.String(), "detail", rec.Detail)
 			return true
 		}
 		delay := acceptanceRetryDelay(attempts)

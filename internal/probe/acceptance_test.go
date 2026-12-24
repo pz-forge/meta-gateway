@@ -425,8 +425,9 @@ func TestAcceptanceServiceNetworkErrorRetries(t *testing.T) {
 }
 
 // TestAcceptanceServiceGivesUpAfterRetryBudget: the retry budget is bounded, so
-// an upstream that stays broken settles as a permanent failure instead of
-// spinning in the sweep forever.
+// an upstream that stays broken stops consuming sweep slots — but the member is
+// only parked for a cooldown, not buried for good: an outage that outlasts the
+// ~2h20m retry window must still get the member re-verified later.
 func TestAcceptanceServiceGivesUpAfterRetryBudget(t *testing.T) {
 	db, pending := acceptanceFixture(t)
 	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
@@ -462,11 +463,18 @@ func TestAcceptanceServiceGivesUpAfterRetryBudget(t *testing.T) {
 	if verdict == nil || verdict.OK {
 		t.Fatalf("verdict = %+v, want failed", verdict)
 	}
-	if verdict.Attempts != AcceptanceMaxAttempts {
-		t.Fatalf("attempts = %d, want %d", verdict.Attempts, AcceptanceMaxAttempts)
+	if verdict.Attempts != 0 {
+		t.Fatalf("attempts = %d, want the budget reset for the next recheck", verdict.Attempts)
 	}
-	if verdict.NextRetryAt != "" {
-		t.Fatalf("retry budget spent but still retrying: %+v", verdict)
+	if verdict.NextRetryAt == "" {
+		t.Fatalf("retry budget spent and no recheck scheduled: %+v", verdict)
+	}
+	recheck, err := time.Parse(time.RFC3339, verdict.NextRetryAt)
+	if err != nil {
+		t.Fatalf("next_retry_at = %q: %v", verdict.NextRetryAt, err)
+	}
+	if until := time.Until(recheck); until < AcceptanceRecheckInterval-time.Minute || until > AcceptanceRecheckInterval+time.Minute {
+		t.Fatalf("recheck in %s, want about %s", until, AcceptanceRecheckInterval)
 	}
 	if !strings.Contains(verdict.Detail, "gave up") {
 		t.Fatalf("detail = %q, want the exhausted budget explained", verdict.Detail)
@@ -474,7 +482,33 @@ func TestAcceptanceServiceGivesUpAfterRetryBudget(t *testing.T) {
 	if rows, err := db.OutputAcceptance.Pending(10); err != nil {
 		t.Fatal(err)
 	} else if len(rows) != 0 {
-		t.Fatalf("member still pending after giving up: %+v", rows)
+		t.Fatalf("member still pending during the cooldown: %+v", rows)
+	}
+
+	// Once the cooldown is over the member is back in the sweep with a fresh
+	// budget, and a healthy upstream settles it as passed.
+	if _, err := db.Exec("UPDATE member_output_acceptance SET next_retry_at = ? WHERE member_id = ?",
+		time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), pending.MemberID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = db.OutputAcceptance.Pending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Attempts != 0 {
+		t.Fatalf("pending after cooldown = %+v, want member %d with a fresh budget", rows, pending.MemberID)
+	}
+	relayFake.status = 200
+	relayFake.body = `{"choices":[{"message":{"content":"whole essay"},"finish_reason":"stop"}],"usage":{"completion_tokens":640}}`
+	if n := svc.RunPending(context.Background(), 10); n != 1 {
+		t.Fatalf("recheck sweep checked = %d, want 1", n)
+	}
+	verdict, err = db.OutputAcceptance.Get(pending.MemberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict == nil || !verdict.OK || verdict.NextRetryAt != "" {
+		t.Fatalf("verdict after recheck = %+v, want ok with no further retry", verdict)
 	}
 }
 

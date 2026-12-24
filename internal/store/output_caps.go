@@ -122,8 +122,11 @@ type MemberOutputAcceptance struct {
 	CheckedAt        string `json:"checked_at"`
 	// Attempts counts consecutive transient failures (429, 5xx, network).
 	// NextRetryAt is set while the member waits for its next retry; an empty
-	// value means the verdict is settled (passed, capped, or permanently
-	// failed) and the member leaves the pending set for good.
+	// value means the verdict is settled for good (passed, capped, or a
+	// deterministic 4xx) and the member leaves the pending set. A member that
+	// spent its attempt budget keeps its failed verdict but gets a long
+	// recheck deadline here, so an outage that outlasts the retry window is
+	// re-verified later instead of being excluded forever.
 	Attempts    int    `json:"attempts"`
 	NextRetryAt string `json:"next_retry_at"`
 }

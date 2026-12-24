@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 259 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 260 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.185.0 | **验收重试预算耗尽后不再是永久埋掉（改为 12h 冷却后再验）**：v4.182.0 给临时失败（429/5xx/网络）加了 5 次重试预算，但预算一耗尽就把 `next_retry_at` 清空——`Pending` 只挑 `next_retry_at` 非空且到期的行，于是成员又被永久踢出验收，只是从「一次 500 就死」变成「两小时 500 就死」（预算 2m+6m+18m+54m+1h ≈ 2h20m）。生产实证：`channel 32` 的成员 927（`claude-haiku-5-5`）/ 928（`claude-sonnet-5-5`）在 v4.182.0 部署后已把 5 次预算烧完，`attempts=5, next_retry_at=''`，而该渠道其它 48 个成员全部通过。现在预算耗尽时改为保留 `ok=0` verdict（路由照常绕开）但写入 `AcceptanceRecheckInterval=12h` 的复查期限并重置 `attempts=0`，到期后重新进入 pending、重新拿一轮预算；迁移 `177_member_output_acceptance_recheck.sql` 把已经被旧逻辑埋掉的 `gave up after` 行重新武装（`attempts=0, next_retry_at=now`）。测试 `TestAcceptanceServiceGivesUpAfterRetryBudget` 重写：断言 `attempts=0`、复查期限约 12h 后、冷却期内不在 pending、到期后重新入队且上游恢复时能判通过。 |
 | v4.184.0 | **Gemini 上游转 OpenAI 时把缓存命中与思考 token 走标准字段透给下游**：`geminiToChat` 与 `GeminiToOpenAIStream` 过去只写内部别名 `cache_read_tokens`，OpenAI 口径的 `prompt_tokens_details.cached_tokens` / `completion_tokens_details.reasoning_tokens` 缺失——下游 new-api / LiteLLM / Responses pivot 只看标准字段，于是缓存命中的 prompt 被按全价算、thinking token 在客户端全隐身；而且转换后的 body 再被 `usage.ExtractFromJSONBody` 解析时 `PromptIncludesCacheRead=false`，同一份流元数据算出来的计费 prompt 是 1000 而不是 200。现在抽出 `geminiUsage(prompt, candidates, thoughts, total, cached)` 统一生成 usage，缓存 >0 时同时写别名与 `prompt_tokens_details.cached_tokens`，思考 >0 时写 `completion_tokens_details.reasoning_tokens`，缓存/思考为 0 时两字段都不出现（老客户端不受影响）。回归测试 `TestGeminiToChatExposesCacheAndReasoningDetails`、`TestGeminiToChatOmitsEmptyUsageDetails`、`TestGeminiToOpenAIStreamExposesCacheDetails`、`TestGeminiConvertedUsageBillsLikeRawGemini`（转换后 body 的 `BillingInputTokens()` 必须与原始 Gemini body 同为 200）。 |
 | v4.183.1 | **v4.183.0 补 Prettier 格式**（v4.183.0 的 `web/src/api/client.test.ts` 没过 `npm run format:check`，CI verify 失败、Release 跳过，本版只把该测试文件 `prettier --write` 一遍，功能与 v4.183.0 完全一致）：`format:check` / `eslint` / `typecheck` / 654 个 vitest 用例本地全绿 |
 | v4.183.0 | **模型目录超过 500 个时试验台不再直接崩**：`探索与观测 → 试验台` 打开时会一次性把整个模型目录 POST 给 `/admin/model-capabilities/resolve`，该接口对单次请求有 500 个名字的硬上限（`too many models (max 500)`）——生产当时有 536 条启用的具体路由，于是整个试验台直接显示「未知错误 / too many models (max 500)」，模型列表拉不出来，图像/文字两个页签都没法用。现在 `api.resolveModelCapabilities` 按 `CAPABILITY_RESOLVE_CHUNK=400` 分批请求并合并 `items`，名字再多也不会撞上限（空目录直接不发请求），`post()` 顺带支持 `AbortSignal` 让切换页面时的取消真正生效。回归测试 `chunks capability resolution past the endpoint's 500-name cap`（536 个名字 → 恰好 2 次请求、每次 ≤500、合并后 536 条齐全）与 `makes no capability resolve request for an empty catalogue`。 |
