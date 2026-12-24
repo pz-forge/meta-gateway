@@ -3807,4 +3807,16 @@ export const zh: Dict = {
   "routing.priceSourceSiteHint":
     "这条计费价来自站点公开价格表（采用后写入本成员）；模型默认价在「模型能力注册表」里。",
   "routing.priceSourceManualHint": "这条计费价由操作员填写；未设成员价时会回落到模型默认价。",
+  "acceptance.title": "长输出验收",
+  "acceptance.lede":
+    "新成员加入路由后，后台巡检会让它试跑一次长输出，确认答案不是被上游悄悄截断。这里列出未通过的结论，点「重新验收」会把成员重新排进队列。",
+  "acceptance.empty": "还没有验收结论 —— 新成员会被后台自动排队。",
+  "acceptance.allPassed": "所有路由成员的长输出验收都已通过。",
+  "acceptance.summary": "{total} 条结论里有 {failed} 条未通过",
+  "acceptance.recheck": "重新验收",
+  "acceptance.refresh": "刷新",
+  "acceptance.recheckQueued": "成员 #{id} 已重新排队。",
+  "acceptance.recheckFailed": "重新排队失败：{error}",
+  "acceptance.detail": "原因",
+  "acceptance.progress": "已尝试 {attempts} 次 · 检查于 {when}",
 };

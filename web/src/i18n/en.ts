@@ -4073,4 +4073,16 @@ export const en: Dict = {
     "This billing price was adopted from the site's published table onto this member. The model default lives in the capability registry.",
   "routing.priceSourceManualHint":
     "This billing price was entered by an operator. Without a member price, billing falls back to the model default.",
+  "acceptance.title": "Long-output acceptance",
+  "acceptance.lede":
+    "When a member joins a route, the background sweep asks it for a long answer and checks the reply was not silently cut short upstream. Failed verdicts are listed here; re-check puts the member back in the queue.",
+  "acceptance.empty": "No verdicts yet — the sweep queues new members on its own.",
+  "acceptance.allPassed": "Every route member passed its long-output acceptance run.",
+  "acceptance.summary": "{failed} of {total} verdicts failed",
+  "acceptance.recheck": "Re-check",
+  "acceptance.refresh": "Refresh",
+  "acceptance.recheckQueued": "Member #{id} queued for re-check.",
+  "acceptance.recheckFailed": "Re-check failed: {error}",
+  "acceptance.detail": "Reason",
+  "acceptance.progress": "Attempts {attempts} · checked {when}",
 };

@@ -2502,3 +2502,30 @@ export interface RateLimitSnapshot {
   retry_after?: string;
   headers?: Record<string, string>;
 }
+
+/**
+ * Long-output acceptance verdict for one route member, written by the
+ * background sweep after a new member joins a route (or is re-checked).
+ * A false `ok` with an empty `next_retry_at` is a settled failure; a non-empty
+ * one is a deadline the sweep will come back on.
+ */
+export interface OutputAcceptanceVerdict {
+  member_id: number;
+  channel_id: number;
+  route_id: number;
+  model: string;
+  upstream_model: string;
+  ok: boolean;
+  completion_tokens: number;
+  cap_tokens: number;
+  detail: string;
+  checked_at: string;
+  attempts: number;
+  next_retry_at: string;
+}
+
+export interface OutputAcceptanceResponse {
+  items: OutputAcceptanceVerdict[];
+  count: number;
+  failed: number;
+}

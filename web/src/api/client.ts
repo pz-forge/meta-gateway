@@ -114,6 +114,7 @@ import type {
   ProbeStartRequest,
   ChannelModelTestResult,
   PluginHookStatus,
+  OutputAcceptanceResponse,
 } from "./types";
 
 import { teamCSRF, teamSessionGeneration } from "../team/transport";
@@ -723,6 +724,13 @@ export const api = (client: ApiClient) => ({
     client.post<UsageEstimateBackfillResult>(`/admin/usage/estimate-backfill?days=${days}`, {}),
   clearResponseCache: () =>
     client.post<{ enabled: boolean; cleared: number }>("/admin/response-cache/clear", {}),
+  // Long-output acceptance: verdicts the background sweep wrote for route
+  // members, plus the on-demand re-check (drop the verdict so the sweep
+  // queues the member again).
+  outputAcceptance: (signal?: AbortSignal) =>
+    client.get<OutputAcceptanceResponse>("/admin/output-acceptance", signal),
+  recheckOutputAcceptance: (memberId: number) =>
+    client.delete(`/admin/output-acceptance?member_id=${memberId}`),
   missingModels: (signal?: AbortSignal) =>
     client.get<{
       items: Array<{
