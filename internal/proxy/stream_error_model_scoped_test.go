@@ -106,3 +106,75 @@ func TestStreamErrorFrameModelScopedLogsModelNotFoundBrief(t *testing.T) {
 		t.Fatalf("expected a model_not_found brief for the model-scoped error frame, got %+v", logs)
 	}
 }
+
+// A zh-TW new-api relay (production channel 24, "靴貓公益站") reports a
+// model-scoped gap in Traditional Chinese:
+//
+//	這個模型的上游暫時無法使用（已試過其他渠道），請稍後再試或換一個模型
+//
+// Before isModelScopedUnavailable recognized the Traditional-Chinese wording,
+// the same outage the simplified strings already handled fell through to the
+// channel-wide branch: the whole member was cooled and the channel
+// consecutive-failure counter was bumped (auto-disable risk) even though the
+// channel is fine for its other models. It must cool only that (member, model)
+// pair and log the model_not_found brief.
+func TestStreamErrorFrameTraditionalChineseModelScopedCoolsOnlyThatModel(t *testing.T) {
+	errFrame := "data: " + `{"error":{"message":"這個模型的上游暫時無法使用（已試過其他渠道），請稍後再試或換一個模型","type":"new_api_error","code":"bad_response_status_code"}}` + "\n\n"
+	okStream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+	upstream := &queuedRelay{results: []*relay.Result{
+		response(http.StatusOK, errFrame),
+		response(http.StatusOK, okStream),
+	}}
+	service, db, highMember, lowMember := setupProxy(t, upstream)
+
+	result := service.ChatCompletions(context.Background(), Request{
+		RequestID: "req-stream-frame-zh-tw-model-scoped",
+		Model:     "model",
+		Body:      []byte(`{"model":"model","stream":true}`),
+		Stream:    true,
+	})
+	if result.Err != nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	defer result.Body.Close()
+	if len(upstream.calls) != 2 {
+		t.Fatalf("calls = %d, want 2 (failover to the other channel)", len(upstream.calls))
+	}
+
+	hit, err := db.RouteMember.GetByID(highMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hit.CooldownUntil != nil {
+		t.Fatalf("model-scoped failure must not cool the whole member, got cooldown %v", hit.CooldownUntil)
+	}
+	if !service.isModelCooling(highMember, "model") {
+		t.Fatal("expected the hit (member, model) pair to be cooling")
+	}
+	low, err := db.RouteMember.GetByID(lowMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if low.CooldownUntil != nil {
+		t.Fatalf("low member should not be cooled, got %v", low.CooldownUntil)
+	}
+
+	logs, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Model: "model", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, log := range logs {
+		if log.RequestID != "req-stream-frame-zh-tw-model-scoped" {
+			continue
+		}
+		for _, attempt := range log.Attempts {
+			if attempt.ErrorBrief == "model_not_found" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected a model_not_found brief for the Traditional-Chinese model-scoped error frame, got %+v", logs)
+	}
+}

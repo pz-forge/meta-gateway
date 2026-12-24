@@ -47,6 +47,26 @@ func isModelScopedUnavailable(status int, text string) bool {
 		"no available upstream",
 		"no healthy upstream for this model",
 		"暂时没有可用的渠道",
+		// Traditional-Chinese variants. A zh-TW new-api relay (production
+		// channel 24, "靴貓公益站") reports a model-scoped gap in Traditional
+		// Chinese. Without these markers the same outage that the simplified
+		// strings already recognize fell through to the channel-wide branch:
+		// the whole member was cooled and the channel consecutive-failure
+		// counter was bumped, risking auto-disable of a channel that only one
+		// model was missing on. "這個模型的上游暫時無法使用（已試過其他渠道）"
+		// is new-api saying "this model's upstream is temporarily unavailable
+		// (other channels already tried)" — strictly model-scoped.
+		"無可用渠道",
+		"沒有可用渠道",
+		"暫無可用渠道",
+		"沒有可用的渠道",
+		"暫無可用的渠道",
+		"無可用上游",
+		"無可用節點",
+		"模型的上游暫時無法使用",
+		"模型的上游暂时无法使用",
+		"已試過其他渠道",
+		"已试过其他渠道",
 	}
 	for _, m := range markers {
 		if strings.Contains(lower, m) {
@@ -54,9 +74,11 @@ func isModelScopedUnavailable(status int, text string) bool {
 		}
 	}
 	// "当前分组 default 下对于模型 X 无可用渠道" variants where wording differs
-	// slightly still mention both a group and an unavailable model.
-	if (strings.Contains(lower, "当前分组") || strings.Contains(lower, "the group")) &&
-		(strings.Contains(lower, "对于模型") || strings.Contains(lower, "for model")) &&
+	// slightly still mention both a group and an unavailable model. Match both
+	// the simplified and Traditional spellings of "current group" / "for model"
+	// so a zh-TW relay lands here too.
+	if (strings.Contains(lower, "当前分组") || strings.Contains(lower, "當前分組") || strings.Contains(lower, "the group")) &&
+		(strings.Contains(lower, "对于模型") || strings.Contains(lower, "對於模型") || strings.Contains(lower, "for model")) &&
 		strings.Contains(lower, "可用") {
 		return true
 	}

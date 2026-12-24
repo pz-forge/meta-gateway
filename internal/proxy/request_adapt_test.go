@@ -116,11 +116,28 @@ func TestModelScopedFailureDetectionAndCooldown(t *testing.T) {
 	if !isModelScopedUnavailable(503, `{"error":{"message":"当前分组 default 下对于模型 kimi-k2.7 无可用渠道"}}`) {
 		t.Fatal("expected Chinese no-channel message to be model-scoped")
 	}
+	// Traditional-Chinese relay (zh-TW new-api, production channel 24): a
+	// model-scoped gap must be recognized so only the (member, model) pair is
+	// parked rather than the whole channel.
+	for _, msg := range []string{
+		`{"error":{"message":"這個模型的上游暫時無法使用（已試過其他渠道），請稍後再試或換一個模型"}}`,
+		`{"error":{"message":"當前分組 default 下對於模型 kimi-k2.7 無可用渠道"}}`,
+		`{"error":{"message":"分組 Rice 的模型 deepseek-v4.1-flash 暫無可用的渠道"}}`,
+	} {
+		if !isModelScopedUnavailable(502, msg) {
+			t.Fatalf("expected Traditional-Chinese model-scoped message to be recognized: %s", msg)
+		}
+	}
 	if isModelScopedUnavailable(401, `{"error":"no available channel"}`) {
 		t.Fatal("401 must never be model-scoped")
 	}
 	if isModelScopedUnavailable(503, `{"error":"upstream overloaded"}`) {
 		t.Fatal("generic 503 must not be model-scoped")
+	}
+	// A channel-wide overload must stay channel-wide even in Traditional
+	// Chinese ("伺服器忙碌中（CPU 98%）") — it names no single model.
+	if isModelScopedUnavailable(503, `{"error":{"message":"system_cpu_overloaded 伺服器忙碌中（CPU 98%），請稍後再試"}}`) {
+		t.Fatal("generic Traditional-Chinese overload must not be model-scoped")
 	}
 
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
