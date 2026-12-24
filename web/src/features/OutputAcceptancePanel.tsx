@@ -54,6 +54,7 @@ export function OutputAcceptancePanel() {
   const data = verdicts.data;
   const total = data?.count ?? 0;
   const failed = data?.failed ?? 0;
+  const pending = data?.pending ?? 0;
   const failures = data?.items ?? [];
 
   return (
@@ -82,6 +83,9 @@ export function OutputAcceptancePanel() {
           {notice.text}
         </p>
       ) : null}
+      {pending > 0 ? (
+        <p className="muted small">{t("acceptance.pendingQueue", { count: pending })}</p>
+      ) : null}
       {total === 0 ? (
         <p className="muted small">{t("acceptance.empty")}</p>
       ) : failures.length === 0 ? (
@@ -94,8 +98,12 @@ export function OutputAcceptancePanel() {
               <div key={item.member_id} className="channel-rate-limit-row">
                 <code>{item.model}</code>
                 <span className="muted small">
-                  → {item.upstream_model} · channel #{item.channel_id} · member #{item.member_id}
-                </span>
+                  → {item.upstream_model} ·{" "}
+                  {item.channel_name
+                    ? `${item.channel_name} (#${item.channel_id})`
+                    : `channel #${item.channel_id}`}{" "}
+                  · member #{item.member_id}
+                </span>{" "}
                 {item.detail ? (
                   <span className="muted small">
                     {t("acceptance.detail")}: {item.detail}

@@ -2512,6 +2512,7 @@ export interface RateLimitSnapshot {
 export interface OutputAcceptanceVerdict {
   member_id: number;
   channel_id: number;
+  channel_name?: string;
   route_id: number;
   model: string;
   upstream_model: string;
@@ -2528,6 +2529,7 @@ export interface OutputAcceptanceResponse {
   items: OutputAcceptanceVerdict[];
   count: number;
   failed: number;
+  pending: number;
 }
 
 /**
@@ -2537,6 +2539,7 @@ export interface OutputAcceptanceResponse {
  */
 export interface ChannelOutputCap {
   channel_id: number;
+  channel_name?: string;
   model: string;
   cap_tokens: number;
   source: string;

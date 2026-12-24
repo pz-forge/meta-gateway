@@ -13,6 +13,7 @@ const json = (body: unknown) =>
 
 const learnedCap = {
   channel_id: 24,
+  channel_name: "靴貓公益站",
   model: "deepseek-v4.1-flash",
   cap_tokens: 4096,
   source: "relay",
@@ -72,6 +73,7 @@ describe("learned output caps panel", () => {
     await waitFor(() => expect(screen.getByText("deepseek-v4.1-flash")).toBeInTheDocument());
     expect(screen.getByText("共 1 条已学上限")).toBeInTheDocument();
     expect(screen.getByText(/4096 tokens/)).toBeInTheDocument();
+    expect(screen.getByText(/靴貓公益站 \(#24\)/)).toBeInTheDocument();
     expect(screen.getByText(/已观测 3 次/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "清除" }));

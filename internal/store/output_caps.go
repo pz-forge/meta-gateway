@@ -12,6 +12,7 @@ import (
 // client's output budget was spent, and emitted this many completion tokens.
 type ChannelOutputCap struct {
 	ChannelID    int64  `json:"channel_id"`
+	ChannelName  string `json:"channel_name"`
 	Model        string `json:"model"`
 	CapTokens    int    `json:"cap_tokens"`
 	Source       string `json:"source"`
@@ -64,10 +65,14 @@ func (s *ChannelOutputCapStore) Get(channelID int64, model string) (*ChannelOutp
 	return &c, nil
 }
 
-// List returns every learned ceiling, most recently observed first.
+// List returns every learned ceiling, most recently observed first. The
+// channel name comes along so the console can label a ceiling with something
+// an operator recognises instead of a bare id.
 func (s *ChannelOutputCapStore) List() ([]ChannelOutputCap, error) {
-	rows, err := s.db.Query(`SELECT channel_id, model, cap_tokens, source, observations, first_seen, last_seen
-		FROM channel_output_caps ORDER BY last_seen DESC, channel_id, model`)
+	rows, err := s.db.Query(`SELECT c.channel_id, COALESCE(ch.name, ''), c.model, c.cap_tokens, c.source, c.observations, c.first_seen, c.last_seen
+		FROM channel_output_caps c
+		LEFT JOIN channels ch ON ch.id = c.channel_id
+		ORDER BY c.last_seen DESC, c.channel_id, c.model`)
 	if err != nil {
 		return nil, fmt.Errorf("channel output cap list: %w", err)
 	}
@@ -75,7 +80,7 @@ func (s *ChannelOutputCapStore) List() ([]ChannelOutputCap, error) {
 	out := []ChannelOutputCap{}
 	for rows.Next() {
 		var c ChannelOutputCap
-		if err := rows.Scan(&c.ChannelID, &c.Model, &c.CapTokens, &c.Source, &c.Observations, &c.FirstSeen, &c.LastSeen); err != nil {
+		if err := rows.Scan(&c.ChannelID, &c.ChannelName, &c.Model, &c.CapTokens, &c.Source, &c.Observations, &c.FirstSeen, &c.LastSeen); err != nil {
 			return nil, fmt.Errorf("channel output cap list scan: %w", err)
 		}
 		out = append(out, c)
@@ -112,6 +117,7 @@ func (s *ChannelOutputCapStore) DeleteByChannel(channelID int64) (int64, error) 
 type MemberOutputAcceptance struct {
 	MemberID         int64  `json:"member_id"`
 	ChannelID        int64  `json:"channel_id"`
+	ChannelName      string `json:"channel_name"`
 	RouteID          int64  `json:"route_id"`
 	Model            string `json:"model"`
 	UpstreamModel    string `json:"upstream_model"`
@@ -255,18 +261,19 @@ func (s *OutputAcceptanceStore) Counts() (total, failed int, err error) {
 // rows. The console panel only needs the failing tail, so it never has to pull
 // (or re-sort) every verdict on the box.
 func (s *OutputAcceptanceStore) ListFiltered(ok *bool, limit int) ([]MemberOutputAcceptance, error) {
-	query := `SELECT member_id, channel_id, route_id, model, upstream_model, ok, completion_tokens, cap_tokens, detail, checked_at, attempts, next_retry_at
-		FROM member_output_acceptance`
+	query := `SELECT a.member_id, a.channel_id, COALESCE(c.name, ''), a.route_id, a.model, a.upstream_model, a.ok, a.completion_tokens, a.cap_tokens, a.detail, a.checked_at, a.attempts, a.next_retry_at
+		FROM member_output_acceptance a
+		LEFT JOIN channels c ON c.id = a.channel_id`
 	args := []any{}
 	if ok != nil {
-		query += ` WHERE ok = ?`
+		query += ` WHERE a.ok = ?`
 		want := 0
 		if *ok {
 			want = 1
 		}
 		args = append(args, want)
 	}
-	query += ` ORDER BY checked_at DESC, member_id DESC`
+	query += ` ORDER BY a.checked_at DESC, a.member_id DESC`
 	if limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit)
@@ -280,7 +287,7 @@ func (s *OutputAcceptanceStore) ListFiltered(ok *bool, limit int) ([]MemberOutpu
 	for rows.Next() {
 		var m MemberOutputAcceptance
 		var ok int
-		if err := rows.Scan(&m.MemberID, &m.ChannelID, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt, &m.Attempts, &m.NextRetryAt); err != nil {
+		if err := rows.Scan(&m.MemberID, &m.ChannelID, &m.ChannelName, &m.RouteID, &m.Model, &m.UpstreamModel, &ok, &m.CompletionTokens, &m.CapTokens, &m.Detail, &m.CheckedAt, &m.Attempts, &m.NextRetryAt); err != nil {
 			return nil, fmt.Errorf("output acceptance list scan: %w", err)
 		}
 		m.OK = ok != 0
@@ -316,18 +323,7 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 		JOIN routes r ON r.id = rm.route_id
 		JOIN channels c ON c.id = rm.channel_id
 		LEFT JOIN member_output_acceptance a ON a.member_id = rm.id
-		WHERE (a.member_id IS NULL
-		       OR (trim(a.next_retry_at) <> ''
-		           AND julianday(a.next_retry_at) <= julianday('now')))
-		  AND rm.enabled = 1
-		  AND r.enabled = 1
-		  AND trim(r.model_pattern) <> ''
-		  AND instr(r.model_pattern, '*') = 0
-		  AND instr(r.model_pattern, '?') = 0
-		  AND COALESCE(c.probe_disabled, 0) = 0
-		  AND c.status = 'enabled'
-		  AND (rm.cooldown_until IS NULL OR trim(rm.cooldown_until) = ''
-		       OR julianday(rm.cooldown_until) <= julianday('now'))
+		WHERE `+pendingAcceptanceWhere+`
 		ORDER BY rm.id ASC
 		LIMIT ?`, limit)
 	if err != nil {
@@ -344,3 +340,38 @@ func (s *OutputAcceptanceStore) Pending(limit int) ([]PendingAcceptanceMember, e
 	}
 	return out, rows.Err()
 }
+
+// PendingCount reports how many members are waiting for a sweep slot, so the
+// console can tell "no verdict yet" apart from "queued and about to be tested".
+// It shares Pending's filter so the number always matches what the sweep will
+// actually pick up.
+func (s *OutputAcceptanceStore) PendingCount() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*)
+		FROM route_members rm
+		JOIN routes r ON r.id = rm.route_id
+		JOIN channels c ON c.id = rm.channel_id
+		LEFT JOIN member_output_acceptance a ON a.member_id = rm.id
+		WHERE ` + pendingAcceptanceWhere).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("output acceptance pending count: %w", err)
+	}
+	return n, nil
+}
+
+// pendingAcceptanceWhere is the shared filter for "members the sweep still
+// owes a run": an empty/missing verdict, or a transient failure whose backoff
+// deadline has passed, limited to live members on concrete (non-wildcard)
+// models.
+const pendingAcceptanceWhere = `(a.member_id IS NULL
+		       OR (trim(a.next_retry_at) <> ''
+		           AND julianday(a.next_retry_at) <= julianday('now')))
+		  AND rm.enabled = 1
+		  AND r.enabled = 1
+		  AND trim(r.model_pattern) <> ''
+		  AND instr(r.model_pattern, '*') = 0
+		  AND instr(r.model_pattern, '?') = 0
+		  AND COALESCE(c.probe_disabled, 0) = 0
+		  AND c.status = 'enabled'
+		  AND (rm.cooldown_until IS NULL OR trim(rm.cooldown_until) = ''
+		       OR julianday(rm.cooldown_until) <= julianday('now'))`

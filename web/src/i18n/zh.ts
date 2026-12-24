@@ -3819,6 +3819,7 @@ export const zh: Dict = {
   "acceptance.recheckFailed": "重新排队失败：{error}",
   "acceptance.detail": "原因",
   "acceptance.progress": "已尝试 {attempts} 次 · 检查于 {when}",
+  "acceptance.pendingQueue": "还有 {count} 个成员在排队等长输出验收。",
   "outputCaps.title": "输出上限学习",
   "outputCaps.lede":
     "上游在远低于请求预算处就以 finish_reason=length 截断时，网关会记下这个静默上限，并在最多 24h 内让路由避开该渠道。上游调高上限后可以在这里忘掉旧上限。",

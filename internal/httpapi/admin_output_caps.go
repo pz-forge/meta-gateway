@@ -104,6 +104,11 @@ func (h *AdminHandler) listOutputAcceptance(w http.ResponseWriter, r *http.Reque
 		writeStoreError(w, err)
 		return
 	}
+	pending, err := h.db.OutputAcceptance.PendingCount()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	items, err := h.db.OutputAcceptance.ListFiltered(okFilter, limit)
 	if err != nil {
 		writeStoreError(w, err)
@@ -112,7 +117,9 @@ func (h *AdminHandler) listOutputAcceptance(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []store.MemberOutputAcceptance{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": total, "failed": failed})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "count": total, "failed": failed, "pending": pending,
+	})
 }
 
 // deleteOutputAcceptance forgets one member's verdict so the background sweep

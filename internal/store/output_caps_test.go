@@ -8,6 +8,42 @@ import (
 	"github.com/lan/meta-gateway/internal/store"
 )
 
+// TestChannelOutputCapListJoinsChannelName: the console labels a ceiling with
+// the channel name so operators do not have to memorise channel ids; a channel
+// that no longer exists degrades to an empty name instead of dropping the row.
+func TestChannelOutputCapListJoinsChannelName(t *testing.T) {
+	db := openTestDB(t)
+
+	ch, err := db.Channel.Create(&domain.Channel{Name: "cap-site", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ChannelOutputCap.Record(ch, "deepseek-v4.1-flash", 4096, "relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ChannelOutputCap.Record(9999, "orphan-model", 1234, "relay"); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := db.ChannelOutputCap.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("list len = %d, want 2: %+v", len(list), list)
+	}
+	byModel := map[string]store.ChannelOutputCap{}
+	for _, c := range list {
+		byModel[c.Model] = c
+	}
+	if got := byModel["deepseek-v4.1-flash"]; got.ChannelName != "cap-site" {
+		t.Fatalf("channel_name = %q, want cap-site", got.ChannelName)
+	}
+	if got := byModel["orphan-model"]; got.ChannelName != "" {
+		t.Fatalf("orphan channel_name = %q, want empty", got.ChannelName)
+	}
+}
+
 // TestChannelOutputCapRecordGetListDelete verifies the learned silent output
 // ceiling store: upsert bumps observations and keeps the latest ceiling.
 func TestChannelOutputCapRecordGetListDelete(t *testing.T) {
@@ -156,6 +192,9 @@ func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
 	if pending[0].ChannelID != live || pending[0].RouteID != routeID || pending[0].Model != "acc-model" {
 		t.Fatalf("unexpected pending row: %+v", pending[0])
 	}
+	if n, err := db.OutputAcceptance.PendingCount(); err != nil || n != 1 {
+		t.Fatalf("PendingCount = %d err=%v, want 1", n, err)
+	}
 
 	if err := db.OutputAcceptance.Record(&store.MemberOutputAcceptance{
 		MemberID: pendingMember, ChannelID: live, RouteID: routeID, Model: "acc-model",
@@ -207,6 +246,9 @@ func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("list len = %d, want 1: %+v", len(list), list)
 	}
+	if list[0].ChannelName != "acc-live" {
+		t.Fatalf("channel_name = %q, want acc-live", list[0].ChannelName)
+	}
 
 	// Delete forgets the verdict so the member becomes pending again;
 	// non-positive ids are a no-op, not a full-table wipe.
@@ -231,6 +273,9 @@ func TestOutputAcceptanceRecordGetAndPending(t *testing.T) {
 	}
 	if len(pending) != 1 || pending[0].MemberID != pendingMember {
 		t.Fatalf("pending after delete = %+v, want member %d back", pending, pendingMember)
+	}
+	if n, err := db.OutputAcceptance.PendingCount(); err != nil || n != 1 {
+		t.Fatalf("PendingCount after delete = %d err=%v, want 1", n, err)
 	}
 }
 

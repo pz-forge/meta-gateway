@@ -197,9 +197,10 @@ func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
 	record(members[2], true, "budget spent")
 
 	type listBody struct {
-		Items  []store.MemberOutputAcceptance `json:"items"`
-		Count  int                            `json:"count"`
-		Failed int                            `json:"failed"`
+		Items   []store.MemberOutputAcceptance `json:"items"`
+		Count   int                            `json:"count"`
+		Failed  int                            `json:"failed"`
+		Pending int                            `json:"pending"`
 	}
 	get := func(path string) (int, listBody) {
 		t.Helper()
@@ -221,6 +222,18 @@ func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
 	if body.Count != 3 || body.Failed != 1 || len(body.Items) != 1 || body.Items[0].MemberID != members[0] {
 		t.Fatalf("failing filter = %+v, want 1 row member %d with count=3 failed=1", body, members[0])
 	}
+	if body.Items[0].ChannelName != "acc-filter-ch" {
+		t.Fatalf("channel_name = %q, want acc-filter-ch", body.Items[0].ChannelName)
+	}
+	// setupServer leaves one baseline member without a verdict, so pending is
+	// the live queue size (>=1) and must match the store.
+	wantPending, err := db.OutputAcceptance.PendingCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantPending < 1 || body.Pending != wantPending {
+		t.Fatalf("pending = %d, want %d (seeded baseline member is queued)", body.Pending, wantPending)
+	}
 
 	// Passing filter honours limit and newest-first ordering (member 3 ties on
 	// checked_at, so the member_id DESC tiebreak keeps it deterministic).
@@ -239,6 +252,15 @@ func TestAdminOutputAcceptanceFilterAndLimit(t *testing.T) {
 	// Over-large limit is capped, not rejected.
 	if status, body = get("/admin/output-acceptance?limit=9999"); status != http.StatusOK || len(body.Items) != 3 {
 		t.Fatalf("capped limit = status %d items %d, want 3", status, len(body.Items))
+	}
+
+	// Losing a verdict puts the member back in the queue, so pending grows 1:1
+	// with the sweep's real backlog.
+	if err := db.OutputAcceptance.Delete(members[1]); err != nil {
+		t.Fatal(err)
+	}
+	if status, body = get("/admin/output-acceptance?ok=0&limit=20"); status != http.StatusOK || body.Pending != wantPending+1 {
+		t.Fatalf("pending after verdict delete = status %d pending %d, want %d", status, body.Pending, wantPending+1)
 	}
 
 	for _, path := range []string{

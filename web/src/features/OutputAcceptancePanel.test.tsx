@@ -14,6 +14,7 @@ const json = (body: unknown) =>
 const failedVerdict = {
   member_id: 928,
   channel_id: 24,
+  channel_name: "靴貓公益站",
   route_id: 12,
   model: "deepseek-v4.1-flash",
   upstream_model: "watermelon-deepseek-v4.1-flash",
@@ -73,6 +74,7 @@ describe("output acceptance panel", () => {
     await waitFor(() => expect(screen.getByText("deepseek-v4.1-flash")).toBeInTheDocument());
     expect(screen.getByText("5 条结论里有 1 条未通过")).toBeInTheDocument();
     expect(screen.getByText(/watermelon-deepseek-v4\.1-flash/)).toBeInTheDocument();
+    expect(screen.getByText(/靴貓公益站 \(#24\)/)).toBeInTheDocument();
     expect(screen.getByText(/upstream status 500: internal error/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "重新验收" }));
@@ -91,5 +93,13 @@ describe("output acceptance panel", () => {
   it("explains that the sweep queues new members on its own when there is no verdict yet", async () => {
     setup({ items: [], count: 0, failed: 0 }, calls);
     await waitFor(() => expect(screen.getByText(/还没有验收结论/)).toBeInTheDocument());
+  });
+
+  it("names the channel and shows how many members are still queued for a run", async () => {
+    setup({ items: [], count: 3, failed: 0, pending: 2 }, calls);
+    await waitFor(() =>
+      expect(screen.getByText("还有 2 个成员在排队等长输出验收。")).toBeInTheDocument(),
+    );
+    expect(screen.getByText("所有路由成员的长输出验收都已通过。")).toBeInTheDocument();
   });
 });

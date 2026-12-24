@@ -88,8 +88,11 @@ export function OutputCapsPanel() {
               <div key={`${item.channel_id}:${item.model}`} className="channel-rate-limit-row">
                 <code>{item.model}</code>
                 <span className="muted small">
-                  · channel #{item.channel_id} ·{" "}
-                  {t("outputCaps.capTokens", { tokens: item.cap_tokens })}
+                  ·{" "}
+                  {item.channel_name
+                    ? `${item.channel_name} (#${item.channel_id})`
+                    : `channel #${item.channel_id}`}{" "}
+                  · {t("outputCaps.capTokens", { tokens: item.cap_tokens })}
                 </span>
                 <span className="muted small">
                   {item.source} · {t("outputCaps.observations", { count: item.observations })} ·{" "}
