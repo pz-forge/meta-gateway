@@ -15,6 +15,7 @@ import (
 
 	"github.com/lan/meta-gateway/internal/account"
 	"github.com/lan/meta-gateway/internal/store"
+	"github.com/lan/meta-gateway/internal/textclip"
 	"github.com/lan/meta-gateway/internal/webhook"
 )
 
@@ -318,6 +319,34 @@ func jobFailureParts(failed []store.FailedJob) []string {
 	return parts
 }
 
+// alertFailureParts ranks the undelivered alerts by rule, e.g.
+// "渠道可用性过低 ×2 · 渠道探测失败 ×1". Rows arrive newest first, so the order
+// follows the most recent failures rather than the alphabet.
+func alertFailureParts(alerts []store.UndeliveredAlert) []string {
+	order := make([]string, 0, len(alerts))
+	seen := make(map[string]bool, len(alerts))
+	counts := make(map[string]int, len(alerts))
+	for _, a := range alerts {
+		name := strings.TrimSpace(a.RuleName)
+		if name == "" {
+			name = "未命名规则"
+		}
+		counts[name]++
+		if !seen[name] {
+			seen[name] = true
+			order = append(order, name)
+		}
+	}
+	if len(order) > 4 {
+		order = order[:4]
+	}
+	parts := make([]string, 0, len(order))
+	for _, name := range order {
+		parts = append(parts, fmt.Sprintf("%s ×%d", name, counts[name]))
+	}
+	return parts
+}
+
 // lastOutcome returns timestamps of the most recent digest attempt and the
 // most recent successful delivery, read back from the job_runs rows recorded
 // by runOnce. Without this a restart (deploy, crash) reset the ticker and
@@ -554,6 +583,32 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 		lines = append(lines, line)
 	} else if health.OK > 0 {
 		lines = append(lines, fmt.Sprintf("近24小时任务: %d 次全部成功", health.OK))
+	}
+	// Alert delivery: the digest arriving at 03:00 proves the notifier worked at
+	// 03:00, but a channel that fails only part of the day (Telegram 429/5xx, a
+	// timeout, a proxy restart) drops those alerts with no trace beyond
+	// alert_events.delivered=0 — a field only the console's alert list shows. A
+	// partial outage of the alerting path is exactly the failure you must not
+	// learn about from a missed alert, so name it here. Clean days stay silent:
+	// the digest that just arrived is the positive signal.
+	if dh, err := db.AlertDeliveryHealthSince(since, 20); err != nil {
+		log.Printf("alert: daily summary alert delivery: %v", err)
+	} else if dh.Undelivered > 0 {
+		line := fmt.Sprintf("近24小时告警投递失败 %d 条", dh.Undelivered)
+		if parts := alertFailureParts(dh.Recent); len(parts) > 0 {
+			line += "：" + strings.Join(parts, " · ")
+		}
+		if len(dh.Recent) > 0 {
+			reason := strings.TrimSpace(dh.Recent[0].DeliveryError)
+			if reason != "" {
+				clipped, truncated := textclip.Runes(reason, 60)
+				if truncated {
+					clipped += "…"
+				}
+				line += "，最近失败原因：" + clipped
+			}
+		}
+		lines = append(lines, line)
 	}
 	sent := notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
 	var runErr error

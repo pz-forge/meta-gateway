@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -91,6 +92,70 @@ func (s *DB) ListAlertEvents(limit int, ruleID int64) ([]AlertEvent, error) {
 		events = append(events, ev)
 	}
 	return events, rows.Err()
+}
+
+// UndeliveredAlert is one alert that fired but never reached the notifier.
+type UndeliveredAlert struct {
+	RuleName      string
+	DeliveryError string
+}
+
+// AlertDeliveryHealth reports how many alerts fired in a window and how many of
+// them the notifier could not deliver.
+type AlertDeliveryHealth struct {
+	Fired       int
+	Undelivered int
+	Recent      []UndeliveredAlert
+}
+
+// AlertDeliveryHealthSince counts the alert events fired since the given time and
+// lists the undelivered ones, newest first.
+//
+// Why this needs a number of its own: a webhook that fails only part of the day
+// (Telegram 429/5xx/timeouts, a proxy restart) drops those alerts silently. The
+// only record is alert_events.delivered=0 + delivery_error, which the console's
+// alert list shows and nobody opens daily. "no_notifier" is deliberately not
+// counted: that is a not-yet-configured deployment, not a failed delivery, and
+// the caller has no notifier to warn with anyway.
+func (s *DB) AlertDeliveryHealthSince(since time.Time, sample int) (AlertDeliveryHealth, error) {
+	var h AlertDeliveryHealth
+	if sample <= 0 {
+		sample = 20
+	}
+	if sample > 100 {
+		sample = 100
+	}
+	const undeliveredPredicate = `delivered = 0 AND COALESCE(delivery_error, '') <> 'no_notifier'`
+	if err := s.QueryRow(
+		`SELECT COUNT(*),
+		        COALESCE(SUM(CASE WHEN `+undeliveredPredicate+` THEN 1 ELSE 0 END), 0)
+		 FROM alert_events WHERE julianday(fired_at) >= julianday(?)`,
+		sqliteUTC(since),
+	).Scan(&h.Fired, &h.Undelivered); err != nil {
+		return h, fmt.Errorf("alert delivery health: %w", err)
+	}
+	if h.Undelivered == 0 {
+		return h, nil
+	}
+	rows, err := s.Query(
+		`SELECT rule_name, COALESCE(delivery_error, '')
+		 FROM alert_events
+		 WHERE `+undeliveredPredicate+` AND julianday(fired_at) >= julianday(?)
+		 ORDER BY id DESC LIMIT ?`,
+		sqliteUTC(since), sample,
+	)
+	if err != nil {
+		return h, fmt.Errorf("alert delivery health samples: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a UndeliveredAlert
+		if err := rows.Scan(&a.RuleName, &a.DeliveryError); err != nil {
+			return h, fmt.Errorf("alert delivery health sample scan: %w", err)
+		}
+		h.Recent = append(h.Recent, a)
+	}
+	return h, rows.Err()
 }
 
 // LatestAlertEventTimes returns the most recent fired_at per rule, used to
