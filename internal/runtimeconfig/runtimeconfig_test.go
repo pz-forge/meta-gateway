@@ -992,3 +992,85 @@ func TestUpdatePreservesStoredAlertConfigOnBlankPayload(t *testing.T) {
 		t.Fatalf(`explicit {} was not applied: %q`, snapshot.Editable.AlertConfigJSON)
 	}
 }
+
+// Resetting settings to the environment must not take the alert matrix with it:
+// there is no env source for those credentials, so a reset would drop the only
+// copy and leave every channel dead.
+func TestClearOverridePreservesStoredAlertConfig(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := &config.Config{
+		HTTPAddr:                    ":4100",
+		DataDir:                     "./data",
+		RetryTimes:                  2,
+		CrossChannelFailoverEnabled: true,
+		Cooldown:                    30 * time.Second,
+		StableFirstDenominator:      25,
+		StableFirstPromoteRequests:  100,
+		RoutingConcurrencyLimit:     64,
+		WebhookThrottleSeconds:      300,
+	}
+	controller := New(cfg, db.RuntimeSettings, Appliers{})
+	if err := controller.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+
+	matrix := `{"telegram":{"enabled":true,"bot_token":"1:abc","chat_id":"7"}}`
+	saved := controller.Snapshot().Editable
+	saved.AlertConfigJSON = matrix
+	saved.RetryTimes = 7
+	if _, err := controller.Update(saved); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := controller.ClearOverride()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Editable.AlertConfigJSON != matrix {
+		t.Fatalf("reset dropped the alert matrix: %q", snapshot.Editable.AlertConfigJSON)
+	}
+	if snapshot.Editable.RetryTimes != cfg.RetryTimes {
+		t.Fatalf("reset did not restore the env value, retry_times=%d", snapshot.Editable.RetryTimes)
+	}
+	if snapshot.Source != "admin_override" {
+		t.Fatalf("source=%q, want admin_override so the matrix survives a restart", snapshot.Source)
+	}
+
+	// A container restart must not lose it again.
+	restarted := New(cfg, db.RuntimeSettings, Appliers{})
+	if err := restarted.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Snapshot().Editable.AlertConfigJSON != matrix {
+		t.Fatal("the preserved matrix did not survive a restart after reset")
+	}
+
+	// With no stored matrix, reset still goes back to plain environment mode.
+	other, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	plain := New(cfg, other.RuntimeSettings, Appliers{})
+	if err := plain.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = plain.ClearOverride()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Source != "environment" || snapshot.HasOverride {
+		t.Fatalf("reset without a matrix: source=%q has_override=%v", snapshot.Source, snapshot.HasOverride)
+	}
+	stored, err := other.RuntimeSettings.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.HasOverride {
+		t.Fatal("reset without a matrix must clear the override flag")
+	}
+}

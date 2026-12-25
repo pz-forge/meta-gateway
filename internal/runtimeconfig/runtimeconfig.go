@@ -469,14 +469,9 @@ func maskToken(token string) string {
 	return token[:4] + "••••" + token[len(token)-2:]
 }
 
-// Update validates, persists, and hot-applies Admin overrides.
-func (c *Controller) Update(next Editable) (Snapshot, error) {
-	c.updateMu.Lock()
-	defer c.updateMu.Unlock()
-	if err := Validate(next); err != nil {
-		return Snapshot{}, err
-	}
-	row := &store.RuntimeSettingsRow{
+// rowFromEditable maps an editable settings snapshot onto the persisted row.
+func rowFromEditable(next Editable) *store.RuntimeSettingsRow {
+	return &store.RuntimeSettingsRow{
 		HasOverride:                      true,
 		RetryTimes:                       next.RetryTimes,
 		CrossChannelFailoverEnabled:      boolInt(next.CrossChannelFailoverEnabled),
@@ -550,6 +545,16 @@ func (c *Controller) Update(next Editable) (Snapshot, error) {
 		RelayMaxBodyMB:                    next.RelayMaxBodyMB,
 		RelayMaxImageMB:                   next.RelayMaxImageMB,
 	}
+}
+
+// Update validates, persists, and hot-applies Admin overrides.
+func (c *Controller) Update(next Editable) (Snapshot, error) {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+	if err := Validate(next); err != nil {
+		return Snapshot{}, err
+	}
+	row := rowFromEditable(next)
 	previousRow, err := c.store.Get()
 	if err != nil {
 		return Snapshot{}, err
@@ -651,11 +656,25 @@ func (c *Controller) ClearOverride() (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	previous := c.Snapshot()
+	effective := c.env
+	// The alert matrix has no env source, so a plain "reset to environment"
+	// would drop the only copy of the alert credentials as a side effect — the
+	// same silent loss a blank PUT used to cause, just through the reset path.
+	// Keep the matrix (staying on an override row so a restart cannot drop it
+	// again) and reset everything that does have an env value.
+	preserved := ""
+	if strings.TrimSpace(effective.AlertConfigJSON) == "" && previousRow != nil && strings.TrimSpace(previousRow.AlertConfigJSON) != "" {
+		preserved = previousRow.AlertConfigJSON
+		effective.AlertConfigJSON = preserved
+	}
 	row := &store.RuntimeSettingsRow{HasOverride: false}
+	if preserved != "" {
+		row = rowFromEditable(effective)
+	}
 	if err := c.store.Save(row); err != nil {
 		return Snapshot{}, err
 	}
-	if err := c.applyWithError(c.env); err != nil {
+	if err := c.applyWithError(effective); err != nil {
 		rollbackErr := c.store.Save(previousRow)
 		applyRollbackErr := c.applyWithError(previous.Editable)
 		if rollbackErr != nil || applyRollbackErr != nil {
@@ -664,8 +683,11 @@ func (c *Controller) ClearOverride() (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	c.mu.Lock()
-	c.current = c.env
+	c.current = effective
 	c.source = "environment"
+	if preserved != "" {
+		c.source = "admin_override"
+	}
 	c.updated = nil
 	c.mu.Unlock()
 	return c.Snapshot(), nil
