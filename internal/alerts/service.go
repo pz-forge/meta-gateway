@@ -462,8 +462,12 @@ func (s *Service) computeMinAvailability(rules []store.AlertRule) float64 {
 	if err != nil || len(summaries) == 0 {
 		return 1
 	}
+	enabled := s.enabledChannelIDs()
 	min := 1.0
 	for _, sum := range summaries {
+		if !enabled[sum.ChannelID] {
+			continue
+		}
 		if sum.Total-sum.OK < availabilityMinFailures {
 			continue
 		}
@@ -472,6 +476,25 @@ func (s *Service) computeMinAvailability(rules []store.AlertRule) float64 {
 		}
 	}
 	return min
+}
+
+// enabledChannelIDs returns the set of channels currently in the enabled state.
+// The channel_availability rule only cares about channels that are actually in
+// the serving rotation: an already disabled/auto-disabled channel has no
+// traffic to protect, and its windowed probe availability is trivially low, so
+// counting it just re-fires "可用性过低" every window for a channel the operator
+// was already told is out of rotation (recovery probing keeps its history hot).
+// Such channels re-enter the rule the moment they are re-enabled.
+func (s *Service) enabledChannelIDs() map[int64]bool {
+	ids := map[int64]bool{}
+	channels, err := s.db.Channel.ListEnabled()
+	if err != nil {
+		return ids
+	}
+	for _, ch := range channels {
+		ids[ch.ID] = true
+	}
+	return ids
 }
 
 // availabilityFingerprint returns the sorted set of qualifying channels whose
@@ -487,8 +510,12 @@ func (s *Service) availabilityFingerprint(rule store.AlertRule) string {
 	if err != nil {
 		return ""
 	}
+	enabled := s.enabledChannelIDs()
 	var ids []int64
 	for _, sum := range summaries {
+		if !enabled[sum.ChannelID] {
+			continue
+		}
 		if sum.Total-sum.OK < availabilityMinFailures {
 			continue
 		}
@@ -696,8 +723,12 @@ func (s *Service) lowAvailabilityDetail(rule store.AlertRule) string {
 	if err != nil || len(summaries) == 0 {
 		return ""
 	}
+	enabled := s.enabledChannelIDs()
 	qualifying := make([]store.ChannelHealthSummary, 0, len(summaries))
 	for _, sum := range summaries {
+		if !enabled[sum.ChannelID] {
+			continue
+		}
 		if sum.Total-sum.OK < availabilityMinFailures {
 			continue
 		}
