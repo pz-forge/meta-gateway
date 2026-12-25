@@ -485,6 +485,34 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 			lines = append(lines, "失败最多渠道 Top3: "+strings.Join(parts, " · "))
 		}
 	}
+	// Failover visibility: the FailRate number above only counts surviving rows,
+	// so channels that fail every attempt read as "0 failures" whenever another
+	// channel rescues the request. Production proved the gap is wide — over seven
+	// days 352 cross-channel attempts were absorbed versus 71 final failures, and
+	// a single 24h window absorbed 118 against a "失败 2" headline. Without this
+	// line the digest reports a perfectly healthy day while a channel degrades
+	// underneath it, and the first real symptom is the model dying once that
+	// channel is the only option. Deliberately outside the failCount block: the
+	// absorbed case is exactly the one where failCount is near zero.
+	if absorbed, err := db.ProxyLog.FailoverAbsorbed(since); err != nil {
+		log.Printf("alert: daily summary failover absorbed: %v", err)
+	} else if absorbed > 0 {
+		line := fmt.Sprintf("近24小时故障转移吸收 %d 次上游错误", absorbed)
+		if srcs, err := db.ProxyLog.TopFailoverSources(since, 3); err != nil {
+			log.Printf("alert: daily summary failover sources: %v", err)
+		} else if len(srcs) > 0 {
+			parts := make([]string, 0, len(srcs))
+			for _, c := range srcs {
+				name := c.ChannelName
+				if name == "" {
+					name = "未命名"
+				}
+				parts = append(parts, fmt.Sprintf("%s#%d ×%d", name, c.ChannelID, c.Failed))
+			}
+			line += "（来自 " + strings.Join(parts, " · ") + "）"
+		}
+		lines = append(lines, line)
+	}
 	sent := notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
 	var runErr error
 	if !sent {

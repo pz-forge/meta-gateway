@@ -414,6 +414,34 @@ func (s *ProxyLogStore) TopFailoverSources(since time.Time, limit int) ([]FailCh
 	return out, rows.Err()
 }
 
+// FailoverAbsorbed counts the cross-channel retries that rescued a request
+// since the given time. It uses the same join and predicate as
+// TopFailoverSources, so the headline number is always >= the sum of the
+// per-channel breakdown the alert and the digest print next to it.
+//
+// Why this deserves its own number: FailRate only looks at surviving rows
+// (merged_into IS NULL), so a channel that fails every attempt forever still
+// reads as "0 failures" as long as another channel rescues the request. In
+// production that gap is not theoretical — over seven days 352 cross-channel
+// attempts were absorbed while only 71 requests finally failed (767 attempts
+// were superseded in total, the rest being same-channel retries and merge
+// chains), and a single 24h window absorbed 118 against a "失败 2" headline.
+func (s *ProxyLogStore) FailoverAbsorbed(since time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*)
+		 FROM proxy_logs pl
+		 JOIN proxy_logs x ON x.request_id = pl.request_id AND x.merged_into = pl.id
+		 WHERE pl.merged_into IS NULL AND pl.request_id <> ''
+		   AND pl.created_at >= ? AND x.channel_id <> pl.channel_id`,
+		sqliteUTC(since),
+	).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // LatencyHistogram aggregates the newest sampleSize proxy log latencies,
 // optionally restricted to an inclusive time window. A window makes the panel
 // answer "how slow was the last hour", not just "how slow is the tail".
