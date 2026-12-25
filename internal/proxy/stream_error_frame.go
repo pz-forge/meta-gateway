@@ -31,7 +31,20 @@ type streamErrorNormalizer struct {
 	buf     []byte // reusable read buffer; allocated once per stream, not per Read
 	eof     bool
 	readErr error
+	// passthrough is set once n.raw exceeds maxBufferedEventBytes without an
+	// event boundary: the rest of the stream is copied verbatim instead of
+	// being buffered and normalized.
+	passthrough bool
 }
+
+// maxBufferedEventBytes bounds how much of a single unterminated SSE event the
+// normalizer will hold in memory while waiting for the blank-line separator.
+// Error frames it rewrites are a few hundred bytes, so a payload near this size
+// is not something it can normalize anyway. Without the bound an upstream that
+// never emits the separator (data lines separated by single newlines, or a
+// non-SSE body returned for a stream request) would grow n.raw for the whole
+// response - on every streaming request the gateway relays.
+const maxBufferedEventBytes = 1 << 20
 
 func (n *streamErrorNormalizer) Close() error {
 	return n.src.Close()
@@ -74,6 +87,11 @@ func (n *streamErrorNormalizer) Read(p []byte) (int, error) {
 // left over are processed as the last event: streams sometimes end without the
 // trailing blank line.
 func (n *streamErrorNormalizer) drain(final bool) {
+	if n.passthrough {
+		n.out = append(n.out, n.raw...)
+		n.raw = n.raw[:0]
+		return
+	}
 	for {
 		idx, sepLen := sseEventBoundary(n.raw)
 		if idx < 0 {
@@ -95,6 +113,16 @@ func (n *streamErrorNormalizer) drain(final bool) {
 			n.out = append(n.out, n.raw...)
 		}
 		n.raw = nil
+		return
+	}
+	if len(n.raw) >= maxBufferedEventBytes {
+		// The stream has gone past the cap without an event separator: an
+		// upstream that uses single-newline "SSE" or answers a stream request
+		// with a plain body. Stop buffering, flush what we have and pass every
+		// remaining byte through verbatim.
+		n.passthrough = true
+		n.out = append(n.out, n.raw...)
+		n.raw = n.raw[:0]
 	}
 }
 
