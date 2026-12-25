@@ -33,7 +33,8 @@ const stats = (overrides: Record<string, unknown> = {}) => ({
   unstored_status: 2,
   unstored_overflow: 3,
   unstored_canceled: 4,
-  unstored_total: 10,
+  unstored_incomplete: 1,
+  unstored_total: 11,
   stored: 20,
   replaced: 2,
   evicted_expired: 9,
@@ -85,11 +86,13 @@ describe("response cache panel", () => {
     setup(stats());
     await waitFor(() =>
       expect(
-        screen.getByText("上游错误 1 · 非 2xx 2 · 正文超限 3 · 客户端取消 4"),
+        screen.getByText(
+          "上游错误 1 · 非 2xx 2 · 正文超限 3 · 客户端取消 4 · 响应未完整 1",
+        ),
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("未落缓存")).toBeInTheDocument();
-    expect(screen.getByText("10")).toBeInTheDocument();
+    expect(screen.getByText("11")).toBeInTheDocument();
   });
 
   it("explains entry churn so misses vs. entries can be reconciled", async () => {

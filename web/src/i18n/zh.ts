@@ -853,7 +853,7 @@ export const zh: Dict = {
   "cache.allowSamplingOff": "带采样参数（temperature>0 / top_p / top_k）默认跳过缓存。",
   "cache.unstored": "未落缓存",
   "cache.unstoredBreakdown":
-    "上游错误 {error} · 非 2xx {status} · 正文超限 {overflow} · 客户端取消 {canceled}",
+    "上游错误 {error} · 非 2xx {status} · 正文超限 {overflow} · 客户端取消 {canceled} · 响应未完整 {incomplete}",
   "cache.unstoredHint": "已判定可缓存、但响应没存进缓存的次数（未命中与条目数的差额来源）。",
   "cache.churn": "条目周转",
   "cache.churnBreakdown":

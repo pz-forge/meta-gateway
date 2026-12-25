@@ -76,6 +76,11 @@ type responseCache struct {
 	unstoredStatus        uint64
 	unstoredOverflow      uint64
 	unstoredCanceled      uint64
+	// unstoredIncomplete counts deliveries the forwarding layer did not confirm
+	// as a complete, terminal answer (silent upstream truncation, an error frame
+	// inside an otherwise 2xx stream, a duplicate-reasoning guard). Such a body
+	// must never be replayed from cache.
+	unstoredIncomplete uint64
 	// Entry lifecycle counters for the current process generation (entries
 	// live in memory, so they reset together on restart and are deliberately
 	// not persisted). They close the accounting identity
@@ -505,6 +510,8 @@ func (c *responseCache) recordUnstored(reason string) {
 		c.unstoredOverflow++
 	case "canceled":
 		c.unstoredCanceled++
+	case "incomplete":
+		c.unstoredIncomplete++
 	}
 	c.mu.Unlock()
 }
@@ -553,6 +560,7 @@ type responseCacheStats struct {
 	UnstoredStatus        uint64  `json:"unstored_status"`
 	UnstoredOverflow      uint64  `json:"unstored_overflow"`
 	UnstoredCanceled      uint64  `json:"unstored_canceled"`
+	UnstoredIncomplete    uint64  `json:"unstored_incomplete"`
 	UnstoredTotal         uint64  `json:"unstored_total"`
 	// Entry lifecycle counters for the current process generation. They let an
 	// operator reconcile "misses far exceed entries" against churn instead of
@@ -608,7 +616,8 @@ func (c *responseCache) snapshot() responseCacheStats {
 		UnstoredStatus:        c.unstoredStatus,
 		UnstoredOverflow:      c.unstoredOverflow,
 		UnstoredCanceled:      c.unstoredCanceled,
-		UnstoredTotal:         c.unstoredError + c.unstoredStatus + c.unstoredOverflow + c.unstoredCanceled,
+		UnstoredIncomplete:    c.unstoredIncomplete,
+		UnstoredTotal:         c.unstoredError + c.unstoredStatus + c.unstoredOverflow + c.unstoredCanceled + c.unstoredIncomplete,
 		Stored:                c.stored,
 		Replaced:              c.replaced,
 		EvictedExpired:        c.evictedExpired,

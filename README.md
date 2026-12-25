@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 303 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 304 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.34 | **被截断的响应不再被缓存：一旦进缓存就会毒化到 TTL 结束**：响应缓存原来只拦「非 2xx / 读失败 / 客户端取消 / 正文超限」，但投递层还有一个 `deliveryOutcome` 叫 **failed**——上游 SSE 在没有 `[DONE]`、也没有 `finish_reason` 的情况下**悄悄断了**（或者流里夹了 error frame、或者尾部被 duplicate-reasoning 守卫改写）。这种 body 状态码是 2xx、`result.Err` 也是 nil，于是顺着 `default` 分支**被写进缓存**，之后每个同样的请求都会命中一个半截答案，还按「缓存命中」免费记一次。修复：`deliveryOutcome != "ok"` 一律不入缓存，并单独记 `unstored_incomplete` 计数（排在 status / overflow 之后，避免抢了它们原有标签）。实测验证：新增 e2e 测试先请求两遍同一个被截断的上游流，去掉修复时第二遍确实命中缓存（测试红），加上修复后两次都打回上游、`unstored_incomplete=2`。控制台「未落缓存」明细与中英文案同步补上这一项，总数仍能对上。 |
 | v4.193.33 | **「重置为环境默认」不再顺手带走告警矩阵：reset 路径补上和保存同一道闸**：上一版堵住了「空的 `alert_config_json` 覆盖库」的保存路径，但 `POST /admin/runtime-settings/reset`（`ClearOverride`）走的是另一条路——它直接用 env 派生值覆盖并 `HasOverride=false`，而告警矩阵在 env 里根本没有来源，于是「一键恢复默认」会把**唯一一份** bot token / webhook 地址 / bark key 一起抹掉，还顺手把 override 标记清了，重启后再也回不来。修复：`ClearOverride` 读库后若「env 里没有矩阵 + 库里有矩阵」，就把库里的矩阵带进本次生效值，并把整行按 `rowFromEditable()` 以 override 形式落库（`source` 仍标 `admin_override`），这样重置真的只重置「有环境默认值的那部分」，重启也不会丢；env 里配了矩阵、或库里本来就没有矩阵时，行为与原来完全一致（仍是纯 environment 模式、`HasOverride=false`）。顺手把 `Update()` 里那段 70 行的 `Editable → RuntimeSettingsRow` 映射抽成 `rowFromEditable()`，两条写路径共用一份字段映射，避免以后只改一边。新增测试：reset 后矩阵仍在、其他字段确实回到 env、重启后仍在、以及无矩阵时 reset 仍能退回纯 environment 模式。 |
 | v4.193.32 | **保存设置不再把告警矩阵顺手清空：空的 `alert_config_json` 现在表示「别动」，`{}` 才是「全关」**：`PUT /admin/runtime-settings` 是整体替换（full replace），而 `Editable.AlertConfigJSON` 只是一个 `string`——请求里没带这个字段、或带成 `""`，都会被当成「要把告警矩阵清空」写进库。于是任何只发几个自己关心的字段的脚本、任何在进程刚从 env 启动时打开、之后才点保存的旧标签页，都能把**唯一一份**告警凭据（bot token / webhook 地址 / bark key）静默抹掉，而且没有 env 兜底、事后无法解释（生产上就发生过一次：`updated_at` 与一条 `admin.admin.update` 同秒，库里 `alert_config_json` 长度从 163 掉到 0，告警从此不再发出）。修复：`Update()` 在读库后判断——payload 里是空白、而库里非空白，就把库里的矩阵原样回填（内存与持久化都用回填后的值，另跑一次 `Validate` 确认旧值仍合法）；`{}` 或任何非空 JSON 仍然逐字写入，所以「主动关掉所有告警渠道」的能力没变。同时把审计归类补上 `runtime-settings → settings`，设置写入从此记为 `admin.settings.update`，不再和改管理员账号的 `admin.admin.update` 混在一起、事后无法分辨。新增测试：空白 payload 不覆盖库、其他字段照常生效、重启后仍在、`{}` 仍能显式清空，以及 HTTP 层三次保存分别落到 3 条 `admin.settings.update`。 |
 | v4.193.31 | **缓存命中回放不再吞掉「我改过你参数」的说明：把诊断回显头一起存进缓存条目**：`responseCacheEntry` 原来只存 status / contentType / body，于是命中回放时 `X-Meta-Adapted-Params`（v4.193.29 新增）和 `X-Meta-Dropped-Tools` 两个头**凭空消失**——调用方拿到一个「格式变松」的缓存响应，却没有当初那条「你的 `response_format` 被摘掉了」的说明，比不回放更容易误判成模型不听话。修复：条目新增 `echo map[string]string`，用 `collectEchoHeaders` 只快照白名单内的两个诊断头（`cachedEchoHeaders`），`put` 多收一个 `http.Header` 参数，`replayCachedResponse` 回放时按条目写回。只存我们自己的、有界的诊断头，绝不回放 `Set-Cookie`、`Date`、`x-request-id` 这类每请求再生或与凭据相关的头。新增 3 个测试：命中带 echo、无说明不生成空头、回放真的写回头。 |

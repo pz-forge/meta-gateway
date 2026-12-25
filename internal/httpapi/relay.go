@@ -1092,6 +1092,16 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 			h.responseCache.recordUnstored("status")
 		case capture.overflow:
 			h.responseCache.recordUnstored("overflow")
+		case deliveryOutcome != "ok":
+			// The forwarding layer did not confirm a complete, terminal answer:
+			// a silent upstream truncation, an error frame inside an otherwise
+			// 2xx stream, or the duplicate-reasoning guard rewriting the tail.
+			// Those are exactly the bodies that must not be replayed — caching
+			// one turns a single bad upstream answer into a poisoned entry
+			// served (as a free cache hit) to every identical request until the
+			// TTL expires. Checked after status/overflow so those keep their own
+			// labels.
+			h.responseCache.recordUnstored("incomplete")
 		default:
 			contentType := w.Header().Get("Content-Type")
 			if contentType == "" && stream {

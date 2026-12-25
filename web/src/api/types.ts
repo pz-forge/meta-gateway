@@ -2131,6 +2131,8 @@ export interface ResponseCacheStats {
   unstored_status: number;
   unstored_overflow: number;
   unstored_canceled: number;
+  /** Body arrived 2xx but the forwarding layer never saw a terminal frame. */
+  unstored_incomplete: number;
   unstored_total: number;
   /** Entry lifecycle for the current process generation. */
   stored: number;

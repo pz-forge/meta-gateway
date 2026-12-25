@@ -924,7 +924,7 @@ export const en: Dict = {
     "Sampling knobs (temperature>0 / top_p / top_k) bypass the cache by default.",
   "cache.unstored": "Missed, not stored",
   "cache.unstoredBreakdown":
-    "upstream error {error} · non-2xx {status} · body too large {overflow} · client canceled {canceled}",
+    "upstream error {error} · non-2xx {status} · body too large {overflow} · client canceled {canceled} · incomplete answer {incomplete}",
   "cache.unstoredHint":
     "Cache-eligible misses whose response never reached the cache (explains misses vs. entries).",
   "cache.churn": "Entry churn",

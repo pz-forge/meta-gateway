@@ -131,6 +131,46 @@ func TestResponseCacheReplaysStreamingRequest(t *testing.T) {
 	}
 }
 
+// An upstream stream that stops without [DONE] or a finish_reason must not be
+// cached: replaying it would hand every identical request a truncated answer
+// (and book it as a free cache hit) until the TTL expires.
+func TestResponseCacheSkipsTruncatedStream(t *testing.T) {
+	var calls int32
+	const truncated = "data: {\"id\":\"chatcmpl-t\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"index\":0}]}\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, truncated)
+	}))
+	t.Cleanup(srv.Close)
+
+	base, token, _ := setupServerWithConfig(t, srv.URL, func(cfg *config.Config) {
+		cfg.RelayResponseCacheSeconds = 60
+		cfg.RelayResponseCacheMaxEntries = 16
+		cfg.RelayResponseCacheMaxBodyKB = 64
+	})
+
+	body := `{"model":"gpt-test","messages":[{"role":"user","content":"truncate me"}],"temperature":0,"stream":true}`
+	for i := 0; i < 2; i++ {
+		_, header := doChat(t, base, token, body, nil)
+		if header.Get("X-Meta-Cache") == "HIT" {
+			t.Fatalf("request %d was served from a cached truncated stream", i)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("upstream calls=%d, want 2 (a truncated stream must not be cached)", got)
+	}
+
+	status, stats, raw := adminCall(t, base, "GET", "/admin/response-cache/stats", nil)
+	if status != http.StatusOK {
+		t.Fatalf("stats: %d %s", status, raw)
+	}
+	if got := stats["unstored_incomplete"]; got != float64(2) {
+		t.Fatalf("unstored_incomplete=%v, want 2 (stats=%v)", got, stats)
+	}
+}
+
 func TestResponseCacheSkipsSampledRequests(t *testing.T) {
 	var calls int32
 	upstream := newCountingUpstream(t, &calls, `{"choices":[{"message":{"role":"assistant","content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)

@@ -137,6 +137,7 @@ export function ResponseCachePanel() {
                 status: data?.unstored_status ?? 0,
                 overflow: data?.unstored_overflow ?? 0,
                 canceled: data?.unstored_canceled ?? 0,
+                incomplete: data?.unstored_incomplete ?? 0,
               })}
             </span>
             <span className="response-cache-hint">{t("cache.unstoredHint")}</span>
