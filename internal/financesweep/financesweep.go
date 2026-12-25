@@ -453,6 +453,38 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 			lines = append(lines, fmt.Sprintf("成功请求平均耗时: %.1fs", float64(usage.AvgLatencyMs)/1000))
 		}
 	}
+
+	// Failure attribution: the health counters above and the request totals say
+	// how bad the day was, but not where to look. The request_fail_rate alert
+	// already attaches TopFailBriefs/TopFailingChannels to its detail lines; the
+	// digest is the one place an operator reads every day, so it needs the same
+	// attribution — otherwise "失败 390" is a number with no owner. Both queries
+	// reuse the console's counting rules, so the digest can never disagree with
+	// the logs page.
+	if _, failCount := db.ProxyLog.FailRate(since); failCount > 0 {
+		if briefs, err := db.ProxyLog.TopFailBriefs(since, 3); err != nil {
+			log.Printf("alert: daily summary fail briefs: %v", err)
+		} else if len(briefs) > 0 {
+			parts := make([]string, 0, len(briefs))
+			for _, b := range briefs {
+				parts = append(parts, fmt.Sprintf("%s ×%d", b.Brief, b.Count))
+			}
+			lines = append(lines, "近24小时失败原因 Top3: "+strings.Join(parts, " · "))
+		}
+		if chans, err := db.ProxyLog.TopFailingChannels(since, 3); err != nil {
+			log.Printf("alert: daily summary failing channels: %v", err)
+		} else if len(chans) > 0 {
+			parts := make([]string, 0, len(chans))
+			for _, c := range chans {
+				name := c.ChannelName
+				if name == "" {
+					name = "未命名"
+				}
+				parts = append(parts, fmt.Sprintf("%s#%d ×%d", name, c.ChannelID, c.Failed))
+			}
+			lines = append(lines, "失败最多渠道 Top3: "+strings.Join(parts, " · "))
+		}
+	}
 	sent := notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
 	var runErr error
 	if !sent {
