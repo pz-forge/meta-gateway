@@ -1190,8 +1190,23 @@ func (h *RelayHandler) streamErrorCallback(requestCtx context.Context, meta *pro
 // (nil = no progress reporting); onUsage fires once after the transfer with
 // the final metrics.
 func writeUpstreamResult(w http.ResponseWriter, requestCtx context.Context, requestID string, result *relay.Result, stream bool, onUsage func(usage.Tokens, int, int, int64), onProgress func(int64), onStreamError func(), estimateOnInterrupt ...bool) {
+	// relayError renders the JSON failure the client actually receives. These
+	// bodies are the only artifact of a failed non-stream request that ever
+	// reaches the user: a chat UI drops the status line and the headers, so the
+	// correlation id has to live inside the message text. With it a "it broke
+	// again" report costs one proxy_logs lookup instead of a timestamp guess;
+	// without it only mid-stream interruptions stay traceable (v4.193.14 only
+	// covered those frames).
+	// Deliberately no response header here: X-Request-Id is already taken by the
+	// upstream id echo (copyResponseHeaders) and must not be clobbered.
+	relayError := func(status int, msg string) {
+		if requestID != "" {
+			msg += " (request_id=" + requestID + ")"
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
+	}
 	if result == nil {
-		writeError(w, http.StatusBadGateway, "upstream response missing")
+		relayError(http.StatusBadGateway, "upstream response missing")
 		return
 	}
 	if result.Err != nil {
@@ -1200,40 +1215,40 @@ func writeUpstreamResult(w http.ResponseWriter, requestCtx context.Context, requ
 		}
 		switch {
 		case errors.Is(result.Err, routing.ErrRouteNotFound), errors.Is(result.Err, routing.ErrNoEligible):
-			writeError(w, http.StatusNotFound, "no eligible channel for this model")
+			relayError(http.StatusNotFound, "no eligible channel for this model")
 		case errors.Is(result.Err, proxy.ErrCredential):
-			writeError(w, http.StatusInternalServerError, "failed to resolve upstream credentials")
+			relayError(http.StatusInternalServerError, "failed to resolve upstream credentials")
 		case errors.Is(result.Err, adapters.ErrUnsupportedPath), errors.Is(result.Err, adapters.ErrUnsupportedFeature):
-			writeError(w, http.StatusNotImplemented, "requested capability is not supported by this channel")
+			relayError(http.StatusNotImplemented, "requested capability is not supported by this channel")
 		case errors.Is(result.Err, adapters.ErrContentBlocked):
-			writeError(w, http.StatusBadRequest, "request blocked by upstream safety policy")
+			relayError(http.StatusBadRequest, "request blocked by upstream safety policy")
 		case errors.Is(result.Err, proxy.ErrModelBlacklisted):
-			writeError(w, http.StatusServiceUnavailable, "model not available on any channel")
+			relayError(http.StatusServiceUnavailable, "model not available on any channel")
 		case errors.Is(result.Err, proxy.ErrPayloadFiltered):
-			writeError(w, http.StatusForbidden, strings.TrimPrefix(result.Err.Error(), "proxy: "))
+			relayError(http.StatusForbidden, strings.TrimPrefix(result.Err.Error(), "proxy: "))
 		case errors.Is(result.Err, proxy.ErrGuardRejected):
-			writeError(w, http.StatusBadRequest, strings.TrimPrefix(result.Err.Error(), "proxy: "))
+			relayError(http.StatusBadRequest, strings.TrimPrefix(result.Err.Error(), "proxy: "))
 		case errors.Is(result.Err, proxy.ErrModelTooLong):
-			writeError(w, http.StatusBadRequest, "model is too long")
+			relayError(http.StatusBadRequest, "model is too long")
 		case errors.Is(result.Err, proxy.ErrDuplicateReasoning):
-			writeError(w, http.StatusBadGateway, "upstream duplicated reasoning into content without tool calls")
+			relayError(http.StatusBadGateway, "upstream duplicated reasoning into content without tool calls")
 		case errors.Is(result.Err, context.Canceled):
 			if requestCtx != nil && requestCtx.Err() != nil {
 				return
 			}
-			writeError(w, http.StatusBadGateway, "upstream request canceled")
+			relayError(http.StatusBadGateway, "upstream request canceled")
 		case errors.Is(result.Err, context.DeadlineExceeded):
 			if requestCtx != nil && requestCtx.Err() != nil {
 				return
 			}
-			writeError(w, http.StatusGatewayTimeout, "upstream request timed out")
+			relayError(http.StatusGatewayTimeout, "upstream request timed out")
 		default:
-			writeError(w, http.StatusBadGateway, "upstream request failed")
+			relayError(http.StatusBadGateway, "upstream request failed")
 		}
 		return
 	}
 	if result.Body == nil {
-		writeError(w, http.StatusBadGateway, "upstream response body missing")
+		relayError(http.StatusBadGateway, "upstream response body missing")
 		return
 	}
 	status := result.StatusCode
