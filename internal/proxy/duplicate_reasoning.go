@@ -205,6 +205,20 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 		// Usage-only chunks (choices: []) carry no content; multi-choice
 		// streams are outside the guard's contract, so stop intercepting.
 		if len(chunk.Choices) == 0 {
+			if len(g.held) > 0 {
+				// Keep stream order. While content frames are still held, a
+				// usage-only chunk must queue behind them instead of jumping
+				// ahead: plenty of clients treat a choices:[] usage chunk as the
+				// end of the turn, and everything the guard released afterwards
+				// (the actual answer) would then be dropped on the floor.
+				if g.heldBytes+len(rawEvent) <= duplicateReasoningHoldLimit {
+					g.held = append(g.held, rawEvent)
+					g.heldBytes += len(rawEvent)
+					return
+				}
+				g.disabled = true
+				g.flushHeld()
+			}
 			g.emit(rawEvent)
 			return
 		}

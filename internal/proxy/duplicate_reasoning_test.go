@@ -124,6 +124,40 @@ func (c *countingReadCloser) Read(p []byte) (int, error) {
 
 func (c *countingReadCloser) Close() error { return c.r.Close() }
 
+// A usage-only chunk that arrives while content frames are still held must not
+// jump ahead of them: clients commonly treat choices:[] as the end of the turn,
+// which would drop the answer the guard releases afterwards.
+func TestDuplicateReasoningGuardKeepsUsageChunkAfterHeldContent(t *testing.T) {
+	reasoning := strings.Repeat("r", 500)
+	frames := []string{
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning[:200]}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning[200:400]}, nil),
+		"data: {\"choices\":[],\"usage\":{\"total_tokens\":9}}\n\n",
+		dsmlChunk(t, map[string]any{}, "stop"),
+		"data: [DONE]\n\n",
+	}
+	sse := dupGuardStream(t, frames...)
+
+	anomalies := 0
+	g := newDuplicateReasoningGuard(io.NopCloser(strings.NewReader(sse)), func() { anomalies++ })
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 0 {
+		t.Fatalf("anomaly callbacks = %d, want 0", anomalies)
+	}
+	if string(out) != sse {
+		t.Fatalf("frame order changed by the guard: got %d bytes want %d", len(out), len(sse))
+	}
+	usageAt := strings.Index(string(out), "\"choices\":[]")
+	contentAt := strings.LastIndex(string(out), "content")
+	if usageAt < 0 || contentAt < 0 || usageAt < contentAt {
+		t.Fatalf("usage chunk emitted before the content it followed (usage=%d content=%d)", usageAt, contentAt)
+	}
+}
+
 func TestDuplicateReasoningGuardKeepsToolCallTurn(t *testing.T) {
 	sse := dupGuardStream(t,
 		dsmlChunk(t, map[string]any{"reasoning_content": "Edit the file."}, nil),
