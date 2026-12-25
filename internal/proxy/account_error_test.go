@@ -132,3 +132,29 @@ func TestPlainTextInsufficientAccountBalanceFailsOverWithLongCooldown(t *testing
 		t.Fatalf("healthy member should stay clean: %+v", low)
 	}
 }
+
+// A channel that only serves streaming answers a non-stream request with 400.
+// Retrying that on the next channel is what makes the caller's request succeed;
+// treating it like a malformed body leaves the caller with an error the gateway
+// could have avoided. Matched conservatively so genuine 400s still surface.
+func TestClassifyForChannelFailsOverOnStreamOnlyRejection(t *testing.T) {
+	cases := []struct {
+		body string
+		want bool
+	}{
+		{`{"code":11101,"msg":"Non-stream chat request is currently not supported"}`, true},
+		{`{"error":{"message":"This model only supports streaming. Please enable stream."}}`, true},
+		{`{"message":"该渠道仅支持流式请求，请开启流式"}`, true},
+		{`{"error":{"message":"invalid request body: messages is required"}}`, false},
+		{`{"error":{"message":"unsupported parameter: temperature"}}`, false},
+	}
+	for _, tc := range cases {
+		category, retryable := classifyForChannel(response(http.StatusBadRequest, tc.body), domain.RetryConfig{})
+		if retryable != tc.want {
+			t.Errorf("classifyForChannel(%q) retryable = %v, want %v", tc.body, retryable, tc.want)
+		}
+		if tc.want && category != "stream_only_channel" {
+			t.Errorf("classifyForChannel(%q) category = %q, want stream_only_channel", tc.body, category)
+		}
+	}
+}

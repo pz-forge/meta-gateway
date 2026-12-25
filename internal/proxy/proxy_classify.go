@@ -131,6 +131,9 @@ func classifyForChannel(result *relay.Result, cfg domain.RetryConfig) (string, b
 	if isProbeBlockedError(result.StatusCode, text) {
 		return "upstream_probe_blocked", true
 	}
+	if isStreamOnlyRejection(text) {
+		return "stream_only_channel", true
+	}
 	if isAccountLevelError(result.StatusCode, text) {
 		return "account_error", true
 	}
@@ -278,6 +281,52 @@ func isModelNotFoundError(status int, text string) bool {
 	return false
 }
 
+// isStreamOnlyRejection reports whether an upstream 4xx error says this channel
+// cannot serve a non-stream request, i.e. the request is fine and another
+// channel could serve it.
+//
+// Without this, such a 400 is treated like a malformed client request: not
+// retryable, no failover, and the caller eats an error that the next channel
+// would have answered. Production hit exactly this — a relay answering
+// `{"code":11101,"msg":"Non-stream chat request is currently not supported"}`
+// with 400, three failed requests in six hours, every one of them serviceable
+// by another channel.
+//
+// Matching stays conservative: only phrases that explicitly say streaming is
+// required (or non-stream is unsupported) count, so a real 400 about the body
+// is still returned to the caller instead of being retried everywhere.
+func isStreamOnlyRejection(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"non-stream chat request is currently not supported",
+		"non-stream chat is not supported",
+		"non-stream request is not supported",
+		"non-stream is not supported",
+		"nonstream is not supported",
+		"does not support non-stream",
+		"doesn't support non-stream",
+		"only supports streaming",
+		"only support streaming",
+		"stream is required",
+		"streaming is required",
+		"stream must be enabled",
+		"please enable stream",
+		"please set stream to true",
+		"must set stream",
+		"requires stream=true",
+		"不支持非流式", "不支持非流", "仅支持流式", "只支持流式", "只能流式",
+		"请开启流式", "请使用流式", "需要使用流式", "必须使用流式",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // isTextOnlyRejection reports whether an upstream 4xx error says the model only
 // accepts text input. Matching is deliberately conservative: we only learn
 // "text-only" from messages that state it outright, so a model that rejects
@@ -402,25 +451,47 @@ func upstreamErrorText(result *relay.Result) string {
 		return ""
 	}
 	var payload struct {
-		Error struct {
-			Message string `json:"message"`
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-		} `json:"error"`
-		Message string `json:"message"`
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+		Msg     string          `json:"msg"`
+		Detail  string          `json:"detail"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return string(raw)
 	}
 	// Join code/type with the message so structured identifiers like
 	// insufficient_user_quota or link_required match as well as free text.
-	parts := make([]string, 0, 4)
-	for _, part := range []string{payload.Error.Code, payload.Error.Type, payload.Error.Message, payload.Message} {
-		if part != "" {
-			parts = append(parts, part)
+	parts := make([]string, 0, 6)
+	// Every error shape has to reach the classifiers. OpenAI-compatible upstreams
+	// nest under error{}; many relays put a bare string there instead, and a fair
+	// number answer with top-level msg/detail. Reading only error.message made
+	// those upstreams invisible to account-level and retry classification —
+	// production had a relay answering 400 with
+	// {"code":11101,"msg":"Non-stream chat request is currently not supported"},
+	// where the extracted text was empty and the reason was lost entirely.
+	if len(payload.Error) > 0 {
+		var obj struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+		}
+		if err := json.Unmarshal(payload.Error, &obj); err == nil {
+			parts = append(parts, obj.Code, obj.Type, obj.Message)
+		} else {
+			var bare string
+			if err := json.Unmarshal(payload.Error, &bare); err == nil {
+				parts = append(parts, bare)
+			}
 		}
 	}
-	return strings.Join(parts, " ")
+	parts = append(parts, payload.Message, payload.Msg, payload.Detail)
+	kept := parts[:0]
+	for _, part := range parts {
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, " ")
 }
 
 func isRetryableStatus(status int) bool {
