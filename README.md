@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 310 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 311 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.41 | **重复推理守卫的两处漏口：解析不了的 `data:` 帧不再插队，带空格的 `[DONE]` 也认得**：`duplicateReasoningGuard.processEvent` 里，单个 `data:` 行的 payload 如果不是它能建模的 chat chunk（`data: 42`、`data: null`、`{"choices":"oops"}`、被截断的半截 JSON 等），`json.Unmarshal` 失败后代码**直接 `emit(rawEvent)`**，而此前扣着的匹配正文仍留在 `held` 里 → 这个事件会抢在正文前面发出去，客户端看到的字节顺序 ≠ 上游顺序（与 v4.193.39 修的「看不懂的事件」同一类漏洞，只是换成了合法 SSE 里塞了非法形状的 JSON）。修复：该分支先 `disabled = true` + `flushHeld()` 再 `emit`，守住顺序。另一处：部分中转会给终止符加尾随空格（`data: [DONE] `），原先的 `bytes.Equal(payload, "[DONE]")` 认不出来，会走上面的 JSON 解析失败分支，把重复推理流的 `[DONE]` 先放出去、再把正文判成异常丢掉 → 客户端拿到一个**干净空的成功响应**而不是触发重试。现在终止符比较改成 `bytes.TrimSpace(payload)`，仍按原逻辑判重复并截断重试。新增两个回归测试（非数组 `choices` 的 `data:` 帧不得乱序；带空格的 `[DONE]` 必须仍触发异常且不泄漏正文），**旧代码上两条都红**。 |
 | v4.193.40 | **渠道列表不再被「早就过期的冷却」拖成假红**：路由成员冷却结束后，路由视图会由 `RecoverExpired()` 把 `fail_count/last_error` 清干净，但渠道列表走的 `ListOverviews` 从来不跑这一步，还顺手用了两处更粗的写法——统计「冷却中」成员时拿 RFC3339Nano 字符串直接比 `cooldown_until > now`（全库别处都用 `julianday()`；遇到整秒时间戳和带小数秒的 now 时 `'Z' > '.'`，过期的也会被当成还在冷却），而 `SUM(fail_count)` 与 `last_error` 子查询干脆**完全不看冷却是否过期**。结果是一个 `last_probe_ok=1` 的启用渠道，在路由矩阵里已经干净，在渠道列表却长期显示 degraded（`route_failures`/`route_cooling`），两个界面互相矛盾（生产实测：467 条冷却记录里 417 条已过期，5 个健康渠道因此假红）。修复：三处统一改成 `julianday()` 比较，并让 `fail_count` 与 `last_error` 聚合**只算仍在冷却中的成员**（无冷却的失败仍照旧计），与 `RecoverExpired()` 语义一致。新增两个回归测试：① 冷却有效时计数/判 degraded，过期后 `FailureCount`/`CoolingMemberCount`/`LastError` 归零且恢复 healthy；② 整秒冷却时间戳 + 半秒后的 now（旧的字符串比较会误判为仍在冷却）→ 判已过期，而边界前半秒仍算冷却中。**去掉修复即变红**。 |
 | v4.193.39 | **守卫遇到「看不懂的事件」先放手再输出，别插队**：上两版分别修了 usage 帧与被扣正文的顺序，但同一处还有更宽的口子——任何 `singleDataPayload` 解析不了的事件（多行 data、`event:` 前缀的厂商自定义事件、带缩进的 data 行）原本**跳过队列直接 emit**，而 content 帧还扣在缓冲里；客户端于是先收到这条事件、后收到正文，字节顺序与上游不一致，对把自定义事件当内容载体的实现等于把回答拆乱。修复：`!ok` 分支里若**仍有被扣帧**且该事件确实带 `data:` 行，就先 `disabled = true` + `flushHeld()` 再 emit，保证输出与输入逐字节一致；纯注释/心跳（无任何 `data:` 行、客户端本就忽略）**不**触发放手，避免上游一开心跳就把整条流的去重判定废掉。新增测试：① `event:` + 缩进 data 的怪事件插在 400 字符前缀正文之后 → 输出与输入逐字节相同、无异常回调（**去掉修复即变红**）；② 心跳注释插在「content == reasoning」的重复流中间 → 仍判出异常（anomalies=1），证明心跳不会让守卫失效。 |
 | v4.193.38 | **守卫遇到「看不懂的事件」就先放手，别再插队**：上一版让 usage 帧排到被扣住的正文后面，但同一处还有个更宽的口子——任何 `singleDataPayload` 解析不了的事件（多行 data、`event:` 前缀的厂商自定义事件、被空格缩进的 data 行），都会**跳过队列直接 emit**，而 content 帧还扣在缓冲里。结果客户端先收到这条事件、后收到正文，字节顺序和上游不一致；对一些把自定义事件当承载内容的实现，等于把答案拆乱。修复：`!ok` 分支里如果**还有被扣住的帧**且这条事件确实带 `data:` 行，就先 `disabled = true` + `flushHeld()` 再 emit，保证「输出 == 输入逐字节一致」；纯注释/心跳（没有任何 `data:` 行，客户端本来就忽略）**不**触发放手，避免上游一开心跳就把整条流的去重判定废掉。新增测试：① `event:` + 缩进 data 的怪事件插在 400 字符前缀正文之后 → 输出与输入逐字节相同、无异常回调（去掉修复即变红）；② 心跳注释出现在「content == reasoning」的重复流中间 → 仍必须判出异常（anomalies=1），证明心跳不会让守卫失效。 |

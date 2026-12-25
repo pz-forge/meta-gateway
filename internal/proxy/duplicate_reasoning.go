@@ -205,7 +205,7 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 		g.emit(rawEvent)
 		return
 	}
-	if bytes.Equal(payload, donePayload) {
+	if bytes.Equal(bytes.TrimSpace(payload), donePayload) {
 		if g.duplicateReasoning(pendingFinishReason) {
 			g.triggerAnomaly()
 			return
@@ -218,6 +218,14 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 
 	var chunk dupReasoningChunk
 	if err := json.Unmarshal(payload, &chunk); err != nil {
+		// A single data line the guard cannot model (a JSON scalar, an object
+		// with an unexpected shape, truncated JSON). Same rule as an
+		// uninterpretable event: release what is held first so this event
+		// cannot jump ahead of the answer text, then stop intercepting.
+		if len(g.held) > 0 {
+			g.disabled = true
+			g.flushHeld()
+		}
 		g.emit(rawEvent)
 		return
 	}

@@ -581,3 +581,61 @@ func TestNonStreamDuplicateReasoningCoveredOnResponsesTranslationPath(t *testing
 		t.Fatalf("converted.Err = %v, want ErrDuplicateReasoning", converted.Err)
 	}
 }
+
+// A single data line that is valid SSE but not a chat chunk the guard can model
+// (here a JSON object whose choices is not an array) must not be emitted ahead
+// of the content frames it still holds.
+func TestDuplicateReasoningGuardReleasesOnUnparsableDataPayload(t *testing.T) {
+	reasoning := strings.Repeat("r", 500)
+	frames := []string{
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning[:400]}, nil),
+		"data: {\"choices\":\"oops\"}\n\n",
+		dsmlChunk(t, map[string]any{}, "stop"),
+		"data: [DONE]\n\n",
+	}
+	sse := dupGuardStream(t, frames...)
+
+	anomalies := 0
+	g := newDuplicateReasoningGuard(io.NopCloser(strings.NewReader(sse)), func() { anomalies++ })
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 0 {
+		t.Fatalf("anomaly callbacks = %d, want 0", anomalies)
+	}
+	if string(out) != sse {
+		t.Fatalf("unparsable data payload reordered the stream: got %d bytes want %d", len(out), len(sse))
+	}
+}
+
+// Some relays pad the terminal marker ("data: [DONE] "). It must still be
+// recognised as the terminator; treating it as an unknown payload used to pass
+// the duplicate-reasoning stream through as a clean, empty success.
+func TestDuplicateReasoningGuardRecognizesPaddedDone(t *testing.T) {
+	reasoning := "dup answer"
+	frames := []string{
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning}, nil),
+		"data: [DONE] \n\n",
+	}
+	sse := dupGuardStream(t, frames...)
+
+	anomalies := 0
+	g := newDuplicateReasoningGuard(io.NopCloser(strings.NewReader(sse)), func() { anomalies++ })
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 1 {
+		t.Fatalf("anomaly callbacks = %d, want 1", anomalies)
+	}
+	body := string(out)
+	if strings.Contains(body, "[DONE]") || strings.Contains(body, `"content"`) {
+		t.Fatalf("padded [DONE] let a copied answer through: %q", body)
+	}
+	if !strings.Contains(body, "duplicate reasoning content without tool calls") {
+		t.Fatalf("diagnostic SSE comment missing: %q", body)
+	}
+}
