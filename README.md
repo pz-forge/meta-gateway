@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 288 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 289 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.19 | **被取消的任务不再记成「失败」**：`store.RecordJobRun` 过去把任何非 nil 错误一律写成 `status=failed`。但调度器每次进程停机都会取消任务 context（源码注释就写着 "cancelled above"），管理端「立即刷新」更是直接传 `r.Context()`（关掉页面就取消）——于是正常停机/关页被记成任务失败。生产证据：7 天内 `discovery_refresh` 的**全部**失败记录都是 `context canceled`（时间戳 `05:30:00`/`08:00:00`/`16:30:00` 整分钟，正是定时触发后被停机打断），这个任务的「失败」信号 100% 是噪音。修复：`RecordJobRun` 用 `errors.Is(runErr, context.Canceled)` 判为 `status=canceled`（仍保留 `error` 文本），`context.DeadlineExceeded` 与普通错误仍记 `failed`——超时意味着任务跑太久，是真的失败。已核对所有 `job_runs` 消费方：`balance_sweep` 只看 `StartedAt`、`financesweep` 只看 `StartedAt`+`Summary.sent`、`/admin/jobs` 把 `status` 当字符串原样透传，均不依赖 `failed` 做重试，新增状态安全。新增 4 个测试（裸取消、包装取消、超时仍 failed、普通错误仍 failed）；双态验证：旧码上两条取消断言 FAIL 于 `status = "failed", want canceled`。 |
 | v4.193.18 | **日报「全失败日」不再丢头条**：`近24小时请求: N（失败 M）` 原本被包在 `usage.RequestCount > 0` 里，而 `usage_records` 只记 2xx 计费请求——所以一个所有请求都失败的日子，这一行连同 Token/花费整块消失，只剩下面孤零零的「失败原因 Top3」，恰恰是运维最需要头条的那天没有头条。修复：`financesweep.runOnce` 把 `FailRate(since)` 提前到 usage 块之前、只算一次，只要 `reqCount > 0 || failCount > 0` 就打印头条（`usage_records` 为空时按 `reqCount == 0` 回退到 `usage.RequestCount`，保留原有回退语义）；归因块直接复用同一个 `failCount`，头条与归因不可能再漂移（也省掉一次重复查询）。usage 的 Token/缓存命中/花费/耗时行逻辑不变，仍只在 `RequestCount > 0` 时输出。新增 `TestDailySummaryReportsFailuresWithoutUsage`（只种 3 条失败 `proxy_logs`、不种 `usage_records`，断言头条 `近24小时请求: 3（失败 3）` 与归因行出现、且不输出 `Token:`/`估算花费`）；双态验证：旧码上该测试 FAIL 于缺头条，输出里正好是「归因有了、头条没了」。 |
 | v4.193.17 | **日报补上一行「故障转移吸收」：成功切换掩盖渠道劣化**：`FailRate` 只统计幸存行（`merged_into IS NULL`），所以一个每次都失败的渠道，只要别的渠道把请求救回来，日报里就永远是「失败 0」。生产实测这个缺口很宽——7 天有 352 次跨渠道尝试被吸收，而最终失败只有 71 次（被取代的失败尝试共 767 条，其余是同渠道重试与合并链）；单独一个 24h 窗就吸收了 118 次，而当天头条是「失败 2」。也就是说某渠道连续 429 一整天，日报读起来完全健康，直到该模型只剩它一个渠道时突然死亡。修复：`store.ProxyLog` 新增 `FailoverAbsorbed(since) (int, error)`（与 `TopFailoverSources` 完全相同的 join 与谓词，保证头条数字 ≥ 明细之和）；`financesweep` 在归因块**之外**追加一行 `近24小时故障转移吸收 118 次上游错误（来自 靴貓公益站#24 ×50 · 社会你鸟人#32 ×33 · ChatAnywhere#31 ×15）`——刻意放在 `failCount == 0` 块外，因为「全部被吸收」恰恰是失败数接近零的那一种情况。无吸收时不输出。新增 `TestDailySummaryReportsAbsorbedFailover`（跨渠道计入、同窗口旧数据不计、且失败数为 0 时该行仍出现），并在干净日报测试里补了「无吸收则不输出」的断言；双态验证：旧码上该测试 FAIL 于缺行且暴露「请求 2 失败 0」。 |
 | v4.193.16 | **日报新增失败归因（原因 Top3 + 渠道 Top3）**：`financesweep` 的每日摘要过去只报「近24小时请求: N（失败 M）」，M 是个没有主人的数字——生产上 7 天 390 条 `upstream_status_429`（≈56/天，最大失败类）、107 条 `403 account_error`，看到「失败 390」也不知道该去查哪个渠道、哪种错。`request_fail_rate` 告警早就把 `TopFailBriefs`/`TopFailingChannels` 塞进详情行了，而日报是运维每天真正会读的那一条，却缺了同样的归因。修复：`runOnce` 在 usage 摘要之后、`SendAlert` 之前追加两行——`近24小时失败原因 Top3: upstream_status_429 ×2 · account_error ×1`、`失败最多渠道 Top3: 大肥鱼#24 ×2 · 牛来#51 ×1`。两条查询直接复用控制台/告警同一套统计（`FailRate`、`TopFailBriefs`、`TopFailingChannels`），口径不可能与日志页对不上；`failCount == 0` 时整段跳过（干净日报不冒出空的 Top3），渠道名为空时显示「未命名」，查询出错只记日志不阻断日报本身。新增 `TestDailySummaryAttributesFailures`（含 72h 前旧数据，断言不跨窗口泄漏、`×3`/`#51 ×2` 不出现）与 `TestDailySummaryOmitsAttributionWithoutFailures`；双态验证：旧码上正向测试 FAIL 于缺行、负向测试两态均 PASS。 |

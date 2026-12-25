@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,7 +37,17 @@ func (s *DB) RecordJobRun(job string, started time.Time, duration time.Duration,
 	status := "ok"
 	errText := ""
 	if runErr != nil {
-		status = "failed"
+		// A canceled run is not a failed run: on every process shutdown (and
+		// whenever an admin closes the "refresh now" page) the scheduler cancels
+		// the job context, and marking that "failed" makes the job history lie.
+		// In production every single discovery_refresh failure over a week was
+		// just a shutdown cancellation, so the signal was pure noise. A
+		// DeadlineExceeded still means the job ran too long and stays "failed".
+		if errors.Is(runErr, context.Canceled) {
+			status = "canceled"
+		} else {
+			status = "failed"
+		}
 		errText = runErr.Error()
 		// Clip on a UTF-8 boundary: Chinese job errors would otherwise end in
 		// a broken rune and show up as U+FFFD in /admin/jobs.
