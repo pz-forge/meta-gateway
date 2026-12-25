@@ -79,13 +79,21 @@ func (n *streamErrorNormalizer) drain(final bool) {
 		if idx < 0 {
 			break
 		}
-		event := n.raw[:idx]
-		sep := n.raw[idx : idx+sepLen]
-		n.out = append(n.out, n.processEvent(event, sep)...)
+		// processEvent returns nil when the event is passed through unchanged;
+		// then the raw bytes go straight to n.out without an extra copy.
+		if out := n.processEvent(n.raw[:idx], n.raw[idx:idx+sepLen]); out != nil {
+			n.out = append(n.out, out...)
+		} else {
+			n.out = append(n.out, n.raw[:idx+sepLen]...)
+		}
 		n.raw = n.raw[idx+sepLen:]
 	}
 	if final && len(n.raw) > 0 {
-		n.out = append(n.out, n.processEvent(n.raw, nil)...)
+		if out := n.processEvent(n.raw, nil); out != nil {
+			n.out = append(n.out, out...)
+		} else {
+			n.out = append(n.out, n.raw...)
+		}
 		n.raw = nil
 	}
 }
@@ -107,18 +115,17 @@ func sseEventBoundary(b []byte) (int, int) {
 	}
 }
 
+// processEvent returns the rewritten event bytes when the event carries a
+// stream error frame that needs a status attached, and nil when it should pass
+// through unchanged (the caller then writes the raw bytes, avoiding a copy).
 func (n *streamErrorNormalizer) processEvent(event, sep []byte) []byte {
-	rawEvent := make([]byte, 0, len(event)+len(sep))
-	rawEvent = append(rawEvent, event...)
-	rawEvent = append(rawEvent, sep...)
-
 	payload, ok := singleDataPayload(event)
-	if !ok || payload == "[DONE]" {
-		return rawEvent
+	if !ok || bytes.Equal(payload, donePayload) {
+		return nil
 	}
-	normalized, changed := normalizeStreamErrorPayload([]byte(payload))
+	normalized, changed := normalizeStreamErrorPayload(payload)
 	if !changed {
-		return rawEvent
+		return nil
 	}
 	out := make([]byte, 0, len(normalized)+len(sep)+8)
 	out = append(out, "data: "...)
@@ -127,11 +134,14 @@ func (n *streamErrorNormalizer) processEvent(event, sep []byte) []byte {
 	return out
 }
 
+var donePayload = []byte("[DONE]")
+
 // singleDataPayload extracts the payload of an SSE event that consists of
 // exactly one data line (plus blank lines). Any other shape - comments, event:
 // lines, multiple data lines - is reported as not handled so it stays untouched.
-func singleDataPayload(event []byte) (string, bool) {
-	payload := ""
+// The returned slice aliases event; no copy is made.
+func singleDataPayload(event []byte) ([]byte, bool) {
+	var payload []byte
 	dataLines := 0
 	for _, line := range bytes.Split(event, []byte("\n")) {
 		line = bytes.TrimSuffix(line, []byte("\r"))
@@ -139,13 +149,13 @@ func singleDataPayload(event []byte) (string, bool) {
 			continue
 		}
 		if !bytes.HasPrefix(line, []byte("data:")) {
-			return "", false
+			return nil, false
 		}
 		dataLines++
 		if dataLines > 1 {
-			return "", false
+			return nil, false
 		}
-		payload = strings.TrimPrefix(string(line[len("data:"):]), " ")
+		payload = bytes.TrimPrefix(line[len("data:"):], []byte(" "))
 	}
 	return payload, dataLines == 1
 }
@@ -154,6 +164,14 @@ func singleDataPayload(event []byte) (string, bool) {
 // JSON object whose "error" field is non-null and carries no numeric HTTP
 // status of its own; everything else is returned unchanged.
 func normalizeStreamErrorPayload(payload []byte) ([]byte, bool) {
+	// Fast path: the rewrite below only ever fires for a payload that carries an
+	// "error" key. A normal stream chunk (delta/content, usage-only, [DONE]) has
+	// none, so skip the JSON decode - it allocated a map plus per-field slices on
+	// every single chunk of every streaming response. A false positive here (the
+	// word "error" inside message content) just falls through to the full parse.
+	if !bytes.Contains(payload, []byte(`"error"`)) {
+		return nil, false
+	}
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &body); err != nil {
 		return nil, false
@@ -290,11 +308,11 @@ func firstFrameStreamError(prefix []byte) (streamErrorFrame, bool) {
 	var frameErr streamErrorFrame
 	for _, frame := range frames {
 		payload, ok := singleDataPayload(frame)
-		if !ok || strings.TrimSpace(payload) == "" || payload == "[DONE]" {
+		if !ok || len(bytes.TrimSpace(payload)) == 0 || bytes.Equal(payload, donePayload) {
 			continue
 		}
 		var body map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		if err := json.Unmarshal(payload, &body); err != nil {
 			return streamErrorFrame{}, false
 		}
 		errRaw, hasErrField := body["error"]

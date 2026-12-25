@@ -164,7 +164,7 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 		g.emit(rawEvent)
 		return
 	}
-	if payload == "[DONE]" {
+	if bytes.Equal(payload, donePayload) {
 		if g.duplicateReasoning(pendingFinishReason) {
 			g.triggerAnomaly()
 			return
@@ -176,7 +176,7 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 	}
 
 	var chunk dupReasoningChunk
-	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+	if err := json.Unmarshal(payload, &chunk); err != nil {
 		g.emit(rawEvent)
 		return
 	}
