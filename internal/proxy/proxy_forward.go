@@ -122,6 +122,12 @@ func (s *Service) ChatCompletionsWithMeta(ctx context.Context, req Request) (*re
 
 // ForwardWithMeta selects a channel, resolves credentials, and forwards to the OpenAI-compatible path.
 func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult *relay.Result, finalMeta *AttemptMeta) {
+	// Parameters the adaptive fixup below removed from the outgoing body. Kept in
+	// the function scope so the first attempt that rewrites the body also tells
+	// every later attempt's client response: requestBody is mutated once and every
+	// subsequent attempt on any channel sends the rewritten body, so a failover
+	// does not undo the adaptation.
+	var adaptedActions []string
 	// Named results plus one defer carry the plugin decision trail out of every
 	// return path — including the early error returns that have no attempt meta
 	// of their own. Without it the trail would die here: req is a value copy, so
@@ -148,6 +154,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			finalMeta = &AttemptMeta{}
 		}
 		finalMeta.HookDecisions = req.HookDecisions
+	}()
+	// Report any parameter the gateway had to drop or clamp, on every return path:
+	// the client otherwise cannot tell why its response_format/tool_choice did not
+	// take effect.
+	defer func() {
+		if len(adaptedActions) == 0 || finalResult == nil || finalResult.Header == nil {
+			return
+		}
+		finalResult.Header.Set(AdaptedParamsEchoHeader, joinEchoList(adaptedActions))
 	}()
 	if rejected := normalizeAndAuthorize(&req); rejected != nil {
 		return rejected, nil
@@ -916,6 +931,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 							_ = result.Body.Close()
 						}
 						requestBody = adaptedBody
+						adaptedActions = append(adaptedActions, actions...)
 						log.Printf("proxy: adapted request params (request_id=%s channel=%d model=%s actions=%s)", req.RequestID, candidate.Channel.ID, effectiveModel, strings.Join(actions, ","))
 						result = s.relayForAttempt(req, timeouts).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
 					}
@@ -2031,6 +2047,39 @@ const UpstreamURLEchoHeader = "X-Meta-Upstream-URL"
 // afterwards why the model never searched. It is set on the relay result and
 // forwarded to the client by the relay handler.
 const DroppedToolsEchoHeader = "X-Meta-Dropped-Tools"
+
+// AdaptedParamsEchoHeader names the client parameters the gateway dropped or
+// clamped before re-sending a request the upstream refused with 400/422
+// ("drop_params" style fixup, see adaptRequestParams).
+//
+// The body the upstream finally sees is then not the body the caller sent. Until
+// now that rewrite lived only in a server log line: a caller whose
+// response_format or tool_choice had been dropped just got a plainer answer and
+// blamed the model. Naming the parameters in the response makes the change
+// visible to the caller, exactly like DroppedToolsEchoHeader does for server-side
+// tools. It is set on the relay result and forwarded by the relay handler.
+const AdaptedParamsEchoHeader = "X-Meta-Adapted-Params"
+
+// joinEchoList dedupes and comma-joins the parameter names reported through
+// AdaptedParamsEchoHeader. Several fixups can touch the same parameter across
+// attempts (drop it for one channel, clamp it for the next); the caller only
+// needs each name once, and an empty list must not produce a stray header.
+func joinEchoList(values []string) string {
+	seen := make(map[string]struct{}, len(values))
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		kept = append(kept, value)
+	}
+	return strings.Join(kept, ",")
+}
 
 // upstreamFieldValue reads a per-request endpoint field, preferring the request
 // body over the caller's headers (a body value is the more explicit statement of

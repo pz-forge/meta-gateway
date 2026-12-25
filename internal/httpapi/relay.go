@@ -1751,6 +1751,13 @@ func copyResponseHeaders(dst, src http.Header, stream bool) {
 	if value := src.Get(proxy.DroppedToolsEchoHeader); value != "" {
 		dst.Set(proxy.DroppedToolsEchoHeader, value)
 	}
+	// The proxy may drop or clamp client parameters after an upstream 400/422 so a
+	// re-send can succeed. The body the upstream saw is then not the body the
+	// caller sent; naming those parameters keeps the rewrite visible instead of
+	// leaving it in the server log only.
+	if value := src.Get(proxy.AdaptedParamsEchoHeader); value != "" {
+		dst.Set(proxy.AdaptedParamsEchoHeader, value)
+	}
 	if stream {
 		dst.Set("Content-Type", "text/event-stream")
 		dst.Set("Cache-Control", "no-cache")

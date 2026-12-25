@@ -66,6 +66,18 @@ func TestAdaptRequestParamsDropsRejectedParam(t *testing.T) {
 	}
 }
 
+// Two attempts can touch the same parameter (dropped for one channel, clamped
+// for the next). The echo header must name each parameter once, without blanks,
+// or callers see duplicated noise and a stray trailing comma.
+func TestJoinEchoListDedupesAndTrims(t *testing.T) {
+	if got := joinEchoList([]string{"drop:temperature", " drop:temperature ", "", "clamp:max_tokens"}); got != "drop:temperature,clamp:max_tokens" {
+		t.Fatalf("joinEchoList = %q", got)
+	}
+	if got := joinEchoList(nil); got != "" {
+		t.Fatalf("joinEchoList(nil) = %q, want empty", got)
+	}
+}
+
 func TestAdaptRequestParamsClampsAndRenames(t *testing.T) {
 	body := []byte(`{"model":"m","messages":[],"max_tokens":99999}`)
 	out, actions := adaptRequestParams(body, "max_tokens must be at most 8192")
