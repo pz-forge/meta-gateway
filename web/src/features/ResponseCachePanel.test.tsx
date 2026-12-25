@@ -86,9 +86,7 @@ describe("response cache panel", () => {
     setup(stats());
     await waitFor(() =>
       expect(
-        screen.getByText(
-          "上游错误 1 · 非 2xx 2 · 正文超限 3 · 客户端取消 4 · 响应未完整 1",
-        ),
+        screen.getByText("上游错误 1 · 非 2xx 2 · 正文超限 3 · 客户端取消 4 · 响应未完整 1"),
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("未落缓存")).toBeInTheDocument();
