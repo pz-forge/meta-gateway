@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 275 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 276 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.6 | **告警投递重试尊重上游 `Retry-After` / Telegram `retry_after`**：告警投递遇到 429/503 时的单次重试原本固定等 500ms（`deliveryRetryDelay`）。但 Telegram 429 会在响应体 `parameters.retry_after` 里给出秒级等待，很多 webhook 端点用 `Retry-After` 头；告警突发恰恰是限流最常触发的时候，按 500ms 立刻重放只会再吃一次 429、然后告警被丢弃（`SendAlertResult` 返回 delivered=false）。修复：`retryableDeliveryError` 增加 `after` 提示，`retryAfterFromResponse` 解析 `Retry-After` 头与 Telegram 429 JSON；`retryDelay()` 取提示值与内置 500ms 的较大者并封顶 15s（`maxDeliveryRetryAfter`，防异常端点拖住告警 goroutine），等待仍走 `ctx.Done()` 可取消。新增 `TestRetryAfterFromResponse`（表驱动）与 `TestSendAlertHonorsRetryAfter`（服务端在重试早于 1.8s 时继续回 429：修复前 0.5s 内二次 429 告警丢失 FAIL，修复后等 2s 送达 PASS）。 |
 | v4.193.5 | **已禁用渠道不再反复触发「渠道可用性过低」**：`channel_availability` 规则只看探针历史，不看渠道状态。已 `auto_disabled`/`disabled` 的渠道为了恢复仍会被探针持续探测，而它的窗口可用性恒为 0，于是每隔一个窗口就重复发「可用性过低」——实操里 channel #33 已自动禁用后仍在 11 小时内重复触发 6 次「0/2 成功、可用性 0.0%」。自动禁用事件本身已单独告警，这种重复对操作员毫无增量信息，只会淹没真告警。修复：`internal/alerts/service.go` 新增 `enabledChannelIDs()`（`Channel.ListEnabled()`），`computeMinAvailability` / `availabilityFingerprint` / `lowAvailabilityDetail` 三处统一只计入当前 `enabled` 的渠道；渠道重新启用后自动回归规则。新增 `TestChannelAvailabilityIgnoresDisabledChannels`（仅禁用低可用渠道 → 不触发；启用低可用渠道 → 触发且详情不含禁用渠道）。 |
 | v4.193.4 | **告警投递不再每次新建 TCP 连接（复用 keep-alive）**：`internal/webhook` 四个投递函数（webhook / bark / serverchan / telegram）和旧版 `Notify` 路径都是 `defer resp.Body.Close()` 却从不读响应体——成功响应只 `Close` 不 drain。Go 的 `http.Transport` 只有把 body 读到 EOF 才会把连接放回 idle 池，否则直接拆连接，所以每发一条告警（以及每次重试）都重新做一遍 TCP+TLS 握手并留下一个 TIME_WAIT socket。告警恰恰在故障时成批触发（多个渠道同时失败），socket churn 正好落在机器已经吃紧的时刻。新增 `drainResponseBody`：读完（`io.LimitReader` 上限 64KB 防止异常大 body）再 `Close`，让连续投递到同一 endpoint 复用一条连接。新增 `TestAlertDeliveryReusesKeepAliveConnection`：`httptest` 计 `StateNew` 连接数，修复前 3 次投递 → 3 条新连接，修复后 → 1 条。 |
 | v4.193.3 | **繁體中文上游的「模型级不可用」错误未识别，误按整渠道故障处理**：`isModelScopedUnavailable` 的标记词只有简体中文与英文，命中不到 zh-TW new-api 中转（生产 channel 24「靴貓公益站」）返回的 `這個模型的上游暫時無法使用（已試過其他渠道），請稍後再試或換一個模型`。于是同一类「某模型上游暂不可用」的错误：①`error_brief` 记成通用的 `stream_error_frame` 而非 `model_not_found`，TopFailBriefs 分裂；②落入渠道级分支——冷却整条 member（该渠道其它健康模型也被泊车）并累加渠道连续失败计数（有被自动禁用风险），而其实只是单个模型临时缺口。现在补齐繁體标记词（`模型的上游暫時無法使用`、`無可用渠道`/`沒有可用渠道`/`暫無可用的渠道`、`無可用上游`/`無可用節點`、`已試過其他渠道`），并把分组/模型启发式扩为同时匹配 `當前分組`/`對於模型`；渠道级过载（`伺服器忙碌中（CPU 98%）`）仍按整渠道处理不变。新增 `TestStreamErrorFrameTraditionalChineseModelScopedCoolsOnlyThatModel` 及 `TestModelScopedFailureDetectionAndCooldown` 繁體/负例用例。 |

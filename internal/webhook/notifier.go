@@ -187,7 +187,7 @@ func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title,
 				// found" are not retried.
 				select {
 				case <-ctx.Done():
-				case <-time.After(deliveryRetryDelay):
+				case <-time.After(retryable.retryDelay()):
 				}
 				if ctx.Err() == nil {
 					err = fn()
@@ -259,6 +259,11 @@ func (n *Notifier) SendAlertResult(ctx context.Context, level AlertLevel, title,
 // of a transient delivery failure.
 const deliveryRetryDelay = 500 * time.Millisecond
 
+// maxDeliveryRetryAfter bounds an upstream Retry-After hint so a misbehaving
+// endpoint can never park the alert goroutine for minutes. Callers pass a
+// background/job context; a 15s wait is acceptable, a 120s one is not.
+const maxDeliveryRetryAfter = 15 * time.Second
+
 // redactDeliveryURL keeps only scheme+host from a delivery URL. Telegram puts
 // the bot token in the path (/bot<token>/sendMessage), ServerChan puts its key
 // in the path, and Bark/custom webhooks commonly carry credentials in the path
@@ -313,10 +318,57 @@ func maskDeliverySecrets(s string, cfg AlertConfig, legacyWebhookURL string) str
 // retryableDeliveryError marks a delivery failure worth retrying once:
 // connection-level errors and upstream 5xx/429 responses. Permanent failures
 // (bad token, chat not found, malformed payload) are returned unwrapped.
-type retryableDeliveryError struct{ err error }
+type retryableDeliveryError struct {
+	err error
+	// after is an upstream-supplied retry hint (HTTP Retry-After header or
+	// Telegram's parameters.retry_after). Zero means fall back to the built-in
+	// deliveryRetryDelay.
+	after time.Duration
+}
 
 func (e retryableDeliveryError) Error() string { return e.err.Error() }
 func (e retryableDeliveryError) Unwrap() error { return e.err }
+
+// retryDelay is how long to wait before the single replay: the upstream hint
+// when it asks for longer than the built-in delay, clamped to
+// maxDeliveryRetryAfter so one delivery can never block the alert goroutine.
+func (e retryableDeliveryError) retryDelay() time.Duration {
+	d := deliveryRetryDelay
+	if e.after > d {
+		d = e.after
+	}
+	if d > maxDeliveryRetryAfter {
+		d = maxDeliveryRetryAfter
+	}
+	return d
+}
+
+// retryAfterFromResponse extracts an upstream rate-limit retry hint. Telegram
+// answers 429 with parameters.retry_after (seconds), and many webhook endpoints
+// send a Retry-After header. Honoring it matters because alert bursts are
+// exactly when rate limits fire: replaying a fixed 500ms after a 429 that asked
+// for 5-30s just earns a second 429 and the alert is dropped.
+func retryAfterFromResponse(resp *http.Response, body string) time.Duration {
+	if resp == nil {
+		return 0
+	}
+	if h := strings.TrimSpace(resp.Header.Get("Retry-After")); h != "" {
+		if secs, err := strconv.Atoi(h); err == nil && secs > 0 {
+			return time.Duration(secs) * time.Second
+		}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests && body != "" {
+		var payload struct {
+			Parameters struct {
+				RetryAfter int `json:"retry_after"`
+			} `json:"parameters"`
+		}
+		if json.Unmarshal([]byte(body), &payload) == nil && payload.Parameters.RetryAfter > 0 {
+			return time.Duration(payload.Parameters.RetryAfter) * time.Second
+		}
+	}
+	return 0
+}
 
 func retryableDeliveryStatus(status int) bool {
 	return status >= 500 || status == http.StatusTooManyRequests
@@ -357,7 +409,7 @@ func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL strin
 	if err != nil {
 		err = redactURLTransportError(err)
 		log.Printf("alert: webhook %s: %v", title, err)
-		return retryableDeliveryError{err}
+		return retryableDeliveryError{err: err}
 	}
 	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
@@ -365,7 +417,7 @@ func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL strin
 		log.Printf("alert: webhook %s: HTTP %d: %s", title, resp.StatusCode, body)
 		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 		if retryableDeliveryStatus(resp.StatusCode) {
-			return retryableDeliveryError{httpErr}
+			return retryableDeliveryError{err: httpErr, after: retryAfterFromResponse(resp, body)}
 		}
 		return httpErr
 	}
@@ -382,7 +434,7 @@ func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message stri
 	if err != nil {
 		err = redactURLTransportError(err)
 		log.Printf("alert: bark %s: %v", title, err)
-		return retryableDeliveryError{err}
+		return retryableDeliveryError{err: err}
 	}
 	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
@@ -390,7 +442,7 @@ func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message stri
 		log.Printf("alert: bark %s: HTTP %d: %s", title, resp.StatusCode, body)
 		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 		if retryableDeliveryStatus(resp.StatusCode) {
-			return retryableDeliveryError{httpErr}
+			return retryableDeliveryError{err: httpErr, after: retryAfterFromResponse(resp, body)}
 		}
 		return httpErr
 	}
@@ -410,7 +462,7 @@ func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message st
 	if err != nil {
 		err = redactURLTransportError(err)
 		log.Printf("alert: serverchan %s: %v", title, err)
-		return retryableDeliveryError{err}
+		return retryableDeliveryError{err: err}
 	}
 	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
@@ -418,7 +470,7 @@ func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message st
 		log.Printf("alert: serverchan %s: HTTP %d: %s", title, resp.StatusCode, body)
 		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 		if retryableDeliveryStatus(resp.StatusCode) {
-			return retryableDeliveryError{httpErr}
+			return retryableDeliveryError{err: httpErr, after: retryAfterFromResponse(resp, body)}
 		}
 		return httpErr
 	}
@@ -439,7 +491,7 @@ func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title,
 	if err != nil {
 		err = redactURLTransportError(err)
 		log.Printf("alert: telegram %s: %v", title, err)
-		return retryableDeliveryError{err}
+		return retryableDeliveryError{err: err}
 	}
 	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
@@ -447,7 +499,7 @@ func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title,
 		log.Printf("alert: telegram %s: HTTP %d: %s", title, resp.StatusCode, body)
 		httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, body)
 		if retryableDeliveryStatus(resp.StatusCode) {
-			return retryableDeliveryError{httpErr}
+			return retryableDeliveryError{err: httpErr, after: retryAfterFromResponse(resp, body)}
 		}
 		return httpErr
 	}
