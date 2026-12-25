@@ -294,7 +294,7 @@ func streamInterruptedFrame(req proxy.Request, requestID string) []byte {
 			return streamInterruptedSSEFrame
 		}
 	}
-	msg := quoteJSONString(interruptionMessage + " (request_id=" + id + ")")
+	msg := quoteJSONString(streamInterruptedMessage(id))
 	var body string
 	switch {
 	case req.DownstreamProtocol == "anthropic":
