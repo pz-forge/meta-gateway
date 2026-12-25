@@ -56,6 +56,38 @@ func (s *DB) ListBalanceHistory(days int) ([]BalanceHistoryPoint, error) {
 	return out, rows.Err()
 }
 
+// LatestBalanceByChannel returns each channel's most recent snapshot within the
+// last N days, cheapest first. A channel swept many times a day would otherwise
+// flood a plain trend list with duplicate rows and bury the number the operator
+// wants from the digest: which channels are closest to empty.
+func (s *DB) LatestBalanceByChannel(days int) ([]BalanceHistoryPoint, error) {
+	if days <= 0 || days > 365 {
+		days = 7
+	}
+	since := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)
+	rows, err := s.Query(
+		`SELECT id, channel_id, channel_name, balance, probed_at FROM balance_history
+		 WHERE id IN (SELECT MAX(id) FROM balance_history WHERE probed_at >= ? GROUP BY channel_id)
+		 ORDER BY balance ASC, channel_id ASC`, since)
+	if err != nil {
+		return nil, fmt.Errorf("balance history latest: %w", err)
+	}
+	defer rows.Close()
+	out := make([]BalanceHistoryPoint, 0, 32)
+	for rows.Next() {
+		var p BalanceHistoryPoint
+		var probed string
+		if err := rows.Scan(&p.ID, &p.ChannelID, &p.ChannelName, &p.Balance, &probed); err != nil {
+			return nil, fmt.Errorf("balance history latest scan: %w", err)
+		}
+		if t, err := time.Parse(time.RFC3339Nano, probed); err == nil {
+			p.ProbedAt = t
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // PruneBalanceHistory deletes snapshots older than the retention window and
 // returns how many rows were removed.
 func (s *DB) PruneBalanceHistory(retentionDays int) (int, error) {

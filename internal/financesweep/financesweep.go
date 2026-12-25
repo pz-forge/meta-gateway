@@ -304,6 +304,36 @@ func jobRunDelivered(summary string) bool {
 	return *payload.Sent
 }
 
+// balanceLine names the cheapest channels from the latest balance snapshots,
+// e.g. "余额最低: 灵境 0.4万 · 伏枥 12.0万". Empty when no snapshot exists — the
+// caller then omits the line instead of printing a pointer to empty pages.
+func balanceLine(db *store.DB) string {
+	points, err := db.LatestBalanceByChannel(7)
+	if err != nil {
+		log.Printf("alert: daily summary balance snapshots: %v", err)
+		return ""
+	}
+	const maxShown = 3
+	parts := make([]string, 0, maxShown)
+	for _, p := range points {
+		if len(parts) == maxShown {
+			break
+		}
+		name, truncated := textclip.Runes(strings.TrimSpace(p.ChannelName), 16)
+		if name == "" {
+			name = fmt.Sprintf("#%d", p.ChannelID)
+		}
+		if truncated {
+			name += "…"
+		}
+		parts = append(parts, fmt.Sprintf("%s %.1f万", name, float64(p.Balance)/10000))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "余额最低: " + strings.Join(parts, " · ")
+}
+
 // jobFailureParts renders the failed-job ranking for the digest, e.g.
 // "backup ×2 · db_gc ×1". Timestamps stay out of the line on purpose: the digest
 // is a 24h rollup and the console's job history holds the exact rows.
@@ -463,7 +493,15 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	lines = append(lines, fmt.Sprintf("渠道总数: %d", total))
 	lines = append(lines, fmt.Sprintf("健康: %d · 降级: %d · 不健康: %d · 已禁用: %d · 自动禁用: %d", healthy, degraded, unhealthy, disabled, autoDisabled))
 	lines = append(lines, fmt.Sprintf("累计失败成员: %d", failures))
-	lines = append(lines, "低余额: 见各连接详情页")
+	// Balances come from the finance sweep, which can only query a site that has
+	// a user credential stored. An api-key-only install therefore never records a
+	// snapshot, and the old fixed "低余额: 见各连接详情页" line pointed every reader
+	// at pages that were never populated — one permanently empty line per day,
+	// which is exactly what teaches people to skim the digest. Name the cheapest
+	// channels when snapshots exist, and stay quiet when they don't.
+	if line := balanceLine(db); line != "" {
+		lines = append(lines, line)
+	}
 
 	// Usage digest: the health counts above say whether channels still answer;
 	// this block says what the day actually cost. Prompt-cache hit rate is

@@ -168,3 +168,68 @@ func TestDailySummaryOmitsJobLineWithoutRuns(t *testing.T) {
 		t.Fatalf("unexpected job line without runs:\n%s", msg)
 	}
 }
+
+// An api-key-only install never records a balance snapshot: the finance sweep can
+// only query sites that store a user credential, and this deployment has none.
+// The old fixed line "低余额: 见各连接详情页" therefore pointed at pages that were
+// never populated — a permanently empty row, every single day.
+func TestDailySummaryOmitsLowBalanceLineWithoutSnapshots(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	msg := captureDigest(t, db, time.Date(2026, 12, 25, 23, 45, 0, 0, time.UTC))
+	if strings.Contains(msg, "低余额") || strings.Contains(msg, "余额最低") {
+		t.Fatalf("digest should not print an empty balance row:\n%s", msg)
+	}
+}
+
+// When snapshots do exist, the digest names the cheapest channels — the number an
+// operator wants without opening one page per connection.
+func TestDailySummaryNamesCheapestChannels(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 23, 45, 0, 0, time.UTC)
+	seed := []struct {
+		id      int64
+		name    string
+		balance int64
+	}{
+		{1, "灵境公益站", 4000},
+		{2, "伏枥公益站", 120000},
+		{3, "蚂蚁数科", 900000},
+		{4, "一个名字特别特别长的公益中转站点集合测试", 7000},
+	}
+	for _, s := range seed {
+		if err := db.InsertBalanceHistory(s.id, s.name, s.balance, now.Add(-2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	msg := captureDigest(t, db, now)
+	if !strings.Contains(msg, "余额最低:") {
+		t.Fatalf("digest should name cheapest channels:\n%s", msg)
+	}
+	line := ""
+	for _, l := range strings.Split(msg, "\n") {
+		if strings.HasPrefix(l, "余额最低:") {
+			line = l
+			break
+		}
+	}
+	// Cheapest three, in order: 灵境 0.4万, 某超长… 0.7万, 伏枥 12.0万.
+	for _, want := range []string{"灵境公益站 0.4万", "…", "12.0万"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("balance line %q missing %q", line, want)
+		}
+	}
+	if strings.Contains(line, "90.0万") {
+		t.Fatalf("only the cheapest three should be listed: %q", line)
+	}
+}
