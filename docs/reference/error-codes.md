@@ -31,7 +31,7 @@
 
 下表由 `web/src/errorCatalog.ts` 生成。它是跨服务层的分类总表——后端新产出一个分类而这里没有对应项时，控制台会把它渲染成通用兜底文案。
 
-共 **112** 个已知分类。
+共 **113** 个已知分类。
 
 | 分类 | 错误类 |
 | --- | --- |
@@ -96,6 +96,7 @@
 | `upstream_status_504` | `upstream_reject` |
 | `content_blocked` | `upstream_reject` |
 | `modality_rejected` | `upstream_reject` |
+| `stream_only_channel` | `upstream_reject` |
 | `upstream_probe_blocked` | `upstream_reject` |
 | `preferred_channel_unavailable` | `pinned_upstream` |
 | `pinned_upstream_not_member` | `pinned_upstream` |
@@ -162,6 +163,7 @@
 | `empty_response` | empty_response |
 | `invalid_url` | config |
 | `response_too_large` | server |
+| `stream_only_channel` | upstream_reject |
 | `transport` | network |
 | `unsupported_feature` | config |
 | `unsupported_path` | config |

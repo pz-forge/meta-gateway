@@ -157,6 +157,12 @@ const CATEGORY_TO_CLASS: Record<string, ErrorClass> = {
   // reached the upstream and was rejected on its capabilities, not on a local
   // Base URL or credential problem.
   modality_rejected: "upstream_reject",
+  // The upstream can only serve streaming requests: "Non-stream chat request is
+  // currently not supported" (isStreamOnlyRejection in proxy/proxy_classify.go).
+  // Same shape as modality_rejected — the request is fine, this channel just
+  // cannot serve it — so the walk fails over and the operator sees a capability
+  // refusal instead of a generic 400.
+  stream_only_channel: "upstream_reject",
   // The upstream's anti-probe guard flagged the request text (short probe-like
   // prompt). The gateway fails over to another channel without cooling this
   // one; if the prefilter was active downstream, surface the same verdict.

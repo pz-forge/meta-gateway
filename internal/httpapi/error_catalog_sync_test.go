@@ -20,6 +20,9 @@ var consoleClassifiedBriefs = []string{
 	"stream_delivery_error",
 	"client_canceled",
 	"refresh_retry",
+	// Retry-path category from proxy/proxy_classify.go: a channel that cannot
+	// serve non-stream requests. Written to proxy_logs.error_brief like the rest.
+	"stream_only_channel",
 }
 
 func TestConsoleClassifiesLoggedStreamBriefs(t *testing.T) {
