@@ -27,6 +27,9 @@ func (r *chunkReader) Read(p []byte) (int, error) {
 // Read, so a 200-chunk stream produced ~200 large allocations. With the pool
 // the per-stream allocation count stays tiny.
 func TestCopySSEWithKeepaliveReusesBuffers(t *testing.T) {
+	if raceInstrumented {
+		t.Skip("allocation-count assertion is inflated by -race instrumentation")
+	}
 	const chunks = 200
 	payload := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n")
 	rec := httptest.NewRecorder()
