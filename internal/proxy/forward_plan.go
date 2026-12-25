@@ -87,13 +87,18 @@ func (s *Service) prepareAttempt(
 	// Per-channel stream policy: override the client's stream choice for this
 	// attempt. Effective only for OpenAI-shaped chat exchanges — the native
 	// Anthropic passthrough and the Responses API have protocol-specific stream
-	// machinery the policy does not synthesize for. upstreamStream is what the
-	// upstream will actually speak: it governs the non-stream budget, while the
-	// client's choice still governs the response shape the handler writes.
+	// machinery the policy does not synthesize for, and the legacy
+	// /completions path does not just speak a different request shape: it has
+	// no `stream_options` at all (injecting `include_usage` there is an
+	// unrecognized argument for strict upstreams) and its aggregated answer
+	// would be `choices[].message` where the client reads `choices[].text`.
+	// upstreamStream is what the upstream will actually speak: it governs the
+	// non-stream budget, while the client's choice still governs the response
+	// shape the handler writes.
 	upstreamStream := req.Stream
 	aggregateUpstreamStream := false
 	synthesizeClientStream := false
-	if !req.Probe && (effectivePath == "chat/completions" || effectivePath == "completions") {
+	if !req.Probe && effectivePath == "chat/completions" {
 		nativePassthrough := downstreamAnthropic && adapter.Name() == "anthropic"
 		switch candidate.Channel.StreamPolicy {
 		case domain.StreamPolicyForceStream:
