@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 278 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 279 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.9 | **无参数工具调用的流式 arguments 补成 `{}`**：Anthropic 上游的 `tool_use` 块若不带 `input`（无参工具调用，Anthropic 表示为 `{}`），则不会发送任何 `input_json_delta`；原来的流式转换只在 `content_block_delta` 里写 `arguments`，于是这类工具调用在 OpenAI 侧留下 `arguments=""`（空串）——不是合法 JSON，客户端 `json.Unmarshal(arguments)` 会在一个完全合法的无参调用上直接报错。修复：`AnthropicToOpenAIStream` 新增 `toolArgSeen` 记录，`onContentBlockStop` 对「已注册但从未有过参数字节」的工具索引补发一个 `{"arguments":"{}"}` chunk（`content_block_start` 携带完整 `input` 的情况已在 start 时标记，不会重复补发）。新增 `TestAnthropicToOpenAIStreamNoArgToolSendsEmptyObject`（修复前 FAIL：输出无 `"arguments":"{}"`）。 |
 | v4.193.8 | **测试修复（无行为变更）**：`v4.193.7` 的 `TestCopySSEWithKeepaliveReusesBuffers` 在 CI 的 `-race` 步骤失败——不是数据竞争，而是 `-race` 插桩抬高分配计数（111 > 阈值 50；非 race 下是 8）。新增 `//go:build race` 开关 `raceInstrumented`（`raceflag_on_test.go` / `raceflag_off_test.go`），race 构建跳过该分配断言，非 race 构建仍严格校验。`v4.193.7` 因 CI 红未部署，由本版取代。 |
 | v4.193.7 | **流式转发不再每个 chunk 新分配 32KB 缓冲（`sync.Pool` 复用）**：`copySSEWithKeepalive` 为了避开「主循环写上一块 vs reader 读下一块」的竞态，每次 `body.Read` 都 `make([]byte, 32*1024)`，于是 N 个 SSE chunk 的流就产生 N×32KB 的垃圾（200 chunk ≈ 6.6MB/流），流式是主流量，GC 压力直接放大。改为 `streamReadBufPool`（`sync.Pool`，存 `*[]byte` 避免接口装箱每次分配 slice header）：reader 取一块、读满后交给主循环，主循环 `w.Write` 返回后（`ResponseWriter.Write` 不得保留 p）立刻还池，reader 的下一次 `Get` 拿不到主循环正在写的块，竞态安全不变。实测 200-chunk 流：`1401796 ns/op, 6587272 B/op, 209 allocs/op` → `125204 ns/op, 1259 B/op, 8 allocs/op`（约 11× 更快、5200× 更省分配、26× 更少分配次数）。新增 `TestCopySSEWithKeepaliveReusesBuffers`（200 chunk 流断言分配次数 ≤50，修复前 212 FAIL）与 `BenchmarkCopySSEWithKeepalive`。 |
 | v4.193.6 | **告警投递重试尊重上游 `Retry-After` / Telegram `retry_after`**：告警投递遇到 429/503 时的单次重试原本固定等 500ms（`deliveryRetryDelay`）。但 Telegram 429 会在响应体 `parameters.retry_after` 里给出秒级等待，很多 webhook 端点用 `Retry-After` 头；告警突发恰恰是限流最常触发的时候，按 500ms 立刻重放只会再吃一次 429、然后告警被丢弃（`SendAlertResult` 返回 delivered=false）。修复：`retryableDeliveryError` 增加 `after` 提示，`retryAfterFromResponse` 解析 `Retry-After` 头与 Telegram 429 JSON；`retryDelay()` 取提示值与内置 500ms 的较大者并封顶 15s（`maxDeliveryRetryAfter`，防异常端点拖住告警 goroutine），等待仍走 `ctx.Done()` 可取消。新增 `TestRetryAfterFromResponse`（表驱动）与 `TestSendAlertHonorsRetryAfter`（服务端在重试早于 1.8s 时继续回 429：修复前 0.5s 内二次 429 告警丢失 FAIL，修复后等 2s 送达 PASS）。 |

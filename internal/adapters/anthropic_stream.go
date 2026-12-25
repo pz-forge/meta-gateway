@@ -36,6 +36,12 @@ type AnthropicToOpenAIStream struct {
 	// registers it, streamed tool input has nowhere to go.
 	tools         map[int]int
 	nextToolIndex int
+	// toolArgSeen records which OpenAI tool_calls index has had any argument
+	// bytes emitted. A tool that calls with no arguments at all never emits an
+	// input_json_delta, so for those we must synthesize an empty "{}" object on
+	// content_block_stop — otherwise clients see a function whose arguments is
+	// the empty string, which is not valid JSON and breaks argument parsing.
+	toolArgSeen map[int]bool
 
 	// input usage announced on message_start (Anthropic puts input_tokens and
 	// cache counts there, then sends output_tokens alone on message_delta).
@@ -124,7 +130,7 @@ func (s *AnthropicToOpenAIStream) handleEvent(eventType, data string) {
 	case "content_block_delta":
 		s.onContentBlockDelta(payload)
 	case "content_block_stop":
-		// no-op
+		s.onContentBlockStop(payload)
 	case "message_delta":
 		s.onMessageDelta(payload)
 	case "message_stop":
@@ -221,6 +227,12 @@ func (s *AnthropicToOpenAIStream) onContentBlockStart(payload map[string]any) {
 			}
 		}
 	}
+	if s.toolArgSeen == nil {
+		s.toolArgSeen = map[int]bool{}
+	}
+	if arguments != "" {
+		s.toolArgSeen[toolIndex] = true
+	}
 	s.writeChunk(map[string]any{
 		"tool_calls": []any{map[string]any{
 			"index": toolIndex,
@@ -245,10 +257,33 @@ func (s *AnthropicToOpenAIStream) onInputJSONDelta(payload, delta map[string]any
 	if !ok {
 		return
 	}
+	if s.toolArgSeen == nil {
+		s.toolArgSeen = map[int]bool{}
+	}
+	s.toolArgSeen[toolIndex] = true
 	s.writeChunk(map[string]any{
 		"tool_calls": []any{map[string]any{
 			"index":    toolIndex,
 			"function": map[string]any{"arguments": partial},
+		}},
+	}, nil, nil)
+}
+
+// onContentBlockStop finalizes a tool_use block. A tool that calls with no
+// arguments never streams an input_json_delta, which leaves its OpenAI
+// tool_calls entry with an empty arguments string — not valid JSON, and clients
+// that json.Unmarshal the arguments then choke on a perfectly valid no-arg
+// call (Anthropic represents it as "{}"). Synthesize that object here.
+func (s *AnthropicToOpenAIStream) onContentBlockStop(payload map[string]any) {
+	toolIndex, ok := s.tools[intFromAny(payload["index"])]
+	if !ok || s.toolArgSeen[toolIndex] {
+		return
+	}
+	s.toolArgSeen[toolIndex] = true
+	s.writeChunk(map[string]any{
+		"tool_calls": []any{map[string]any{
+			"index":    toolIndex,
+			"function": map[string]any{"arguments": "{}"},
 		}},
 	}, nil, nil)
 }
