@@ -250,6 +250,34 @@ type responseCacheEntry struct {
 	// usage block so a hit can credit the approximate tokens it saved.
 	promptTokens     int
 	completionTokens int
+	// echo holds the small diagnostic headers the proxy attaches to a response
+	// (dropped tools, adapted params). Storing them keeps a replay honest: a hit
+	// whose body came from a request whose parameters were rewritten must still
+	// say so, otherwise the caller sees a plain body with no explanation.
+	echo map[string]string
+}
+
+// cachedEchoHeaders are the response headers worth carrying across a cache
+// replay. They are internal, bounded, and describe how the gateway shaped the
+// request/response; anything else is regenerated per request and must not be
+// replayed from a stale entry.
+var cachedEchoHeaders = []string{
+	proxy.DroppedToolsEchoHeader,
+	proxy.AdaptedParamsEchoHeader,
+}
+
+// collectEchoHeaders snapshots the replayable diagnostic headers of a response.
+func collectEchoHeaders(header http.Header) map[string]string {
+	var echo map[string]string
+	for _, name := range cachedEchoHeaders {
+		if value := header.Get(name); value != "" {
+			if echo == nil {
+				echo = make(map[string]string, len(cachedEchoHeaders))
+			}
+			echo[name] = value
+		}
+	}
+	return echo
 }
 
 func newResponseCache(defaultTTL time.Duration, maxEntries int, maxBody int64) *responseCache {
@@ -329,8 +357,9 @@ func (c *responseCache) get(key string) (*responseCacheEntry, bool) {
 }
 
 // put stores a response body for ttl, evicting expired entries first and then
-// the least-recently-used entry if the cache is at capacity.
-func (c *responseCache) put(key string, status int, contentType string, body []byte, ttl time.Duration) {
+// the least-recently-used entry if the cache is at capacity. header supplies the
+// diagnostic echo headers, which are replayed with the body.
+func (c *responseCache) put(key string, status int, contentType string, body []byte, header http.Header, ttl time.Duration) {
 	if ttl <= 0 || int64(len(body)) > c.maxBody {
 		return
 	}
@@ -365,6 +394,7 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 		body:        append([]byte(nil), body...),
 		storedAt:    now,
 		expiresAt:   now.Add(ttl),
+		echo:        collectEchoHeaders(header),
 	}
 	entry.promptTokens, entry.completionTokens = extractUsageTokens(body)
 	c.entries[key] = c.order.PushFront(entry)
@@ -880,6 +910,11 @@ func (h *RelayHandler) replayCachedResponse(w http.ResponseWriter, req proxy.Req
 	}
 	if entry.contentType != "" {
 		w.Header().Set("Content-Type", entry.contentType)
+	}
+	// Replay the diagnostic headers stored with the body: a hit must not silently
+	// drop the fact that the request's parameters were rewritten.
+	for name, value := range entry.echo {
+		w.Header().Set(name, value)
 	}
 	w.WriteHeader(entry.status)
 	_, _ = w.Write(entry.body)

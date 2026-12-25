@@ -1097,7 +1097,7 @@ func (h *RelayHandler) forwardModelRequest(w http.ResponseWriter, r *http.Reques
 			if contentType == "" && stream {
 				contentType = "text/event-stream"
 			}
-			h.responseCache.put(cacheKey, capture.status, contentType, capture.buf.Bytes(), cacheTTL)
+			h.responseCache.put(cacheKey, capture.status, contentType, capture.buf.Bytes(), w.Header(), cacheTTL)
 			cachedEntry, _ = h.responseCache.get(cacheKey)
 		}
 	}

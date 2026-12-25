@@ -48,13 +48,13 @@ func TestResponseCacheExpiresAndEvicts(t *testing.T) {
 	c := newResponseCache(time.Minute, 2, 1024)
 	c.now = func() time.Time { return now }
 
-	c.put("a", 200, "application/json", []byte("A"), time.Minute)
-	c.put("b", 200, "application/json", []byte("B"), time.Minute)
+	c.put("a", 200, "application/json", []byte("A"), nil, time.Minute)
+	c.put("b", 200, "application/json", []byte("B"), nil, time.Minute)
 	if _, ok := c.get("a"); !ok {
 		t.Fatal("a should be present")
 	}
 	// "a" was just touched, so adding "c" must evict "b" (LRU).
-	c.put("c", 200, "application/json", []byte("C"), time.Minute)
+	c.put("c", 200, "application/json", []byte("C"), nil, time.Minute)
 	if _, ok := c.get("b"); ok {
 		t.Fatal("b should have been evicted as least-recently-used")
 	}
@@ -68,7 +68,7 @@ func TestResponseCacheExpiresAndEvicts(t *testing.T) {
 	}
 
 	// Oversized bodies are never stored.
-	c.put("big", 200, "application/json", make([]byte, 2048), time.Minute)
+	c.put("big", 200, "application/json", make([]byte, 2048), nil, time.Minute)
 	if _, ok := c.get("big"); ok {
 		t.Fatal("oversized body should not be cached")
 	}

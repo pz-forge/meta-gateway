@@ -47,8 +47,8 @@ func TestResponseCacheChurnCounters(t *testing.T) {
 	c.now = func() time.Time { return now }
 
 	// Store two entries: stored=2, entries=2.
-	c.put("a", 200, "application/json", []byte(`{"id":"a"}`), time.Minute)
-	c.put("b", 200, "application/json", []byte(`{"id":"b"}`), time.Minute)
+	c.put("a", 200, "application/json", []byte(`{"id":"a"}`), nil, time.Minute)
+	c.put("b", 200, "application/json", []byte(`{"id":"b"}`), nil, time.Minute)
 	if c.stored != 2 || len(c.entries) != 2 {
 		t.Fatalf("after two puts: stored=%d entries=%d", c.stored, len(c.entries))
 	}
@@ -56,7 +56,7 @@ func TestResponseCacheChurnCounters(t *testing.T) {
 	assertCacheBytes(t, c, 20)
 
 	// Overwriting the same key counts as a replacement, not growth.
-	c.put("a", 200, "application/json", []byte(`{"id":"a2"}`), time.Minute)
+	c.put("a", 200, "application/json", []byte(`{"id":"a2"}`), nil, time.Minute)
 	if c.replaced != 1 || len(c.entries) != 2 {
 		t.Fatalf("after replace: replaced=%d entries=%d", c.replaced, len(c.entries))
 	}
@@ -65,7 +65,7 @@ func TestResponseCacheChurnCounters(t *testing.T) {
 
 	// Capacity pressure evicts the least recently used entry (b, because a was
 	// just refreshed).
-	c.put("c", 200, "application/json", []byte(`{"id":"c"}`), time.Minute)
+	c.put("c", 200, "application/json", []byte(`{"id":"c"}`), nil, time.Minute)
 	if c.evictedCapacity != 1 || len(c.entries) != 2 {
 		t.Fatalf("after capacity eviction: capacity=%d entries=%d", c.evictedCapacity, len(c.entries))
 	}
@@ -87,7 +87,7 @@ func TestResponseCacheChurnCounters(t *testing.T) {
 	assertCacheBytes(t, c, 10)
 
 	// A put sweeps the remaining expired entry before inserting the new one.
-	c.put("d", 200, "application/json", []byte(`{"id":"d"}`), time.Minute)
+	c.put("d", 200, "application/json", []byte(`{"id":"d"}`), nil, time.Minute)
 	if c.evictedExpired != 2 || len(c.entries) != 1 {
 		t.Fatalf("after expiry sweep on put: expired=%d entries=%d", c.evictedExpired, len(c.entries))
 	}
@@ -107,7 +107,7 @@ func TestResponseCacheChurnCounters(t *testing.T) {
 	// Bodies over the size cap are rejected before they ever reach the counters.
 	tiny := newResponseCache(time.Minute, 4, 4)
 	tiny.now = c.now
-	tiny.put("big", 200, "application/json", []byte(`{"id":"too-long"}`), time.Minute)
+	tiny.put("big", 200, "application/json", []byte(`{"id":"too-long"}`), nil, time.Minute)
 	if tiny.stored != 0 || len(tiny.entries) != 0 {
 		t.Fatalf("oversized body stored: stored=%d entries=%d", tiny.stored, len(tiny.entries))
 	}
