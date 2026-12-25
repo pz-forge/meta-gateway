@@ -107,8 +107,10 @@ type Editable struct {
 	StickyEnabled    bool `json:"sticky_enabled"`
 	StickyTTLMinutes int  `json:"sticky_ttl_minutes"`
 	// AlertConfigJSON is the multi-channel alert matrix (webhook/bark/
-	// serverchan/telegram/smtp + cooldown + daily summary flag). Empty string
-	// keeps the env bootstrap ("" itself disables all alert channels).
+	// serverchan/telegram/smtp + cooldown + daily summary flag). A blank value on
+	// save means "keep the stored matrix": this row is the only copy of the
+	// alert credentials, so a partial admin payload must not erase it. Send "{}"
+	// (or any non-blank JSON) to explicitly disable all alert channels.
 	AlertConfigJSON string `json:"alert_config_json"`
 	// AlertSweepIntervalSeconds is the proactive health sweep cadence (0 = off).
 	AlertSweepIntervalSeconds int `json:"alert_sweep_interval_seconds"`
@@ -551,6 +553,21 @@ func (c *Controller) Update(next Editable) (Snapshot, error) {
 	previousRow, err := c.store.Get()
 	if err != nil {
 		return Snapshot{}, err
+	}
+	// A blank alert matrix must never erase a stored one. The multi-channel
+	// alert credentials (bot tokens, webhook/bark URLs) live only in this row —
+	// there is no env fallback — so a payload that merely forgot the field (a
+	// script sending the handful of keys it cares about, an old tab saved after
+	// the process last booted from env, a client replaying a boolean-only
+	// update) would silently destroy the alert channels for good. Blank means
+	// "leave it alone"; `{}` — or any non-blank JSON — is the explicit "disable
+	// every channel" signal and is still applied verbatim.
+	if strings.TrimSpace(next.AlertConfigJSON) == "" && strings.TrimSpace(previousRow.AlertConfigJSON) != "" {
+		next.AlertConfigJSON = previousRow.AlertConfigJSON
+		row.AlertConfigJSON = previousRow.AlertConfigJSON
+		if err := Validate(next); err != nil {
+			return Snapshot{}, err
+		}
 	}
 	previous := c.Snapshot()
 	// Persist first, then apply. If a runtime applier rejects the change, put

@@ -195,7 +195,7 @@ func auditResource(r *http.Request) (string, *int64) {
 func auditResourceKind(route string) string {
 	for _, item := range []struct{ fragment, kind string }{
 		{"route-members", "route_member"}, {"downstream-keys", "downstream_key"}, {"audit-events", "audit_event"},
-		{"credentials", "credential"}, {"discovery", "discovery"}, {"checkin", "checkin"}, {"exchange", "exchange"},
+		{"runtime-settings", "settings"}, {"credentials", "credential"}, {"discovery", "discovery"}, {"checkin", "checkin"}, {"exchange", "exchange"},
 		{"backups", "backup"}, {"channels", "channel"}, {"routes", "route"}, {"sites", "site"},
 	} {
 		if strings.Contains(route, item.fragment) {

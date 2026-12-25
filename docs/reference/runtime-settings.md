@@ -47,7 +47,7 @@
 | `fault_protection_enabled` | FaultProtectionEnabled | bool | FaultProtectionEnabled gates fixed cooldown and channel auto-disable. |
 | `sticky_enabled` | StickyEnabled | bool | StickyEnabled enables sticky-session routing (same conversation prefers the previously successful channel). StickyTTLMinutes is the binding TTL. |
 | `sticky_ttl_minutes` | StickyTTLMinutes | int | — |
-| `alert_config_json` | AlertConfigJSON | string | AlertConfigJSON is the multi-channel alert matrix (webhook/bark/ serverchan/telegram/smtp + cooldown + daily summary flag). Empty string keeps the env bootstrap ("" itself disables all alert channels). |
+| `alert_config_json` | AlertConfigJSON | string | AlertConfigJSON is the multi-channel alert matrix (webhook/bark/ serverchan/telegram/smtp + cooldown + daily summary flag). A blank value on save means "keep the stored matrix": this row is the only copy of the alert credentials, so a partial admin payload must not erase it. Send "{}" (or any non-blank JSON) to explicitly disable all alert channels. |
 | `alert_sweep_interval_seconds` | AlertSweepIntervalSeconds | int | AlertSweepIntervalSeconds is the proactive health sweep cadence (0 = off). |
 | `alert_daily_summary_interval_seconds` | AlertDailySummaryIntervalSeconds | int | AlertDailySummaryIntervalSeconds is the daily digest cadence (0 = off). |
 | `health_sweep_enabled` | HealthSweepEnabled | bool | HealthSweepEnabled turns on the periodic channel health sweep that grades every enabled channel operational/degraded/error and alerts on transitions. |

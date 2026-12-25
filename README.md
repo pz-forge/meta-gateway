@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 301 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 302 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.32 | **保存设置不再把告警矩阵顺手清空：空的 `alert_config_json` 现在表示「别动」，`{}` 才是「全关」**：`PUT /admin/runtime-settings` 是整体替换（full replace），而 `Editable.AlertConfigJSON` 只是一个 `string`——请求里没带这个字段、或带成 `""`，都会被当成「要把告警矩阵清空」写进库。于是任何只发几个自己关心的字段的脚本、任何在进程刚从 env 启动时打开、之后才点保存的旧标签页，都能把**唯一一份**告警凭据（bot token / webhook 地址 / bark key）静默抹掉，而且没有 env 兜底、事后无法解释（生产上就发生过一次：`updated_at` 与一条 `admin.admin.update` 同秒，库里 `alert_config_json` 长度从 163 掉到 0，告警从此不再发出）。修复：`Update()` 在读库后判断——payload 里是空白、而库里非空白，就把库里的矩阵原样回填（内存与持久化都用回填后的值，另跑一次 `Validate` 确认旧值仍合法）；`{}` 或任何非空 JSON 仍然逐字写入，所以「主动关掉所有告警渠道」的能力没变。同时把审计归类补上 `runtime-settings → settings`，设置写入从此记为 `admin.settings.update`，不再和改管理员账号的 `admin.admin.update` 混在一起、事后无法分辨。新增测试：空白 payload 不覆盖库、其他字段照常生效、重启后仍在、`{}` 仍能显式清空，以及 HTTP 层三次保存分别落到 3 条 `admin.settings.update`。 |
 | v4.193.31 | **缓存命中回放不再吞掉「我改过你参数」的说明：把诊断回显头一起存进缓存条目**：`responseCacheEntry` 原来只存 status / contentType / body，于是命中回放时 `X-Meta-Adapted-Params`（v4.193.29 新增）和 `X-Meta-Dropped-Tools` 两个头**凭空消失**——调用方拿到一个「格式变松」的缓存响应，却没有当初那条「你的 `response_format` 被摘掉了」的说明，比不回放更容易误判成模型不听话。修复：条目新增 `echo map[string]string`，用 `collectEchoHeaders` 只快照白名单内的两个诊断头（`cachedEchoHeaders`），`put` 多收一个 `http.Header` 参数，`replayCachedResponse` 回放时按条目写回。只存我们自己的、有界的诊断头，绝不回放 `Set-Cookie`、`Date`、`x-request-id` 这类每请求再生或与凭据相关的头。新增 3 个测试：命中带 echo、无说明不生成空头、回放真的写回头。 |
 | v4.193.30 | **非流式响应不再把「半截 JSON + 200」甩给客户端：发 2xx 前先把小响应读完校验**：非流式请求原来是先 `WriteHeader(200)` 再 `io.Copy` 上游 body，上游半路断流时客户端已经收到 200 和半个 JSON 对象——SDK 解析必炸，而且因为头已经发出去了**无法重试**，只能干等超时。修复：非流式 2xx 在提交状态行之前，先有界读取响应体（上限 `nonStreamVerifyLimit` = 1 MiB）：读完无异常 → 缓冲后一次性写出（usage 的 Tee 逻辑不变，只是数据源换成 `bytes.Reader`）；读到一半出错（`io.ErrUnexpectedEOF`、连接重置、Content-Length 不足）→ **不提交 2xx**，改成干净的 502 让客户端/SDK 自行重试，并记一条带 request_id / 状态码 / 已读字节数的日志；超过 1 MiB 的响应按原样流式转发（`io.MultiReader(已读前缀, 剩余)` 拼接，不重复读不丢字节）。流式路径、错误响应、媒体路径完全不受影响。新增 4 个单元测试：完整 body 原样、截断报错、超限回退、前缀+剩余能无损重组。 |
 | v4.193.29 | **参数被网关悄悄改掉这件事，现在会告诉调用方了：新增 `X-Meta-Adapted-Params` 回显**：上游用 400/422 拒掉 `response_format`/`tool_choice`/`temperature` 这类可选参数时，`adaptRequestParams` 会把这些参数丢掉或钳制后重发（drop_params 式修正），这样才能故障转移成功。但改了什么**只写进了服务端日志**——调用方拿到的是一个「格式变松了」的回答，完全不知道自己请求的 JSON 模式/shape 被摘掉了，只会以为模型不听话。修复：把本次请求被改动过的参数名累计进 `adaptedActions`，用 `joinEchoList` 去重后写入响应头 `X-Meta-Adapted-Params`（形如 `drop:temperature,drop:response_format`），并经 `copyResponseHeaders` 的白名单回传给客户端；用命名返回值 + defer 挂载，**覆盖所有返回路径**（含故障转移后由别的渠道交付的情况），因为 `requestBody` 改一次后所有后续尝试发的都是改过的 body。无改动时不发该头（空头会被误读成「改过东西」）。行为变化：仅仅多一个响应头，请求/响应正文、计费、路由完全不变；没有触发参数修正的请求不受影响。新增 3 个测试：`copyResponseHeaders` 转发该头、无改动时不设置、`joinEchoList` 去重与空白裁剪。 |

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -914,5 +915,80 @@ func TestExhaustFailoverHotReloadsIntoProxy(t *testing.T) {
 	tooLong.FailoverBudgetSeconds = 90000
 	if err := Validate(tooLong); err == nil {
 		t.Fatal("90000s budget passed validation, want an error")
+	}
+}
+
+// A settings save that merely forgot alert_config_json must not erase the
+// stored alert matrix: the multi-channel credentials live only in that row, so
+// one partial payload would silently and permanently kill every alert channel.
+func TestUpdatePreservesStoredAlertConfigOnBlankPayload(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := &config.Config{
+		HTTPAddr:                    ":4100",
+		DataDir:                     "./data",
+		RetryTimes:                  2,
+		CrossChannelFailoverEnabled: true,
+		Cooldown:                    30 * time.Second,
+		StableFirstDenominator:      25,
+		StableFirstPromoteRequests:  100,
+		RoutingConcurrencyLimit:     64,
+		WebhookThrottleSeconds:      300,
+	}
+	controller := New(cfg, db.RuntimeSettings, Appliers{})
+	if err := controller.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+
+	matrix := `{"telegram":{"enabled":true,"bot_token":"1:abc","chat_id":"7"}}`
+	saved := controller.Snapshot().Editable
+	saved.AlertConfigJSON = matrix
+	if _, err := controller.Update(saved); err != nil {
+		t.Fatal(err)
+	}
+
+	// The field is absent from the request, so it decodes to "".
+	blank := controller.Snapshot().Editable
+	blank.AlertConfigJSON = ""
+	blank.FailoverBudgetSeconds = 300
+	snapshot, err := controller.Update(blank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Editable.AlertConfigJSON != matrix {
+		t.Fatalf("a blank payload wiped the alert matrix: %q", snapshot.Editable.AlertConfigJSON)
+	}
+	if snapshot.Editable.FailoverBudgetSeconds != 300 {
+		t.Fatalf("the rest of the payload must still apply, budget=%d", snapshot.Editable.FailoverBudgetSeconds)
+	}
+	persisted, err := db.RuntimeSettings.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.AlertConfigJSON != matrix {
+		t.Fatalf("a blank payload wiped the stored row: %q", persisted.AlertConfigJSON)
+	}
+
+	// A fresh controller over the same row is a container restart.
+	restarted := New(cfg, db.RuntimeSettings, Appliers{})
+	if err := restarted.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Snapshot().Editable.AlertConfigJSON != matrix {
+		t.Fatal("the preserved alert matrix did not survive a restart")
+	}
+
+	// "{}" is the explicit "disable every channel" signal and is honoured.
+	cleared := restarted.Snapshot().Editable
+	cleared.AlertConfigJSON = "{}"
+	snapshot, err = restarted.Update(cleared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(snapshot.Editable.AlertConfigJSON) != "{}" {
+		t.Fatalf(`explicit {} was not applied: %q`, snapshot.Editable.AlertConfigJSON)
 	}
 }
