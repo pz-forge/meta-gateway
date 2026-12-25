@@ -263,6 +263,21 @@ func ExtractFromSSELine(data string) Tokens {
 	return ExtractFromJSONBody([]byte(data))
 }
 
+// maxUsageBodyBytes bounds how much of a non-stream body the usage scanner
+// keeps. Over the limit the scanner gives up instead of buffering the rest: the
+// parse needs the whole JSON document anyway, so a trimmed body would not
+// produce usage either, and an upstream that answers with a multi-hundred-
+// megabyte document (an embedded payload, a relay's error dump) must not be able
+// to pin that much memory on a path every request goes through. The cost is
+// honest: an oversized response is recorded without usage, exactly like the
+// upstreams that send no usage block at all.
+const maxUsageBodyBytes = 4 << 20
+
+// maxSSELineBytes bounds one buffered SSE line. A line longer than this cannot
+// be a usage event, and an upstream that streams megabytes without a newline
+// must not be able to pin memory for the lifetime of a stream.
+const maxSSELineBytes = 1 << 20
+
 // Tee captures usage while copying bytes to the client.
 // For non-stream responses it buffers the full body; for stream it scans SSE lines.
 type Tee struct {
@@ -273,6 +288,8 @@ type Tee struct {
 	tokens    Tokens
 	buf       bytes.Buffer
 	line      bytes.Buffer
+	dropLine  bool
+	tooBig    bool
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -292,8 +309,15 @@ func (t *Tee) Read(p []byte) (int, error) {
 			if got := t.scanSSE(chunk); got.Valid() {
 				t.tokens = mergeTokens(t.tokens, got)
 			}
-		} else {
-			t.buf.Write(chunk)
+		} else if !t.tooBig {
+			// Check before appending so one giant chunk cannot allocate past the
+			// cap first and be trimmed afterwards.
+			if t.buf.Len()+len(chunk) > maxUsageBodyBytes {
+				t.buf = bytes.Buffer{}
+				t.tooBig = true
+			} else {
+				t.buf.Write(chunk)
+			}
 		}
 		t.mu.Unlock()
 	}
@@ -314,12 +338,10 @@ func (t *Tee) close() error {
 		}
 		t.line.Reset()
 	}
-	if !t.Stream && t.buf.Len() > 0 {
+	if !t.Stream && !t.tooBig && t.buf.Len() > 0 {
 		// Most upstreams answer without any usage block (or the response is a
 		// non-completions payload); skip the full-body JSON parse unless the
-		// usage marker is actually present. Note: usage sits at the END of
-		// OpenAI-compatible bodies, so a fixed head-truncation would lose it —
-		// keyword presence is the safe filter.
+		// usage marker is actually present.
 		if bytes.Contains(t.buf.Bytes(), []byte("usage")) {
 			t.tokens = ExtractFromJSONBody(t.buf.Bytes())
 		}
@@ -384,12 +406,28 @@ func (t *Tee) scanSSE(chunk []byte) Tokens {
 	for len(chunk) > 0 {
 		idx := bytes.IndexByte(chunk, '\n')
 		if idx < 0 {
-			t.line.Write(chunk)
+			if !t.dropLine {
+				// Check before appending so a single huge chunk cannot allocate
+				// past the cap first and get trimmed afterwards.
+				if t.line.Len()+len(chunk) > maxSSELineBytes {
+					t.line.Reset()
+					t.dropLine = true
+				} else {
+					t.line.Write(chunk)
+				}
+			}
 			break
 		}
-		line := append(t.line.Bytes(), chunk[:idx]...)
-		t.line.Reset()
+		head := chunk[:idx]
 		chunk = chunk[idx+1:]
+		if t.dropLine {
+			// Tail end of an oversized line: resume normal framing at this
+			// newline instead of parsing a fragment as if it were a whole line.
+			t.dropLine = false
+			continue
+		}
+		line := append(t.line.Bytes(), head...)
+		t.line.Reset()
 		if i := bytes.IndexByte(line, '\r'); i >= 0 {
 			line = bytes.ReplaceAll(line, []byte{'\r'}, nil)
 		}
