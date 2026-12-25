@@ -427,18 +427,26 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	// silently stops reporting cache reads shows up as a cost jump long before
 	// it shows up as a failure.
 	since := s.now().Add(-24 * time.Hour)
-	if usage, err := db.Usage.SummarySince(store.UsageScope{}, &since); err != nil {
-		log.Printf("alert: daily summary usage: %v", err)
-	} else if usage.RequestCount > 0 {
-		// usage_records only holds billable (2xx, metered) requests, so its
-		// status breakdown always reads 0 failures. Request and failure counts
-		// come from proxy_logs instead — the same source as the
-		// request_fail_rate alert — so the digest matches the console.
-		reqCount, failCount := db.ProxyLog.FailRate(since)
-		if reqCount == 0 {
-			reqCount = int(usage.RequestCount)
-		}
+	usage, usageErr := db.Usage.SummarySince(store.UsageScope{}, &since)
+	if usageErr != nil {
+		log.Printf("alert: daily summary usage: %v", usageErr)
+	}
+	// usage_records only holds billable (2xx, metered) requests, so its status
+	// breakdown always reads 0 failures. Request and failure counts come from
+	// proxy_logs instead — the same source as the request_fail_rate alert — so
+	// the digest matches the console.
+	reqCount, failCount := db.ProxyLog.FailRate(since)
+	if reqCount == 0 && usageErr == nil {
+		reqCount = int(usage.RequestCount)
+	}
+	// The headline must print whenever there was any activity, even on a day
+	// where every request failed: an all-failure day is exactly the one the
+	// operator most needs to see "失败 N", yet usage_records would be empty
+	// there and the old code dropped the line entirely.
+	if reqCount > 0 || failCount > 0 {
 		lines = append(lines, fmt.Sprintf("近24小时请求: %d（失败 %d）", reqCount, failCount))
+	}
+	if usageErr == nil && usage.RequestCount > 0 {
 		lines = append(lines, fmt.Sprintf("Token: prompt %d · completion %d · 合计 %d",
 			usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens))
 		if usage.PromptTokens > 0 {
@@ -460,8 +468,9 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	// digest is the one place an operator reads every day, so it needs the same
 	// attribution — otherwise "失败 390" is a number with no owner. Both queries
 	// reuse the console's counting rules, so the digest can never disagree with
-	// the logs page.
-	if _, failCount := db.ProxyLog.FailRate(since); failCount > 0 {
+	// the logs page. failCount is already computed above from FailRate; reuse it
+	// so the headline and the attribution can never drift.
+	if failCount > 0 {
 		if briefs, err := db.ProxyLog.TopFailBriefs(since, 3); err != nil {
 			log.Printf("alert: daily summary fail briefs: %v", err)
 		} else if len(briefs) > 0 {

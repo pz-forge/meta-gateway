@@ -239,3 +239,69 @@ func TestDailySummaryReportsAbsorbedFailover(t *testing.T) {
 		t.Fatalf("no surviving failures, so no failure ranking expected:\n%s", got.Message)
 	}
 }
+
+// On an all-failure day usage_records is empty (it only holds billable 2xx
+// requests), and the old code dropped the "近24小时请求: N（失败 M）" headline
+// entirely because it lived inside the usage block. That is precisely the day
+// the operator most needs the failure count, so the headline now prints on any
+// activity even with zero usage.
+func TestDailySummaryReportsFailuresWithoutUsage(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	for _, c := range []string{
+		`INSERT INTO channels (id, name, base_url, status) VALUES (24, '大肥鱼', 'https://a.example', 'enabled')`,
+		`INSERT INTO channels (id, name, base_url, status) VALUES (51, '牛来', 'https://b.example', 'enabled')`,
+	} {
+		if _, err := db.Exec(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLog := func(requestID string, channelID int64, status int, brief string, createdAt time.Time) {
+		t.Helper()
+		if _, err := db.Exec(
+			`INSERT INTO proxy_logs (request_id, channel_id, model, status, error_brief, completion_outcome, created_at)
+			 VALUES (?, ?, 'alma', ?, ?, 'failed', ?)`,
+			requestID, channelID, status, brief, createdAt.UTC().Format("2006-01-02 15:04:05"),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No usage_records at all: every request failed.
+	seedLog("f-1", 24, 429, "upstream_status_429", now.Add(-1*time.Hour))
+	seedLog("f-2", 24, 429, "upstream_status_429", now.Add(-2*time.Hour))
+	seedLog("f-3", 51, 403, "account_error", now.Add(-3*time.Hour))
+
+	var got struct {
+		Title   string `json:"title"`
+		Message string `json:"message"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	summary := NewDailySummary(db, webhook.New(server.URL, 0), 24*time.Hour, true)
+	summary.now = func() time.Time { return now }
+	summary.runOnce(context.Background())
+
+	for _, want := range []string{
+		"近24小时请求: 3（失败 3）",
+		"近24小时失败原因 Top3: upstream_status_429 ×2 · account_error ×1",
+	} {
+		if !strings.Contains(got.Message, want) {
+			t.Fatalf("message missing %q:\n%s", want, got.Message)
+		}
+	}
+	for _, absent := range []string{"Token:", "估算花费"} {
+		if strings.Contains(got.Message, absent) {
+			t.Fatalf("empty usage should not print %q:\n%s", absent, got.Message)
+		}
+	}
+}
