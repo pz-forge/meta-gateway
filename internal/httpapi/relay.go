@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -1592,23 +1593,40 @@ func copyUpstreamBody(w http.ResponseWriter, body io.Reader, stream bool, onProg
 // and flushed, which keeps proxies/clients from timing the connection out
 // during long silent stretches (e.g. a model "thinking" for minutes before the
 // first token).
+// streamReadBufPool recycles the 32KB read buffers used by
+// copySSEWithKeepalive. Each buffer is owned by exactly one in-flight Read: the
+// reader takes one, fills it, hands it to the main loop, and only the main loop
+// returns it after w.Write has copied the bytes out. The reader's next Get
+// therefore can never hand out a buffer the main loop is still writing, so
+// pooling removes the per-chunk allocation without reintroducing the
+// read/write race that the fresh-buffer scheme guarded against.
+var streamReadBufPool = sync.Pool{
+	// Store a *[]byte, not a []byte: boxing a slice header into an interface
+	// allocates on every Put/Get, which would erase the win from pooling.
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
 func copySSEWithKeepalive(w http.ResponseWriter, body io.Reader, idle time.Duration, onProgress func(int64)) (int64, error) {
 	flusher, canFlush := w.(http.Flusher)
 	type readRes struct {
 		data []byte
+		buf  *[]byte // pooled backing array, returned after write
 		err  error
 	}
 	readCh := make(chan readRes, 1)
 	done := make(chan struct{})
 	go func() {
 		for {
-			// A fresh buffer per Read lets the main loop write the chunk
-			// without racing the next read.
-			buf := make([]byte, 32*1024)
+			bp := streamReadBufPool.Get().(*[]byte)
+			buf := *bp
 			n, err := body.Read(buf)
 			select {
-			case readCh <- readRes{buf[:n], err}:
+			case readCh <- readRes{data: buf[:n], buf: bp, err: err}:
 			case <-done:
+				streamReadBufPool.Put(bp)
 				return
 			}
 			if err != nil {
@@ -1624,7 +1642,14 @@ func copySSEWithKeepalive(w http.ResponseWriter, body io.Reader, idle time.Durat
 		case res := <-readCh:
 			timer.Reset(idle)
 			if len(res.data) > 0 {
-				if _, writeErr := w.Write(res.data); writeErr != nil {
+				_, writeErr := w.Write(res.data)
+				// w.Write must not retain p, so the buffer can go back to the
+				// pool as soon as it returns (before Flush, which only drains
+				// the ResponseWriter's own buffer).
+				if res.buf != nil {
+					streamReadBufPool.Put(res.buf)
+				}
+				if writeErr != nil {
 					close(done)
 					return written, writeErr
 				}
@@ -1635,6 +1660,8 @@ func copySSEWithKeepalive(w http.ResponseWriter, body io.Reader, idle time.Durat
 				if onProgress != nil {
 					onProgress(written)
 				}
+			} else if res.buf != nil {
+				streamReadBufPool.Put(res.buf)
 			}
 			if res.err != nil {
 				if errors.Is(res.err, io.EOF) {
