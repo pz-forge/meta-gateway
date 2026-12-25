@@ -51,6 +51,79 @@ func TestDuplicateReasoningGuardTruncatesCopiedFinalAnswer(t *testing.T) {
 	}
 }
 
+// The guard buffers content frames while they still look like a copy of the
+// reasoning. That buffer must not grow with the whole answer: past the cap the
+// guard gives up and passes the stream through byte for byte.
+func TestDuplicateReasoningGuardHoldLimitPassesThrough(t *testing.T) {
+	reasoning := strings.Repeat("x", 512<<10)
+	frames := []string{
+		dsmlChunk(t, map[string]any{"role": "assistant"}, nil),
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+	}
+	piece := strings.Repeat("x", 8<<10)
+	for i := 0; i < 64; i++ { // the full 512 KiB, i.e. a verbatim copy
+		frames = append(frames, dsmlChunk(t, map[string]any{"content": piece}, nil))
+	}
+	frames = append(frames, dsmlChunk(t, map[string]any{}, "stop"), "data: [DONE]\n\n")
+	sse := dupGuardStream(t, frames...)
+
+	anomalies := 0
+	g := newDuplicateReasoningGuard(io.NopCloser(strings.NewReader(sse)), func() { anomalies++ })
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 0 {
+		t.Fatalf("anomaly callbacks = %d, want 0 once the guard gave up", anomalies)
+	}
+	if string(out) != sse {
+		t.Fatalf("stream was altered after the hold limit: got %d bytes want %d", len(out), len(sse))
+	}
+}
+
+// An upstream that never terminates an event must not be able to make the guard
+// buffer without limit either: it has to emit well before the event ends.
+func TestDuplicateReasoningGuardUnterminatedEventBounded(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"" + strings.Repeat("y", 400<<10) + "\"}}]}\n\n"
+	src := &countingReadCloser{r: io.NopCloser(strings.NewReader(sse))}
+	anomalies := 0
+	g := newDuplicateReasoningGuard(src, func() { anomalies++ })
+
+	buf := make([]byte, 64<<10)
+	n, err := g.Read(buf)
+	if err != nil || n == 0 {
+		t.Fatalf("first read = %d, %v", n, err)
+	}
+	if src.read >= len(sse) {
+		t.Fatalf("guard drained the whole %d-byte event before emitting anything", len(sse))
+	}
+	out := append([]byte{}, buf[:n]...)
+	rest, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, rest...)
+	if anomalies != 0 {
+		t.Fatalf("anomaly callbacks = %d, want 0", anomalies)
+	}
+	if string(out) != sse {
+		t.Fatalf("oversized event was mangled: got %d bytes want %d", len(out), len(sse))
+	}
+}
+
+type countingReadCloser struct {
+	r    io.ReadCloser
+	read int
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read += n
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error { return c.r.Close() }
+
 func TestDuplicateReasoningGuardKeepsToolCallTurn(t *testing.T) {
 	sse := dupGuardStream(t,
 		dsmlChunk(t, map[string]any{"reasoning_content": "Edit the file."}, nil),

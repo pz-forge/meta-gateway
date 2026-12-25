@@ -47,6 +47,7 @@ type duplicateReasoningGuard struct {
 	reasoning strings.Builder
 	content   strings.Builder
 	held      [][]byte
+	heldBytes int
 
 	hasToolCalls bool
 	disabled     bool // pass every frame through: no longer a candidate for the copy check
@@ -115,6 +116,16 @@ func (g *duplicateReasoningGuard) finish() {
 	g.done = true
 }
 
+// duplicateReasoningHoldLimit bounds the two buffers the guard keeps: the held
+// content frames and the not-yet-terminated event prefix. Both grow with the
+// upstream body, and neither has a natural ceiling — a channel that streams a
+// very long "content copies the reasoning" answer, or one that never emits an
+// event boundary, would otherwise make every in-flight stream buffer its whole
+// answer in memory. Past the cap the guard stops intercepting and passes the
+// bytes through untouched, which is always safe: it can only fail to *catch* a
+// duplicated answer, never corrupt one.
+const duplicateReasoningHoldLimit = 256 << 10
+
 // pendingFinishReason stands for a missing finish_reason at end of stream.
 const pendingFinishReason = ""
 
@@ -136,6 +147,15 @@ func (g *duplicateReasoningGuard) drain(final bool) {
 	if final && len(g.raw) > 0 {
 		g.processEvent(g.raw, nil)
 		g.raw = nil
+		return
+	}
+	if !g.disabled && len(g.raw) > duplicateReasoningHoldLimit {
+		// An upstream that never terminates its events would otherwise buffer
+		// without limit; give up the interception and pass the bytes through.
+		g.disabled = true
+		g.flushHeld()
+		g.emit(g.raw)
+		g.raw = nil
 	}
 }
 
@@ -148,6 +168,7 @@ func (g *duplicateReasoningGuard) flushHeld() {
 		g.emit(raw)
 	}
 	g.held = nil
+	g.heldBytes = 0
 }
 
 func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
@@ -244,7 +265,16 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 		// Still compatible with (a prefix of) the reasoning: hold this frame
 		// until the stream proves whether it is a verbatim copy or a real
 		// answer.
+		if g.heldBytes+len(rawEvent) > duplicateReasoningHoldLimit {
+			// Too much held text to keep playing detective: release what we
+			// have and let the rest of the stream through untouched.
+			g.disabled = true
+			g.flushHeld()
+			g.emit(rawEvent)
+			return
+		}
 		g.held = append(g.held, rawEvent)
+		g.heldBytes += len(rawEvent)
 		return
 	}
 

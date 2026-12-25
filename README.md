@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 305 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 306 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.36 | **防重复推理守卫不再无上限囤积：两个缓冲都加了 256 KiB 闸**：守卫为了判断「content 是不是把 reasoning 原样抄了一遍」，会把还匹配 reasoning 前缀的 content 帧**扣在内存里**（`held`），另外还有一个「尚未遇到事件分隔符的字节」（`raw`）。这两个缓冲都随上游响应体一起长：一个超长、逐帧复制 reasoning 的答案，或者一个永远不发空行的上游，就能让**每一条在途流**把自己的整段回答缓存在内存里——并发一多就是内存雪球，而且这两处原本没有任何上限。修复：新增 `duplicateReasoningHoldLimit = 256 KiB`，`held` 累计超限时先 flush 已扣的帧、再把当前帧原样放出并**放弃拦截**（disabled，后续全部直通）；`raw` 超限时同样放弃拦截并原样吐出已缓冲字节。放弃拦截只会「漏判」重复抄写，永远不会篡改内容，所以安全方向是对的。新增测试：64 帧逐段拼成与 reasoning 完全相同的 512 KiB 内容 → 超限后原样放行、无异常回调；以及一个 400 KiB、永不终止的超大事件 → 守卫在读完整个事件之前就开始输出（用计数 reader 断言），且字节完全一致——该用例去掉上限即失败（实测）。 |
 | v4.193.35 | **v4.193.34 的前端一致性补齐（纯格式化与文案门禁）**：上一版的响应缓存修复本身已在 Go 侧生效，但控制台那条「未落缓存」明细的测试文件没按 Prettier 规则排版，CI 的 `Verify Web Admin` 卡在格式门禁上。本版只做格式修正（`npx prettier --write` 后 `--check` 全绿、vitest 3/3 通过），行为与 v4.193.34 完全一致；同时确认 `unstored_incomplete` 在中文/英文文案、`types.ts` 与面板 args 三处对齐，总数仍等于四项之和。 |
 | v4.193.34 | **被截断的响应不再被缓存：一旦进缓存就会毒化到 TTL 结束**：响应缓存原来只拦「非 2xx / 读失败 / 客户端取消 / 正文超限」，但投递层还有一个 `deliveryOutcome` 叫 **failed**——上游 SSE 在没有 `[DONE]`、也没有 `finish_reason` 的情况下**悄悄断了**（或者流里夹了 error frame、或者尾部被 duplicate-reasoning 守卫改写）。这种 body 状态码是 2xx、`result.Err` 也是 nil，于是顺着 `default` 分支**被写进缓存**，之后每个同样的请求都会命中一个半截答案，还按「缓存命中」免费记一次。修复：`deliveryOutcome != "ok"` 一律不入缓存，并单独记 `unstored_incomplete` 计数（排在 status / overflow 之后，避免抢了它们原有标签）。实测验证：新增 e2e 测试先请求两遍同一个被截断的上游流，去掉修复时第二遍确实命中缓存（测试红），加上修复后两次都打回上游、`unstored_incomplete=2`。控制台「未落缓存」明细与中英文案同步补上这一项，总数仍能对上。 |
 | v4.193.33 | **「重置为环境默认」不再顺手带走告警矩阵：reset 路径补上和保存同一道闸**：上一版堵住了「空的 `alert_config_json` 覆盖库」的保存路径，但 `POST /admin/runtime-settings/reset`（`ClearOverride`）走的是另一条路——它直接用 env 派生值覆盖并 `HasOverride=false`，而告警矩阵在 env 里根本没有来源，于是「一键恢复默认」会把**唯一一份** bot token / webhook 地址 / bark key 一起抹掉，还顺手把 override 标记清了，重启后再也回不来。修复：`ClearOverride` 读库后若「env 里没有矩阵 + 库里有矩阵」，就把库里的矩阵带进本次生效值，并把整行按 `rowFromEditable()` 以 override 形式落库（`source` 仍标 `admin_override`），这样重置真的只重置「有环境默认值的那部分」，重启也不会丢；env 里配了矩阵、或库里本来就没有矩阵时，行为与原来完全一致（仍是纯 environment 模式、`HasOverride=false`）。顺手把 `Update()` 里那段 70 行的 `Editable → RuntimeSettingsRow` 映射抽成 `rowFromEditable()`，两条写路径共用一份字段映射，避免以后只改一边。新增测试：reset 后矩阵仍在、其他字段确实回到 env、重启后仍在、以及无矩阵时 reset 仍能退回纯 environment 模式。 |
