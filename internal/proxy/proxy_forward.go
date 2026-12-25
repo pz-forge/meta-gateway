@@ -392,6 +392,10 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 		// when the translated retry succeeds.
 		responsesFallbackTried := false
 		responsesFallbackCategory := ""
+		// streamOnlyReplayed records that this attempt already answered a
+		// non-streaming chat request with "stream is required" and replayed it as
+		// a forced upstream stream on the same channel/member.
+		streamOnlyReplayed := false
 		// Plugin route hook: the one place a request may change WHICH model is
 		// routed. Evaluated on the first round only — re-running it on a failover
 		// round could silently move the client onto a different model than the
@@ -936,6 +940,32 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						result = s.relayForAttempt(req, timeouts).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
 					}
 				}
+				// Stream-only upstream: the channel answered "stream is required"
+				// for a non-streaming chat request. Every member of that channel
+				// shares the policy, so walking its siblings only burns attempts
+				// (production: {"code":11101,"msg":"Non-stream chat request is
+				// currently not supported"} was retried on three members of the same
+				// channel and ended as a 400 for the client). Replay this attempt
+				// once as a forced upstream stream and let the aggregation path hand
+				// the client the non-streaming body it asked for.
+				if openAIAdapter && !req.Stream && !req.Probe && !streamOnlyReplayed &&
+					effectivePath == "chat/completions" && !aggregateUpstreamStream &&
+					result != nil && result.Err == nil &&
+					(result.StatusCode == http.StatusBadRequest || result.StatusCode == http.StatusUnprocessableEntity) &&
+					isStreamOnlyRejection(upstreamErrorText(result)) {
+					streamOnlyReplayed = true
+					s.markStreamOnlyChannel(candidate.Channel.ID)
+					if result.Body != nil {
+						_ = result.Body.Close()
+					}
+					upstreamStream = true
+					aggregateUpstreamStream = true
+					if streamBody, ok := forceStreamRequestBody(requestBody); ok {
+						requestBody = streamBody
+					}
+					log.Printf("proxy: channel %d speaks streaming only (request_id=%s); replaying the non-streaming chat request as a forced stream", candidate.Channel.ID, req.RequestID)
+					result = s.relayForAttempt(req, timeouts).ForwardWithHeaders(fwdCtx, req.Method, upstreamURL, headers, requestBody)
+				}
 				// Observed-only upstream rate-limit telemetry (x-ratelimit-*,
 				// anthropic-ratelimit-*) is recorded regardless of outcome so the
 				// console can show the last remaining quota/reset window.
@@ -1055,6 +1085,13 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					attemptCancel = nil
 				}
 				category, retryable = classifyForChannel(result, domain.ParseRetryConfig(candidate.Channel.RetryConfig))
+				// Remember a channel that only speaks streaming: retrying its other
+				// members cannot help (the limit is channel-wide), so the next
+				// attempt on it is planned as a forced upstream stream and
+				// aggregated back to the non-streaming client.
+				if category == "stream_only_channel" && !req.Stream && !req.Probe && req.OpenAIPath == "chat/completions" {
+					s.markStreamOnlyChannel(candidate.Channel.ID)
+				}
 				// A successful Responses→chat fallback retry carries its own
 				// category so logs show the protocol pivot instead of a plain 200.
 				if responsesFallbackCategory != "" && result != nil && result.Err == nil &&

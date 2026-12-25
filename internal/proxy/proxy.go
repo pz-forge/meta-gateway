@@ -114,6 +114,14 @@ type Service struct {
 	// /v1/responses, so the native probe is paid once instead of per request.
 	nativeResponsesMu   sync.Mutex
 	nativeResponsesMiss map[int64]time.Time
+	// streamOnlyChannels records the channels that answered a non-streaming
+	// chat request with "stream is required". Another member of the same
+	// channel says the same thing — the limit is the channel, not the
+	// credential — so the walk plans those channels as a forced upstream
+	// stream and aggregates the answer back for the non-streaming client
+	// instead of burning a retry per member and ending in a 400.
+	streamOnlyMu       sync.Mutex
+	streamOnlyChannels map[int64]time.Time
 	// lastRealCallAt throttles the write of channels.last_real_call_at, the
 	// clock a site's "no call for N days" ban counts against. In memory on
 	// purpose: the window is measured in days, and a write per attempt would
@@ -535,6 +543,46 @@ func (s *Service) markNativeResponsesUnsupported(channelID int64) {
 		s.nativeResponsesMiss = make(map[int64]time.Time)
 	}
 	s.nativeResponsesMiss[channelID] = time.Now()
+}
+
+// streamOnlyChannelTTL is how long a channel stays marked as speaking streaming
+// only. Long enough that the rejection is not re-paid on every request, short
+// enough that a channel whose upstream starts accepting non-streaming calls is
+// noticed within one working session.
+const streamOnlyChannelTTL = 30 * time.Minute
+
+// streamOnlyChannel reports whether this channel already rejected a
+// non-streaming chat request because it speaks streaming only.
+func (s *Service) streamOnlyChannel(channelID int64) bool {
+	if channelID == 0 {
+		return false
+	}
+	s.streamOnlyMu.Lock()
+	defer s.streamOnlyMu.Unlock()
+	learnedAt, ok := s.streamOnlyChannels[channelID]
+	if !ok {
+		return false
+	}
+	if time.Since(learnedAt) > streamOnlyChannelTTL {
+		delete(s.streamOnlyChannels, channelID)
+		return false
+	}
+	return true
+}
+
+func (s *Service) markStreamOnlyChannel(channelID int64) {
+	if channelID == 0 {
+		return
+	}
+	s.streamOnlyMu.Lock()
+	defer s.streamOnlyMu.Unlock()
+	if s.streamOnlyChannels == nil {
+		s.streamOnlyChannels = make(map[int64]time.Time)
+	}
+	if _, ok := s.streamOnlyChannels[channelID]; ok {
+		return
+	}
+	s.streamOnlyChannels[channelID] = time.Now()
 }
 
 // upstreamFor picks the client for one request path. Only the image family

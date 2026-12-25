@@ -107,6 +107,15 @@ func (s *Service) prepareAttempt(
 				synthesizeClientStream = true
 			}
 		}
+		// Learned stream-only channel: it already answered a non-streaming chat
+		// request with "stream is required". Retrying another member changes
+		// nothing, because the limit belongs to the channel rather than to the
+		// credential, so plan the attempt as a forced upstream stream and let the
+		// aggregation path hand the client the non-streaming body it asked for.
+		if !upstreamStream && !nativePassthrough && effectivePath == "chat/completions" && s.streamOnlyChannel(candidate.Channel.ID) {
+			upstreamStream = true
+			aggregateUpstreamStream = true
+		}
 	}
 	requestSource := mappedBody
 	if !downstreamAnthropic || adapter.Name() == "anthropic" {
