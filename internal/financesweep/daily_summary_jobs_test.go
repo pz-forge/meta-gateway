@@ -1,0 +1,134 @@
+package financesweep
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lan/meta-gateway/internal/store"
+	"github.com/lan/meta-gateway/internal/webhook"
+)
+
+// captureDigest runs one digest against a throwaway webhook and returns the
+// rendered message.
+func captureDigest(t *testing.T, db *store.DB, now time.Time) string {
+	t.Helper()
+	var got struct {
+		Message string `json:"message"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	summary := NewDailySummary(db, webhook.New(server.URL, 0), 24*time.Hour, true)
+	summary.now = func() time.Time { return now }
+	summary.runOnce(context.Background())
+	return got.Message
+}
+
+// The scheduled jobs (backup, db_gc, discovery_refresh, alert sweep) report
+// nowhere: no alert rule watches job_runs and the console's job history is a tab
+// nobody reads daily. A backup failing every night stayed invisible until the
+// night it was needed, so the digest — the one message read every day — has to
+// name it.
+func TestDailySummaryReportsFailedJobs(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		if err := db.RecordJobRun("backup", now.Add(-time.Duration(i+1)*time.Hour), time.Second, errors.New("disk full"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.RecordJobRun("db_gc", now.Add(-time.Hour), time.Second, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Outside the window: must not leak into the digest.
+	if err := db.RecordJobRun("backup", now.Add(-72*time.Hour), time.Second, errors.New("ancient"), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := captureDigest(t, db, now)
+	if !strings.Contains(msg, "近24小时任务失败 2 次：backup ×2") {
+		t.Fatalf("digest missing job failure line:\n%s", msg)
+	}
+}
+
+// A clean day should say so — "nothing failed" and "nothing ran" look identical
+// if the line is simply dropped, and a silently dead scheduler is exactly the
+// failure mode this line exists to catch.
+func TestDailySummaryReportsJobSuccessWhenClean(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		if err := db.RecordJobRun("db_gc", now.Add(-time.Duration(i+1)*time.Hour), time.Second, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	msg := captureDigest(t, db, now)
+	if !strings.Contains(msg, "近24小时任务: 2 次全部成功") {
+		t.Fatalf("digest missing job success line:\n%s", msg)
+	}
+	if strings.Contains(msg, "任务失败") {
+		t.Fatalf("clean day must not mention failures:\n%s", msg)
+	}
+}
+
+// Every deploy cancels in-flight jobs; counting those as failures is what made
+// the job history untrustworthy before RecordJobRun learned the "canceled" status.
+func TestDailySummaryIgnoresCanceledJobRuns(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	if err := db.RecordJobRun("db_gc", now.Add(-time.Hour), time.Second, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordJobRun("discovery_refresh", now.Add(-time.Hour), time.Second, context.Canceled, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := captureDigest(t, db, now)
+	if strings.Contains(msg, "任务失败") {
+		t.Fatalf("canceled run counted as a failure:\n%s", msg)
+	}
+	if !strings.Contains(msg, "近24小时任务: 1 次全部成功") {
+		t.Fatalf("digest missing job success line:\n%s", msg)
+	}
+}
+
+// With no job history at all (fresh install, or a window with no runs) the digest
+// must stay quiet rather than print a bare "0 次".
+func TestDailySummaryOmitsJobLineWithoutRuns(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	msg := captureDigest(t, db, time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC))
+	if strings.Contains(msg, "近24小时任务") {
+		t.Fatalf("unexpected job line without runs:\n%s", msg)
+	}
+}

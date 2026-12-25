@@ -167,6 +167,93 @@ func scanJobRuns(rows interface {
 	return result, rows.Err()
 }
 
+// FailedJob is one job name that failed inside a window.
+type FailedJob struct {
+	Job    string
+	Count  int
+	LastAt string
+}
+
+// JobHealth summarizes the background job executions started since a time.
+type JobHealth struct {
+	Total     int
+	OK        int
+	Failed    int
+	Canceled  int
+	TopFailed []FailedJob
+}
+
+// JobRunHealth aggregates the job_runs rows started since the given time, plus
+// the jobs that failed most often in that window.
+//
+// Why the daily digest needs this: it already reports channels, requests,
+// failures and cost, but the scheduled jobs themselves — backup, db_gc,
+// discovery_refresh, the alert sweep — report nowhere. Their only trace is a row
+// in the console's job history, a tab the operator rarely opens, and no alert
+// rule fires on a failed job, so a backup that has been failing every night stays
+// invisible until the night the backup is actually needed. Canceled runs are
+// counted separately on purpose: a cancellation is a deploy/shutdown artifact,
+// not a job defect (that is exactly why RecordJobRun records it as "canceled").
+func (s *DB) JobRunHealth(since time.Time, topFailed int) (JobHealth, error) {
+	var h JobHealth
+	rows, err := s.Query(
+		`SELECT status, COUNT(*) FROM job_runs WHERE julianday(started_at) >= julianday(?) GROUP BY status`,
+		sqliteUTC(since),
+	)
+	if err != nil {
+		return h, fmt.Errorf("job run health: %w", err)
+	}
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			rows.Close()
+			return h, fmt.Errorf("job run health scan: %w", err)
+		}
+		h.Total += n
+		switch status {
+		case "ok":
+			h.OK += n
+		case "failed":
+			h.Failed += n
+		case "canceled":
+			h.Canceled += n
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return h, err
+	}
+	if h.Failed == 0 {
+		return h, nil
+	}
+	if topFailed <= 0 {
+		topFailed = 3
+	}
+	if topFailed > 10 {
+		topFailed = 10
+	}
+	rows, err = s.Query(
+		`SELECT job, COUNT(*), COALESCE(MAX(started_at), '')
+		 FROM job_runs WHERE status = 'failed' AND julianday(started_at) >= julianday(?)
+		 GROUP BY job ORDER BY COUNT(*) DESC, job LIMIT ?`,
+		sqliteUTC(since), topFailed,
+	)
+	if err != nil {
+		return h, fmt.Errorf("job run health failures: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f FailedJob
+		if err := rows.Scan(&f.Job, &f.Count, &f.LastAt); err != nil {
+			return h, fmt.Errorf("job run health failure scan: %w", err)
+		}
+		h.TopFailed = append(h.TopFailed, f)
+	}
+	return h, rows.Err()
+}
+
 // PruneJobRuns deletes job run rows started before the cutoff.
 func (s *DB) PruneJobRuns(olderThan time.Time) (int64, error) {
 	res, err := s.Exec(

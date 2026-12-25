@@ -303,6 +303,21 @@ func jobRunDelivered(summary string) bool {
 	return *payload.Sent
 }
 
+// jobFailureParts renders the failed-job ranking for the digest, e.g.
+// "backup ×2 · db_gc ×1". Timestamps stay out of the line on purpose: the digest
+// is a 24h rollup and the console's job history holds the exact rows.
+func jobFailureParts(failed []store.FailedJob) []string {
+	parts := make([]string, 0, len(failed))
+	for _, f := range failed {
+		name := strings.TrimSpace(f.Job)
+		if name == "" {
+			name = "未命名任务"
+		}
+		parts = append(parts, fmt.Sprintf("%s ×%d", name, f.Count))
+	}
+	return parts
+}
+
 // lastOutcome returns timestamps of the most recent digest attempt and the
 // most recent successful delivery, read back from the job_runs rows recorded
 // by runOnce. Without this a restart (deploy, crash) reset the ticker and
@@ -521,6 +536,24 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 			line += "（来自 " + strings.Join(parts, " · ") + "）"
 		}
 		lines = append(lines, line)
+	}
+	// Job health: everything above describes what the gateway did for clients.
+	// This line describes whether the gateway's own scheduled work (backup,
+	// db_gc, discovery_refresh, alert sweep) is still running. A failed job has
+	// no other voice — no alert rule watches job_runs, and the console's job
+	// history is a tab nobody opens daily. Omitted on a clean day (a "0 次失败"
+	// line every day is noise), but the successful count still prints so an
+	// operator can tell "nothing failed" apart from "nothing ran at all".
+	if health, err := db.JobRunHealth(since, 3); err != nil {
+		log.Printf("alert: daily summary job health: %v", err)
+	} else if health.Failed > 0 {
+		line := fmt.Sprintf("近24小时任务失败 %d 次", health.Failed)
+		if parts := jobFailureParts(health.TopFailed); len(parts) > 0 {
+			line += "：" + strings.Join(parts, " · ")
+		}
+		lines = append(lines, line)
+	} else if health.OK > 0 {
+		lines = append(lines, fmt.Sprintf("近24小时任务: %d 次全部成功", health.OK))
 	}
 	sent := notifier.SendAlert(ctx, webhook.AlertInfo, "每日摘要", strings.Join(lines, "\n"))
 	var runErr error
