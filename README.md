@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 299 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 300 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.30 | **非流式响应不再把「半截 JSON + 200」甩给客户端：发 2xx 前先把小响应读完校验**：非流式请求原来是先 `WriteHeader(200)` 再 `io.Copy` 上游 body，上游半路断流时客户端已经收到 200 和半个 JSON 对象——SDK 解析必炸，而且因为头已经发出去了**无法重试**，只能干等超时。修复：非流式 2xx 在提交状态行之前，先有界读取响应体（上限 `nonStreamVerifyLimit` = 1 MiB）：读完无异常 → 缓冲后一次性写出（usage 的 Tee 逻辑不变，只是数据源换成 `bytes.Reader`）；读到一半出错（`io.ErrUnexpectedEOF`、连接重置、Content-Length 不足）→ **不提交 2xx**，改成干净的 502 让客户端/SDK 自行重试，并记一条带 request_id / 状态码 / 已读字节数的日志；超过 1 MiB 的响应按原样流式转发（`io.MultiReader(已读前缀, 剩余)` 拼接，不重复读不丢字节）。流式路径、错误响应、媒体路径完全不受影响。新增 4 个单元测试：完整 body 原样、截断报错、超限回退、前缀+剩余能无损重组。 |
 | v4.193.29 | **参数被网关悄悄改掉这件事，现在会告诉调用方了：新增 `X-Meta-Adapted-Params` 回显**：上游用 400/422 拒掉 `response_format`/`tool_choice`/`temperature` 这类可选参数时，`adaptRequestParams` 会把这些参数丢掉或钳制后重发（drop_params 式修正），这样才能故障转移成功。但改了什么**只写进了服务端日志**——调用方拿到的是一个「格式变松了」的回答，完全不知道自己请求的 JSON 模式/shape 被摘掉了，只会以为模型不听话。修复：把本次请求被改动过的参数名累计进 `adaptedActions`，用 `joinEchoList` 去重后写入响应头 `X-Meta-Adapted-Params`（形如 `drop:temperature,drop:response_format`），并经 `copyResponseHeaders` 的白名单回传给客户端；用命名返回值 + defer 挂载，**覆盖所有返回路径**（含故障转移后由别的渠道交付的情况），因为 `requestBody` 改一次后所有后续尝试发的都是改过的 body。无改动时不发该头（空头会被误读成「改过东西」）。行为变化：仅仅多一个响应头，请求/响应正文、计费、路由完全不变；没有触发参数修正的请求不受影响。新增 3 个测试：`copyResponseHeaders` 转发该头、无改动时不设置、`joinEchoList` 去重与空白裁剪。 |
 | v4.193.28 | **新分类 `stream_only_channel` 补上控制台文案键，顺带把 CI 的文档生成门槛修绿**：v4.193.27 新增的转发层分类 `stream_only_channel` 只落在 `proxy_logs.error_brief`，而控制台的错误分类表（`web/src/errorCatalog.ts`）与 `tools/docsgen` 生成的 `docs/reference/error-codes.md` 里都没有它——于是「需要处理的差集」多了一项（操作员会落到通用兜底文案，看不到「本渠道只支持流式」这个具体原因），CI 的 `Verify generated docs are current` 直接失败。修复：把 `stream_only_channel` 归入 `upstream_reject`（与 `modality_rejected` 同类：请求本身没问题、是这个渠道服务不了），并把它加进 `error_catalog_sync_test.go` 的 `consoleClassifiedBriefs` 名单，防止以后再加转发层分类时又漏进控制台。行为变化：仅在「全部渠道都不支持非流式、最终失败」时错误标签从通用文案变为可解释的渠道能力拒绝；转发行为不变。 |
 | v4.193.27 | **上游错误只解析 `error.message`，用顶层 `msg` 的上游对分类器完全隐身 → 非流式请求被拒不故障转移**：`upstreamErrorText` 原来只读 `error{code,type,message}` 与顶层 `message`，于是用 `{"code":11101,"msg":"Non-stream chat request is currently not supported"}` 这类**顶层 msg** 形状回答的上游，抽出来的文本是空串 —— `isAccountLevelError`、`isProbeBlockedError` 都看不到它真正说了什么，`classifyForChannel` 只能落到 `upstream_status_400`；400 默认不在 `isRetryableStatus` 里，于是**不故障转移，直接把 400 甩给用户**。生产近 6h `proxy_logs` 实测因此失败 3 次，全部落在渠道 37，而同一个请求换别的渠道本可成功。两处修复：①`upstreamErrorText` 以 `json.RawMessage` 承载 `error`（对象形态取 code/type/message，**裸字符串**形态整句取用），并补顶层 `msg`、`detail`，让所有形状都进分类器（顺带修好这类上游的账号级/探测被拦识别）；②新增 `isStreamOnlyRejection`，把「本渠道只支持流式」类拒绝归为 `stream_only_channel` 且**可重试**，故障转移到下一个渠道；匹配刻意保守（只认明确要求 streaming 的措辞，中英文各一组），真正的坏请求（缺字段、参数不支持）仍原样返回、不跨渠道重试。行为变化：仅对命中上述措辞的 4xx 生效，正常 400 语义不变。新增 `TestClassifyForChannelFailsOverOnStreamOnlyRejection`（顶层 msg、`error.message` 英文、中文「仅支持流式」应转移；缺 messages、unsupported parameter 不应转移）。 |

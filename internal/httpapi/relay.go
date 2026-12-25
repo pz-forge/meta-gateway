@@ -1260,7 +1260,26 @@ func writeUpstreamResult(w http.ResponseWriter, requestCtx context.Context, requ
 	}
 	// A JSON error is not an SSE stream, even if the client requested one.
 	stream = stream && status >= 200 && status < 300
-	defer result.Body.Close()
+	originalBody := result.Body
+	defer originalBody.Close()
+	// Non-stream 2xx: read the body before committing the status line. An upstream
+	// that dies mid-body would otherwise leave the caller holding a 200 with half a
+	// JSON object — unparseable, and impossible to retry because the headers are
+	// already on the wire. Buffering a bounded body first turns that into a clean
+	// 502 the caller can retry. Bodies above the budget stream through as before.
+	if !stream && status >= 200 && status < 300 {
+		buffered, readErr, tooLarge := bufferSmallBody(originalBody, nonStreamVerifyLimit)
+		switch {
+		case tooLarge:
+			result.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buffered), originalBody))
+		case readErr != nil:
+			log.Printf("relay: truncated upstream response request_id=%s status=%d bytes=%d: %v", requestID, status, len(buffered), readErr)
+			relayError(http.StatusBadGateway, "upstream response truncated")
+			return
+		default:
+			result.Body = replayableBody(buffered)
+		}
+	}
 	copyResponseHeaders(w.Header(), result.Header, stream)
 	w.WriteHeader(status)
 	tee := usage.NewTee(io.NopCloser(result.Body), stream)
