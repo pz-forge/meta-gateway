@@ -175,6 +175,7 @@ func (s *ChannelStore) ListRequestFilters() ([]RequestFilter, error) {
 
 // ListOverviews returns the operational state needed by the channel workspace.
 func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, error) {
+	nowText := now.UTC().Format(time.RFC3339Nano)
 	rows, err := s.db.Query(`SELECT
 		c.id, c.site_id, c.credential_id, c.name, c.base_url, c.models_csv, c.group_name,
 		c.priority, c.weight, c.status, c.type_hint, c.header_override, c.system_prompt, c.retry_config,
@@ -251,9 +252,15 @@ func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, e
 		COALESCE((SELECT dm.source FROM discovered_models dm WHERE dm.channel_id = c.id ORDER BY dm.checked_at DESC, dm.id DESC LIMIT 1), ''),
 		(SELECT COUNT(*) FROM route_members rm WHERE rm.channel_id = c.id),
 		(SELECT COUNT(*) FROM route_members rm WHERE rm.channel_id = c.id AND rm.enabled = 1),
-		(SELECT COUNT(*) FROM route_members rm WHERE rm.channel_id = c.id AND rm.enabled = 1 AND rm.cooldown_until > ?),
-		COALESCE((SELECT SUM(rm.fail_count) FROM route_members rm WHERE rm.channel_id = c.id), 0),
-		COALESCE((SELECT rm.last_error FROM route_members rm WHERE rm.channel_id = c.id AND rm.last_error <> '' ORDER BY rm.updated_at DESC, rm.id DESC LIMIT 1), ''),
+		(SELECT COUNT(*) FROM route_members rm WHERE rm.channel_id = c.id AND rm.enabled = 1 AND rm.cooldown_until IS NOT NULL AND trim(rm.cooldown_until) <> '' AND julianday(rm.cooldown_until) > julianday(?)),
+		-- A member whose cooldown already elapsed is recovered by
+		-- RecoverExpired() in the route views, so the channel list must ignore
+		-- its stale fail_count/last_error too. Otherwise an enabled, healthy
+		-- channel keeps reading as degraded ("route_failures"/"route_cooling")
+		-- while the route matrix shows it clean, and comparing cooldown_until as
+		-- raw RFC3339 text breaks whenever fractional-second zeros were trimmed.
+		COALESCE((SELECT SUM(rm.fail_count) FROM route_members rm WHERE rm.channel_id = c.id AND (rm.cooldown_until IS NULL OR trim(rm.cooldown_until) = '' OR julianday(rm.cooldown_until) > julianday(?))), 0),
+		COALESCE((SELECT rm.last_error FROM route_members rm WHERE rm.channel_id = c.id AND rm.last_error <> '' AND (rm.cooldown_until IS NULL OR trim(rm.cooldown_until) = '' OR julianday(rm.cooldown_until) > julianday(?)) ORDER BY rm.updated_at DESC, rm.id DESC LIMIT 1), ''),
 		c.last_probe_at,
 		COALESCE(c.last_probe_ok, 0),
 		COALESCE(c.last_probe_error, ''),
@@ -270,7 +277,7 @@ func (s *ChannelStore) ListOverviews(now time.Time) ([]domain.ChannelOverview, e
 		LEFT JOIN sites site ON site.id = c.site_id
 		LEFT JOIN credentials cred ON cred.id = c.credential_id
 		ORDER BY c.priority DESC, c.id`,
-		now.UTC().Format(time.RFC3339Nano))
+		nowText, nowText, nowText)
 	if err != nil {
 		return nil, fmt.Errorf("channel overview list: %w", err)
 	}
