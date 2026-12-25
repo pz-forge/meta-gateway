@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lan/meta-gateway/internal/account"
+	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/store"
 	"github.com/lan/meta-gateway/internal/textclip"
 	"github.com/lan/meta-gateway/internal/webhook"
@@ -471,27 +472,53 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 		return
 	}
 	total := len(overviews)
-	var healthy, degraded, unhealthy, disabled, autoDisabled int
+	var healthy, degraded, unhealthy, disabled, unknown, autoDisabled int
 	var failures int64
 	for _, o := range overviews {
 		failures += int64(o.FailureCount)
 		switch o.HealthState {
-		case "healthy":
+		case domain.HealthStateHealthy:
 			healthy++
-		case "degraded":
+		case domain.HealthStateDegraded:
 			degraded++
-		case "unhealthy":
+		case domain.HealthStateUnhealthy:
 			unhealthy++
-		case "disabled":
+		case domain.HealthStateDisabled:
 			disabled++
+		case domain.HealthStateUnknown:
+			unknown++
 		}
-		if o.Channel.Status == "auto_disabled" {
+		if o.Channel.Status == domain.StatusAutoDisabled {
 			autoDisabled++
 		}
 	}
 	var lines []string
 	lines = append(lines, fmt.Sprintf("渠道总数: %d", total))
-	lines = append(lines, fmt.Sprintf("健康: %d · 降级: %d · 不健康: %d · 已禁用: %d · 自动禁用: %d", healthy, degraded, unhealthy, disabled, autoDisabled))
+	// The five health states partition the channel list, so these counts add up to
+	// 渠道总数. Two things used to break that arithmetic. Never-probed channels
+	// (HealthStateUnknown) were counted nowhere, so a fresh install showed a
+	// breakdown that quietly totalled less than the line above. And auto-disabled
+	// channels were printed as a fifth sibling category even though
+	// DeriveHealthState already reports them as unhealthy — the same channel
+	// appeared twice and the numbers could add up to more than the total, which
+	// left the reader unsure whether there was another disabled channel to go and
+	// fix. Annotate the unhealthy bucket instead, and name 未探测 only when it
+	// is non-zero: a permanently-zero category is exactly the kind of filler that
+	// teaches people to skim the digest.
+	unhealthyCell := fmt.Sprintf("不健康: %d", unhealthy)
+	if autoDisabled > 0 {
+		unhealthyCell = fmt.Sprintf("不健康: %d（其中自动禁用 %d）", unhealthy, autoDisabled)
+	}
+	parts := []string{
+		fmt.Sprintf("健康: %d", healthy),
+		fmt.Sprintf("降级: %d", degraded),
+		unhealthyCell,
+		fmt.Sprintf("已禁用: %d", disabled),
+	}
+	if unknown > 0 {
+		parts = append(parts, fmt.Sprintf("未探测: %d", unknown))
+	}
+	lines = append(lines, strings.Join(parts, " · "))
 	lines = append(lines, fmt.Sprintf("累计失败成员: %d", failures))
 	// Balances come from the finance sweep, which can only query a site that has
 	// a user credential stored. An api-key-only install therefore never records a

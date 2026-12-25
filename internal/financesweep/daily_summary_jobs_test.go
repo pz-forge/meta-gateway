@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/store"
 	"github.com/lan/meta-gateway/internal/webhook"
 )
@@ -231,5 +232,92 @@ func TestDailySummaryNamesCheapestChannels(t *testing.T) {
 	}
 	if strings.Contains(line, "90.0万") {
 		t.Fatalf("only the cheapest three should be listed: %q", line)
+	}
+}
+
+// The health line has to be a partition of the channel list: an operator reading
+// it next to 渠道总数 should be able to add the numbers up. Two things used to
+// break that. Auto-disabled channels were printed as a fifth sibling category
+// even though DeriveHealthState already reports them as unhealthy, so the same
+// channel was counted twice and the line could total more than the channels that
+// exist. Never-probed channels (HealthStateUnknown) were counted nowhere, so a
+// fresh install silently dropped them and the line could total less.
+func TestDailySummaryHealthLinePartitionsChannels(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 23, 45, 0, 0, time.UTC)
+	seed := []struct {
+		name   string
+		status string
+		apply  func(id int64) error
+	}{
+		{"健康站", domain.StatusEnabled, func(id int64) error {
+			return db.Channel.RecordProbeSuccess(id, now.Add(-time.Hour))
+		}},
+		{"慢站", domain.StatusEnabled, func(id int64) error {
+			return db.Channel.RecordProbeSuccessWithVerdict(id, now.Add(-time.Hour), domain.CategoryProbeSlow)
+		}},
+		{"故障站", domain.StatusEnabled, func(id int64) error {
+			return db.Channel.RecordProbeFailure(id, now.Add(-time.Hour), domain.CategoryUpstreamFailure)
+		}},
+		{"自动禁用站", domain.StatusAutoDisabled, nil},
+		{"手动禁用站", domain.StatusDisabled, nil},
+		{"还没探测过的站", domain.StatusEnabled, nil},
+	}
+	for _, s := range seed {
+		id, err := db.Channel.Create(&domain.Channel{Name: s.name, Status: s.status, BaseURL: "https://" + s.name + ".example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.apply != nil {
+			if err := s.apply(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	msg := captureDigest(t, db, now)
+	if !strings.Contains(msg, "渠道总数: 6") {
+		t.Fatalf("digest should report six channels:\n%s", msg)
+	}
+	const want = "健康: 1 · 降级: 1 · 不健康: 2（其中自动禁用 1） · 已禁用: 1 · 未探测: 1"
+	if !strings.Contains(msg, want) {
+		t.Fatalf("health line should be a partition with auto-disabled annotated:\nwant %q\ngot:\n%s", want, msg)
+	}
+}
+
+// Zero-valued categories stay out of the line: a permanently empty bucket is the
+// same filler that made the old low-balance row useless.
+func TestDailySummaryOmitsZeroUnknownAndAutoDisabled(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 23, 45, 0, 0, time.UTC)
+	for _, name := range []string{"站点甲", "站点乙"} {
+		id, err := db.Channel.Create(&domain.Channel{Name: name, Status: domain.StatusEnabled, BaseURL: "https://" + name + ".example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Channel.RecordProbeSuccess(id, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	msg := captureDigest(t, db, now)
+	const want = "健康: 2 · 降级: 0 · 不健康: 0 · 已禁用: 0"
+	if !strings.Contains(msg, want) {
+		t.Fatalf("health line should omit zero unknown/auto buckets:\nwant %q\ngot:\n%s", want, msg)
+	}
+	for _, bad := range []string{"未探测", "自动禁用"} {
+		if strings.Contains(msg, bad) {
+			t.Fatalf("digest should not print %q when the bucket is empty:\n%s", bad, msg)
+		}
 	}
 }
