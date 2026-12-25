@@ -118,6 +118,42 @@ func TestDailySummaryIgnoresCanceledJobRuns(t *testing.T) {
 	}
 }
 
+// health_sweep records a failed run whenever most probed channels are down —
+// on production that is a routine event ("2 of 3 probes failed"), not a defect
+// in the gateway's own schedule. Counting it would print "任务失败" right next to
+// the same message's 不健康 channel count, blaming the wrong component. The
+// channel problem already speaks through the health line and channel alerts.
+func TestDailySummaryIgnoresHealthSweepFailures(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		if err := db.RecordJobRun("health_sweep", now.Add(-time.Duration(i+1)*time.Hour), time.Second, errors.New("2 of 3 probes failed"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := db.RecordJobRun("db_gc", now.Add(-time.Duration(i+1)*time.Hour), time.Second, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	msg := captureDigest(t, db, now)
+	if strings.Contains(msg, "任务失败") {
+		t.Fatalf("health_sweep probe failure reported as a job failure:\n%s", msg)
+	}
+	if !strings.Contains(msg, "近24小时任务: 2 次全部成功") {
+		t.Fatalf("digest should count only the real job:\n%s", msg)
+	}
+	if strings.Contains(msg, "health_sweep") {
+		t.Fatalf("skipped job name leaked into the digest:\n%s", msg)
+	}
+}
+
 // With no job history at all (fresh install, or a window with no runs) the digest
 // must stay quiet rather than print a bare "0 次".
 func TestDailySummaryOmitsJobLineWithoutRuns(t *testing.T) {

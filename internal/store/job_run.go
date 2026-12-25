@@ -194,11 +194,30 @@ type JobHealth struct {
 // invisible until the night the backup is actually needed. Canceled runs are
 // counted separately on purpose: a cancellation is a deploy/shutdown artifact,
 // not a job defect (that is exactly why RecordJobRun records it as "canceled").
-func (s *DB) JobRunHealth(since time.Time, topFailed int) (JobHealth, error) {
+// skip drops job names whose "failed" status is not a task defect — health_sweep
+// marks a run failed whenever most probed channels are down ("2 of 3 probes
+// failed") even though the sweep itself ran fine, and the digest already reports
+// those channels in its own health line, so counting them here would announce a
+// job failure while the same message says a channel is down.
+func (s *DB) JobRunHealth(since time.Time, topFailed int, skip ...string) (JobHealth, error) {
 	var h JobHealth
+	where := "julianday(started_at) >= julianday(?)"
+	whereArgs := []any{sqliteUTC(since)}
+	names := make([]string, 0, len(skip))
+	for _, name := range skip {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		where += " AND job NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(names)), ",") + ")"
+		for _, name := range names {
+			whereArgs = append(whereArgs, name)
+		}
+	}
 	rows, err := s.Query(
-		`SELECT status, COUNT(*) FROM job_runs WHERE julianday(started_at) >= julianday(?) GROUP BY status`,
-		sqliteUTC(since),
+		`SELECT status, COUNT(*) FROM job_runs WHERE `+where+` GROUP BY status`,
+		whereArgs...,
 	)
 	if err != nil {
 		return h, fmt.Errorf("job run health: %w", err)
@@ -236,9 +255,9 @@ func (s *DB) JobRunHealth(since time.Time, topFailed int) (JobHealth, error) {
 	}
 	rows, err = s.Query(
 		`SELECT job, COUNT(*), COALESCE(MAX(started_at), '')
-		 FROM job_runs WHERE status = 'failed' AND julianday(started_at) >= julianday(?)
+		 FROM job_runs WHERE status = 'failed' AND `+where+`
 		 GROUP BY job ORDER BY COUNT(*) DESC, job LIMIT ?`,
-		sqliteUTC(since), topFailed,
+		append(whereArgs[:len(whereArgs):len(whereArgs)], topFailed)...,
 	)
 	if err != nil {
 		return h, fmt.Errorf("job run health failures: %w", err)

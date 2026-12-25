@@ -573,7 +573,11 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 	// history is a tab nobody opens daily. Omitted on a clean day (a "0 次失败"
 	// line every day is noise), but the successful count still prints so an
 	// operator can tell "nothing failed" apart from "nothing ran at all".
-	if health, err := db.JobRunHealth(since, 3); err != nil {
+	// health_sweep is excluded: it marks a run failed whenever most probed
+	// channels are down, which is a channel alert (already the 不健康 line above)
+	// rather than a defect in the gateway's own scheduled work. Counting it here
+	// would contradict the health line in the same message.
+	if health, err := db.JobRunHealth(since, 3, "health_sweep"); err != nil {
 		log.Printf("alert: daily summary job health: %v", err)
 	} else if health.Failed > 0 {
 		line := fmt.Sprintf("近24小时任务失败 %d 次", health.Failed)
