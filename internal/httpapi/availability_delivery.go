@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -245,20 +246,65 @@ var streamInterruptedAnthropicFrame = []byte("event: error\n" +
 var streamInterruptedResponsesFrame = []byte("event: error\n" +
 	`data: {"type":"error","code":"stream_interrupted","message":"upstream stream ended before completion","param":null}` + "\n\n")
 
+// streamInterruptedMessage renders the interruption reason shown to the
+// client. The server-side correlation id is appended because the frame body is
+// the only part of a broken stream the end user ever sees: a chat UI that has
+// no access to response headers can still quote "request_id=..." back, and one
+// proxy_logs lookup then yields the channel, upstream model, attempt and
+// captured bodies for exactly that request. Without it a "the answer cut off
+// again" report can only be matched by timestamp and model.
+const interruptionMessage = "upstream stream ended before completion"
+
+func streamInterruptedMessage(requestID string) string {
+	id := auditRequestID(requestID)
+	if id == "" {
+		return interruptionMessage
+	}
+	return interruptionMessage + " (request_id=" + id + ")"
+}
+
+// quoteJSONString quotes a value for the hand-assembled JSON frames below. The
+// ids are ASCII-clean (boundRequestID rejects anything else before chi mints or
+// accepts one), but the frames are text literals, so quote them properly.
+func quoteJSONString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	return string(b)
+}
+
 // streamInterruptedFrame picks the interruption notice that matches the
 // client's wire protocol. Translated paths already emit their own protocol
 // failure event, so this only matters for pass-through streams (Anthropic
 // upstream on /v1/messages, Responses upstream on /v1/responses) and the
 // default OpenAI chat/completions surface.
-func streamInterruptedFrame(req proxy.Request) []byte {
+//
+// With an empty correlation id the pre-rendered payloads above are reused, so
+// the common no-header case costs no allocation.
+func streamInterruptedFrame(req proxy.Request, requestID string) []byte {
+	id := auditRequestID(requestID)
+	if id == "" {
+		switch {
+		case req.DownstreamProtocol == "anthropic":
+			return streamInterruptedAnthropicFrame
+		case req.OpenAIPath == "responses":
+			return streamInterruptedResponsesFrame
+		default:
+			return streamInterruptedSSEFrame
+		}
+	}
+	msg := quoteJSONString(interruptionMessage + " (request_id=" + id + ")")
+	var body string
 	switch {
 	case req.DownstreamProtocol == "anthropic":
-		return streamInterruptedAnthropicFrame
+		body = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":" + msg + "}}\n\n"
 	case req.OpenAIPath == "responses":
-		return streamInterruptedResponsesFrame
+		body = "event: error\ndata: {\"type\":\"error\",\"code\":\"stream_interrupted\",\"message\":" + msg + ",\"param\":null}\n\n"
 	default:
-		return streamInterruptedSSEFrame
+		body = "data: {\"error\":{\"message\":" + msg + ",\"type\":\"server_error\",\"code\":\"stream_interrupted\",\"status\":502,\"param\":null}}\n\n"
 	}
+	return []byte(body)
 }
 
 // Record final delivery separately from attempts: a recovered failover is one
@@ -471,7 +517,7 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 		tracked.writeErr == nil && (ctx == nil || ctx.Err() == nil) &&
 		(result == nil || !result.StreamAnomaly) {
 		injectedInterrupted = true
-		_, _ = tracked.Write(streamInterruptedFrame(req))
+		_, _ = tracked.Write(streamInterruptedFrame(req, req.RequestID))
 	}
 	return
 }

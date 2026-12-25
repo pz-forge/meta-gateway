@@ -43,8 +43,13 @@ func TestTruncatedSSEWithoutTerminalIsFailedWithErrorFrame(t *testing.T) {
 		&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(partial))}, true, nil, nil, nil)
 
 	body := rec.Body.String()
-	if body != partial+string(streamInterruptedSSEFrame) {
+	req := proxy.Request{RequestID: reqID, Model: "alias", OpenAIPath: "chat/completions"}
+	if body != partial+string(streamInterruptedFrame(req, reqID)) {
 		t.Fatalf("body = %q, want partial + error frame", body)
+	}
+	hint := " (request_id=" + reqID + ")"
+	if !strings.Contains(body, hint) {
+		t.Fatalf("stream error frame missing correlation hint %q: %q", hint, body)
 	}
 	if !strings.Contains(body, `"code":"stream_interrupted"`) {
 		t.Fatalf("stream error frame missing: %q", body)

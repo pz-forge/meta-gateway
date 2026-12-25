@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 283 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 284 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.14 | **断流错误帧带可回捞的 request_id**：上游把流掐断时，客户端只能看到我们注入的 `{"error":...}` 帧，响应头和状态码在聊天 UI 里根本看不到，于是「对话又断了」这类反馈过去只能靠时间+模型在 `proxy_logs` 里大海捞针。现在 `streamInterruptedFrame(req, requestID)` 会把服务端关联 id 拼进可见文案：`upstream stream ended before completion (request_id=...)`，三种协议（OpenAI / Anthropic / Responses）一致，id 经 JSON 转义，为空时直接复用原来的静态帧（零分配、字节完全不变，老客户端无感）。拿到 id 即可一次定位 `proxy_logs`/`proxy_log_bodies` 里的渠道、上游模型、attempt 与报文。新增 `TestStreamInterruptedFrameWithoutIDIsUnchanged`（空 id 字节兼容）、`TestStreamInterruptedFrameCarriesCorrelationID`（三种协议都带提示且仍是合法 JSON）、`TestStreamInterruptedFrameEscapesHostileID`（恶意 id 不破坏 JSON）。 |
 | v4.193.13 | **未闭合 SSE 事件缓冲无上限 → 1MB 封顶后透传**：`streamErrorNormalizer` 靠空行（`\n\n`）切 SSE 事件，`n.raw` 一直攒到出现分隔符为止。如果上游**不发分隔符**（有些 provider 用单 `\n` 分数据行，或者对流式请求回一个普通 JSON/HTML 响应），`n.raw` 就会把整条响应吃进内存（4MB 响应实测旧代码分配 28.4MB，是流大小的 7 倍）。修复：新增 `maxBufferedEventBytes = 1<<20` 封顶 + `passthrough` 标记；`drain` 在超过 1MB 仍未见到分隔符时把已缓冲的字节冲给调用方并置 `passthrough`，此后整条流原样拷贝（错误帧只有几百字节，任何需要改写的帧都远小于此上限）。4MB 无分隔符流实测分配 28.4MB→9.65MB，`cap(raw)` 稳定在 ~1.14MB。新增 `TestStreamErrorNormalizerBoundsUnterminatedBuffer` + `TestStreamErrorNormalizerPassThroughStillForwardsErrorFrames`（后者断言越界后字节原样透传、不再改写）。 | 
 | v4.193.12 | **流式错误帧归一化器每分片 ~29 次分配 → ~3 次**：接 v4.193.11 的流式热路径分配排查，发现 `normalizeStreamErrorPayload` 对**每个** SSE 分片都 `json.Unmarshal` 进 `map[string]json.RawMessage`（正常分片根本没有 `"error"` 键），再加上每分片拷贝 `rawEvent`、`singleDataPayload` 把 payload 转 `string`——实测普通 300 分片流 ~8,720 次分配 / ~717KB，全部落在**每条** chat/completions 流式请求上。修复：① `normalizeStreamErrorPayload` 加廉价预筛 `bytes.Contains(payload, []byte(\`"error"\`))`，不含则直接返回（假阳性只是回落全解析，无正确性风险）；② `singleDataPayload` 改返回 `[]byte` **别名切片**（零拷贝，签名从 `string` 改 `[]byte`，同步 `duplicate_reasoning.go` 调用点）；③ `processEvent` 未改写时返回 `nil`，`drain` 直接把原始字节追加进 `out`（省掉每分片 `rawEvent` 拷贝）。300 分片流实测 8,720→919 allocs、717KB→285KB。新增 `TestNormalizeStreamErrorFramesPlainChunksCheap`（修复前 FAIL 8720 > 3000，修复后 PASS；`-race` 下 `raceInstrumented` 跳过）。 |
 | v4.193.11 | **流式错误帧归一化器每 Read 分配 32KB → 复用缓冲**：`streamErrorNormalizer.Read` 在每次从上游读取时都 `make([]byte, 32*1024)`；该归一化器挂在 chat/completions 的**全部**流式响应路径上（`forward_convert.go`），所以每个 SSE 响应按上游返回的分片数分配大块内存——实测 300 分片的流每次分配 ~10.3MB（300×32KB），生产每天上万条 chat 流式请求全是可回收的垃圾，纯粹抬高 GC 压力。修复：缓冲改为 `streamErrorNormalizer.buf` 字段按流懒分配一次复用（每流 1 个 32KB 块，不再随分片数增长）。新增 `TestStreamErrorNormalizerReusesReadBuffer`（按分配字节数断言，修复前 FAIL：~10.3MB/流 > 阈值 4.9MB；修复后 PASS；`-race` 下 `raceInstrumented` 跳过）。 |

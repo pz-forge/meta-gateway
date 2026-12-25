@@ -33,31 +33,28 @@ func TestTruncatedSSEErrorFrameMatchesClientProtocol(t *testing.T) {
 		name    string
 		req     proxy.Request
 		partial string
-		want    []byte
 	}{
 		{
 			name:    "anthropic messages pass-through",
 			req:     proxy.Request{RequestID: "trunc-anthropic", Model: "alias", OpenAIPath: "messages", DownstreamProtocol: "anthropic"},
 			partial: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
-			want:    streamInterruptedAnthropicFrame,
 		},
 		{
 			name:    "responses pass-through",
 			req:     proxy.Request{RequestID: "trunc-responses", Model: "alias", OpenAIPath: "responses"},
 			partial: "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
-			want:    streamInterruptedResponsesFrame,
 		},
 		{
 			name:    "openai chat unchanged",
 			req:     proxy.Request{RequestID: "trunc-chat", Model: "alias", OpenAIPath: "chat/completions"},
 			partial: "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
-			want:    streamInterruptedSSEFrame,
 		},
 	}
 
 	handler := &RelayHandler{db: db}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			want := streamInterruptedFrame(tc.req, tc.req.RequestID)
 			logID, err := db.ProxyLog.Insert(&domain.ProxyLog{RequestID: tc.req.RequestID, ChannelID: 8, MemberID: 9, RouteID: routeID, Model: "alias", UpstreamModel: "real", Status: 200, Stream: true})
 			if err != nil {
 				t.Fatal(err)
@@ -69,10 +66,13 @@ func TestTruncatedSSEErrorFrameMatchesClientProtocol(t *testing.T) {
 				&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.partial))}, true, nil, nil, nil)
 
 			body := rec.Body.String()
-			if body != tc.partial+string(tc.want) {
-				t.Fatalf("body = %q, want partial + %q", body, tc.want)
+			if body != tc.partial+string(want) {
+				t.Fatalf("body = %q, want partial + %q", body, want)
 			}
-			if strings.Contains(body, string(streamInterruptedSSEFrame)) && string(tc.want) != string(streamInterruptedSSEFrame) {
+			if !strings.Contains(body, `request_id=\"`+tc.req.RequestID+`\"`) && !strings.Contains(body, "request_id="+tc.req.RequestID) {
+				t.Fatalf("interruption frame lost the correlation id: %q", body)
+			}
+			if strings.Contains(body, string(streamInterruptedSSEFrame)) && !strings.Contains(string(want), string(streamInterruptedSSEFrame)) {
 				t.Fatalf("OpenAI frame appended to non-OpenAI client: %q", body)
 			}
 			var outcome string
