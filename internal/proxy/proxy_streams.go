@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -344,11 +345,27 @@ func usageHasAnyCount(usage map[string]any) bool {
 	return false
 }
 
+// aggregateChoice accumulates one non-stream choice out of its delta series.
+type aggregateChoice struct {
+	role           string
+	content        strings.Builder
+	reasoning      strings.Builder
+	reasoningAlias strings.Builder
+	refusal        strings.Builder
+	toolCalls      []map[string]any
+	toolSlots      map[int]int
+	finishReason   any
+}
+
 // aggregateChatStream drains an OpenAI-shaped SSE stream and rebuilds the
 // equivalent non-streaming chat.completion JSON: delta fragments merge in
 // order (content, reasoning, tool-call arguments by index), the last
 // non-null finish_reason and usage frame win. Used by channels whose policy
 // forces a streaming upstream for non-streaming clients.
+//
+// Choices are accumulated per upstream choice index. A stream answering n > 1
+// carries one delta series per choice, and folding them into a single message
+// used to interleave their text and glue their tool-call arguments together.
 func aggregateChatStream(body io.Reader) ([]byte, error) {
 	// Bounded like every other replayed body in the relay: a forced upstream
 	// stream is buffered whole, so an endless one must not grow unbounded.
@@ -357,18 +374,7 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	completion := map[string]any{}
-	message := map[string]any{}
-	content := strings.Builder{}
-	reasoning := strings.Builder{}
-	reasoningAlias := strings.Builder{}
-	refusal := strings.Builder{}
-	var toolCalls []map[string]any
-	// toolSlots maps the upstream tool-call index to the slot currently being
-	// filled. Some upstreams reuse one index (often 0, or omit it) for every
-	// parallel call and identify calls only by id; concatenating by index alone
-	// would glue every call's arguments onto the first one.
-	toolSlots := map[int]int{}
-	finishReason := any(nil)
+	choices := map[int]*aggregateChoice{}
 	var usage map[string]any
 	for _, frame := range bytes.Split(normalizeSSEFrames(raw), []byte("\n\n")) {
 		for _, line := range bytes.Split(frame, []byte("\n")) {
@@ -385,6 +391,7 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 				Created any    `json:"created"`
 				Model   string `json:"model"`
 				Choices []struct {
+					Index int `json:"index"`
 					Delta struct {
 						Role             string `json:"role"`
 						Content          string `json:"content"`
@@ -401,15 +408,10 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 							} `json:"function"`
 						} `json:"tool_calls"`
 					} `json:"delta"`
-					FinishReason any            `json:"finish_reason"`
-					FinishRsnStr string         `json:"-"`
-					Usage        map[string]any `json:"-"`
-					Raw          map[string]any `json:"-"`
+					FinishReason any `json:"finish_reason"`
 				} `json:"choices"`
 				Usage map[string]any `json:"usage"`
 			}
-			// Tool-call merging needs the raw map; decode twice, it is cheap
-			// relative to the relay itself.
 			if err := json.Unmarshal(payload, &chunk); err != nil {
 				continue
 			}
@@ -431,23 +433,28 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 				}
 			}
 			for _, choice := range chunk.Choices {
-				if choice.Delta.Role != "" {
-					message["role"] = choice.Delta.Role
+				index := choice.Index
+				if index < 0 {
+					// A negative choice index is upstream misbehaviour; fold the
+					// delta into choice 0 instead of dropping its text.
+					index = 0
 				}
-				content.WriteString(choice.Delta.Content)
-				reasoning.WriteString(choice.Delta.ReasoningContent)
-				reasoningAlias.WriteString(choice.Delta.Reasoning)
-				refusal.WriteString(choice.Delta.Refusal)
+				acc := choices[index]
+				if acc == nil {
+					acc = &aggregateChoice{toolSlots: map[int]int{}}
+					choices[index] = acc
+				}
+				if choice.Delta.Role != "" {
+					acc.role = choice.Delta.Role
+				}
+				acc.content.WriteString(choice.Delta.Content)
+				acc.reasoning.WriteString(choice.Delta.ReasoningContent)
+				acc.reasoningAlias.WriteString(choice.Delta.Reasoning)
+				acc.refusal.WriteString(choice.Delta.Refusal)
 				for _, call := range choice.Delta.ToolCalls {
-					// A negative index is not a valid slot: the upstream is
-					// misbehaving (or hostile). Skip the fragment rather than
-					// indexing out of range and failing the whole relay.
-					if call.Index < 0 {
-						continue
-					}
-					slotIdx, ok := toolSlots[call.Index]
+					slotIdx, ok := acc.toolSlots[call.Index]
 					if ok {
-						slot := toolCalls[slotIdx]
+						slot := acc.toolCalls[slotIdx]
 						curID, _ := slot["id"].(string)
 						fn, _ := slot["function"].(map[string]any)
 						curName, _ := fn["name"].(string)
@@ -458,13 +465,15 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 						}
 					}
 					if !ok {
-						slotIdx = len(toolCalls)
-						toolCalls = append(toolCalls, map[string]any{
+						// A negative or reused index is not a valid slot:
+						// start a fresh slot rather than indexing out of range.
+						slotIdx = len(acc.toolCalls)
+						acc.toolCalls = append(acc.toolCalls, map[string]any{
 							"index": slotIdx, "id": "", "type": "", "function": map[string]any{"name": "", "arguments": ""},
 						})
-						toolSlots[call.Index] = slotIdx
+						acc.toolSlots[call.Index] = slotIdx
 					}
-					slot := toolCalls[slotIdx]
+					slot := acc.toolCalls[slotIdx]
 					if call.ID != "" {
 						slot["id"] = call.ID
 					}
@@ -478,32 +487,49 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 					fn["arguments"] = fn["arguments"].(string) + call.Function.Arguments
 				}
 				if choice.FinishReason != nil {
-					finishReason = choice.FinishReason
+					acc.finishReason = choice.FinishReason
 				}
 			}
 		}
 	}
-	if role, _ := message["role"].(string); role == "" {
-		message["role"] = "assistant"
+	if len(choices) == 0 {
+		// Nothing parsed as a choice (e.g. a usage-only stream): keep emitting a
+		// single empty choice instead of an empty array.
+		choices[0] = &aggregateChoice{toolSlots: map[int]int{}}
 	}
-	message["content"] = content.String()
-	if refusal.Len() > 0 {
-		message["refusal"] = refusal.String()
-		if content.Len() == 0 {
-			message["content"] = nil
+	indexes := make([]int, 0, len(choices))
+	for index := range choices {
+		indexes = append(indexes, index)
+	}
+	sort.Ints(indexes)
+	outChoices := make([]any, 0, len(indexes))
+	for _, index := range indexes {
+		acc := choices[index]
+		message := map[string]any{}
+		role := acc.role
+		if role == "" {
+			role = "assistant"
 		}
+		message["role"] = role
+		message["content"] = acc.content.String()
+		if acc.refusal.Len() > 0 {
+			message["refusal"] = acc.refusal.String()
+			if acc.content.Len() == 0 {
+				message["content"] = nil
+			}
+		}
+		if acc.reasoning.Len() > 0 {
+			message["reasoning_content"] = acc.reasoning.String()
+		} else if acc.reasoningAlias.Len() > 0 {
+			message["reasoning_content"] = acc.reasoningAlias.String()
+		}
+		if acc.toolCalls != nil {
+			message["tool_calls"] = acc.toolCalls
+		}
+		outChoices = append(outChoices, map[string]any{"index": index, "message": message, "finish_reason": acc.finishReason})
 	}
-	if reasoning.Len() > 0 {
-		message["reasoning_content"] = reasoning.String()
-	} else if reasoningAlias.Len() > 0 {
-		message["reasoning_content"] = reasoningAlias.String()
-	}
-	if toolCalls != nil {
-		message["tool_calls"] = toolCalls
-	}
-	choiceOut := map[string]any{"index": 0, "message": message, "finish_reason": finishReason}
 	completion["object"] = "chat.completion"
-	completion["choices"] = []any{choiceOut}
+	completion["choices"] = outChoices
 	if usage != nil {
 		completion["usage"] = usage
 	}
