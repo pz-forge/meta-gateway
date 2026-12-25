@@ -129,6 +129,18 @@ const duplicateReasoningHoldLimit = 256 << 10
 // pendingFinishReason stands for a missing finish_reason at end of stream.
 const pendingFinishReason = ""
 
+// eventHasData reports whether an event carries a data line, i.e. whether it can
+// change what the client sees. Pure comment/heartbeat events ("… : ping") cannot,
+// so the guard keeps working through them instead of giving up.
+func eventHasData(event []byte) bool {
+	for _, line := range bytes.Split(event, []byte("\n")) {
+		if bytes.HasPrefix(bytes.TrimLeft(line, " \t"), []byte("data:")) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *duplicateReasoningGuard) drain(final bool) {
 	for {
 		idx, sepLen := sseEventBoundary(g.raw)
@@ -182,6 +194,14 @@ func (g *duplicateReasoningGuard) processEvent(event, sep []byte) {
 	}
 	payload, ok := singleDataPayload(event)
 	if !ok {
+		if len(g.held) > 0 && eventHasData(event) {
+			// An event the guard cannot interpret, arriving while it still holds
+			// frames: stop intercepting and release what it has. Emitting this
+			// event first would put it ahead of held answer text, and the bytes
+			// would no longer match the upstream order byte for byte.
+			g.disabled = true
+			g.flushHeld()
+		}
 		g.emit(rawEvent)
 		return
 	}

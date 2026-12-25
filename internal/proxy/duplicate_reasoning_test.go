@@ -158,6 +158,57 @@ func TestDuplicateReasoningGuardKeepsUsageChunkAfterHeldContent(t *testing.T) {
 	}
 }
 
+// An event the guard cannot interpret, arriving while it still holds frames, must
+// release the held frames first: emitting it ahead of the answer text would break
+// the byte-for-byte ordering the relay promises.
+func TestDuplicateReasoningGuardReleasesOnUninterpretableEvent(t *testing.T) {
+	reasoning := strings.Repeat("r", 500)
+	frames := []string{
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning[:400]}, nil),
+		"event: vendor\n data: not-json-at-all\n\n",
+		dsmlChunk(t, map[string]any{}, "stop"),
+		"data: [DONE]\n\n",
+	}
+	sse := dupGuardStream(t, frames...)
+
+	anomalies := 0
+	g := newDuplicateReasoningGuard(io.NopCloser(strings.NewReader(sse)), func() { anomalies++ })
+	out, err := io.ReadAll(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 0 {
+		t.Fatalf("anomaly callbacks = %d, want 0", anomalies)
+	}
+	if string(out) != sse {
+		t.Fatalf("uninterpretable event reordered the stream: got %d bytes want %d", len(out), len(sse))
+	}
+}
+
+// A comment/heartbeat event carries nothing a client can see, so it must not make
+// the guard give up: the duplicate detection still has to fire afterwards.
+func TestDuplicateReasoningGuardSurvivesHeartbeatComment(t *testing.T) {
+	reasoning := strings.Repeat("h", 400)
+	frames := []string{
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning}, nil),
+		": keep-alive\n\n",
+		dsmlChunk(t, map[string]any{}, "stop"),
+		"data: [DONE]\n\n",
+	}
+	sse := dupGuardStream(t, frames...)
+
+	anomalies := 0
+	g := newDuplicateReasoningGuard(io.NopCloser(strings.NewReader(sse)), func() { anomalies++ })
+	if _, err := io.ReadAll(g); err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 1 {
+		t.Fatalf("anomaly callbacks = %d, want 1 (a heartbeat must not disarm the guard)", anomalies)
+	}
+}
+
 func TestDuplicateReasoningGuardKeepsToolCallTurn(t *testing.T) {
 	sse := dupGuardStream(t,
 		dsmlChunk(t, map[string]any{"reasoning_content": "Edit the file."}, nil),
