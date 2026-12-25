@@ -359,7 +359,7 @@ func (n *Notifier) deliverWebhook(ctx context.Context, legacyURL, alertURL strin
 		log.Printf("alert: webhook %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
-	defer resp.Body.Close()
+	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: webhook %s: HTTP %d: %s", title, resp.StatusCode, body)
@@ -384,7 +384,7 @@ func (n *Notifier) deliverBark(ctx context.Context, barkURL, title, message stri
 		log.Printf("alert: bark %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
-	defer resp.Body.Close()
+	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: bark %s: HTTP %d: %s", title, resp.StatusCode, body)
@@ -412,7 +412,7 @@ func (n *Notifier) deliverServerChan(ctx context.Context, key, title, message st
 		log.Printf("alert: serverchan %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
-	defer resp.Body.Close()
+	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: serverchan %s: HTTP %d: %s", title, resp.StatusCode, body)
@@ -441,7 +441,7 @@ func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title,
 		log.Printf("alert: telegram %s: %v", title, err)
 		return retryableDeliveryError{err}
 	}
-	defer resp.Body.Close()
+	defer drainResponseBody(resp)
 	if resp.StatusCode >= 300 {
 		body := errBody(resp)
 		log.Printf("alert: telegram %s: HTTP %d: %s", title, resp.StatusCode, body)
@@ -461,6 +461,28 @@ func (n *Notifier) deliverTelegram(ctx context.Context, botToken, chatID, title,
 func errBody(resp *http.Response) string {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 	return strings.TrimSpace(string(body))
+}
+
+// maxAlertDrainBytes caps how much of a (successful) delivery response body we
+// read just to let the transport recycle the connection. Alert endpoints answer
+// with a tiny ack; the cap only guards against a misbehaving/huge body.
+const maxAlertDrainBytes = 64 << 10
+
+// drainResponseBody reads and discards a bounded remainder of the response body
+// before closing it. Go's HTTP transport only returns a keep-alive connection to
+// the idle pool once the body has been read to EOF; closing without draining
+// forces the connection to be torn down. The alert path used to close every
+// response without draining, so each alert (and each retry) opened a fresh
+// TCP+TLS connection and left a socket in TIME_WAIT. Alerts burst precisely
+// during an outage — many channels failing at once — so that churn lands exactly
+// when the box is already under stress. Draining lets consecutive deliveries to
+// the same endpoint reuse one connection instead.
+func drainResponseBody(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAlertDrainBytes))
+	_ = resp.Body.Close()
 }
 
 // smtpDialTimeout bounds the TCP connect; smtpSessionTimeout bounds the whole
@@ -586,7 +608,7 @@ func (n *Notifier) Notify(ctx context.Context, kind Kind, channelID int64, chann
 			log.Printf("webhook: deliver %s channel=%d: %v", kind, channelID, err)
 			return
 		}
-		defer resp.Body.Close()
+		defer drainResponseBody(resp)
 		if resp.StatusCode >= 300 {
 			log.Printf("webhook: deliver %s channel=%d: status %d", kind, channelID, resp.StatusCode)
 			return

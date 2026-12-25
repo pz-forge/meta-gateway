@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 273 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 274 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.4 | **告警投递不再每次新建 TCP 连接（复用 keep-alive）**：`internal/webhook` 四个投递函数（webhook / bark / serverchan / telegram）和旧版 `Notify` 路径都是 `defer resp.Body.Close()` 却从不读响应体——成功响应只 `Close` 不 drain。Go 的 `http.Transport` 只有把 body 读到 EOF 才会把连接放回 idle 池，否则直接拆连接，所以每发一条告警（以及每次重试）都重新做一遍 TCP+TLS 握手并留下一个 TIME_WAIT socket。告警恰恰在故障时成批触发（多个渠道同时失败），socket churn 正好落在机器已经吃紧的时刻。新增 `drainResponseBody`：读完（`io.LimitReader` 上限 64KB 防止异常大 body）再 `Close`，让连续投递到同一 endpoint 复用一条连接。新增 `TestAlertDeliveryReusesKeepAliveConnection`：`httptest` 计 `StateNew` 连接数，修复前 3 次投递 → 3 条新连接，修复后 → 1 条。 |
 | v4.193.3 | **繁體中文上游的「模型级不可用」错误未识别，误按整渠道故障处理**：`isModelScopedUnavailable` 的标记词只有简体中文与英文，命中不到 zh-TW new-api 中转（生产 channel 24「靴貓公益站」）返回的 `這個模型的上游暫時無法使用（已試過其他渠道），請稍後再試或換一個模型`。于是同一类「某模型上游暂不可用」的错误：①`error_brief` 记成通用的 `stream_error_frame` 而非 `model_not_found`，TopFailBriefs 分裂；②落入渠道级分支——冷却整条 member（该渠道其它健康模型也被泊车）并累加渠道连续失败计数（有被自动禁用风险），而其实只是单个模型临时缺口。现在补齐繁體标记词（`模型的上游暫時無法使用`、`無可用渠道`/`沒有可用渠道`/`暫無可用的渠道`、`無可用上游`/`無可用節點`、`已試過其他渠道`），并把分组/模型启发式扩为同时匹配 `當前分組`/`對於模型`；渠道级过载（`伺服器忙碌中（CPU 98%）`）仍按整渠道处理不变。新增 `TestStreamErrorFrameTraditionalChineseModelScopedCoolsOnlyThatModel` 及 `TestModelScopedFailureDetectionAndCooldown` 繁體/负例用例。 |
 | v4.193.2 | **日维护 sweep 的启动判定改为看已持久化的上次运行时间**：`BalanceSweeper.Start()` 原本只有 `BalanceHistory(2)` 为空时才会在启动 30 秒后立刻跑一次，否则等 24 小时 ticker；ticker 每次进程重启都重置。本机按自更新节奏每 25–40 分钟就重启一次（生产 `job_runs` 里 179 次 `balance_sweep` 全是启动触发的），一旦 `balance_history` 有了数据（或历史查询报错），启动会跳过、ticker 又永远等不到 → 余额快照与全部保留期清理（`proxy_logs`/probe 等）静默停摆。现在 `sweepDueAt`：历史为空仍启动即跑（保留首启 bootstrap）；否则看 `LatestJobRun("balance_sweep")`，缺失、时间戳不可解析或距上次 ≥24h 就跑，近期跑过才跳过。新增 `TestBalanceSweeperSweepDueAt`（空历史、近期运行、缺记录、差 1 秒、恰好 24h、历史查询报错回退、坏时间戳）。 |
 | v4.193.1 | **上游分组容量饱和 429 按渠道级限流处理**：不带数字等待窗口的容量拒绝（生产 channel 38 的 `model_capacity_exceeded The upstream capacity for the current group is saturated.`、new-api 的 `api_limit` + 「当前分组上游负载已饱和，请稍后再试」）此前只能被 `retryHintFromText` 当作普通 429，只冷却命中的 member，failover 会继续打同一饱和分组下的兄弟 member、下一请求还会再挑同渠道。现在 `isCapacitySaturationError` 识别 `model_capacity_exceeded`、`capacity for the current group is saturated`、「当前分组上游负载已饱和」「分组上游负载已饱和」，走 `rateLimitedChannel` 渠道级冷却并跳过兄弟 member，不计连续失败、不自动禁用；普通 429（`Too Many Requests`、账号额度、模型过载等）口径不变。新增 `TestIsCapacitySaturationError`（10 用例）与 `TestCapacitySaturationCoolsWholeChannelAndSkipsSiblings`（生产英文 + new-api 中文两种 payload）。 |
