@@ -28,6 +28,7 @@ type streamErrorNormalizer struct {
 	src     io.ReadCloser
 	raw     []byte // bytes read from src that are not yet a complete SSE event
 	out     []byte // processed bytes ready for the caller
+	buf     []byte // reusable read buffer; allocated once per stream, not per Read
 	eof     bool
 	readErr error
 }
@@ -46,10 +47,12 @@ func (n *streamErrorNormalizer) Read(p []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		buf := make([]byte, 32*1024)
-		k, err := n.src.Read(buf)
+		if n.buf == nil {
+			n.buf = make([]byte, 32*1024)
+		}
+		k, err := n.src.Read(n.buf)
 		if k > 0 {
-			n.raw = append(n.raw, buf[:k]...)
+			n.raw = append(n.raw, n.buf[:k]...)
 			n.drain(false)
 		}
 		if err != nil {

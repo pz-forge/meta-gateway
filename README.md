@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 280 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 281 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.11 | **流式错误帧归一化器每 Read 分配 32KB → 复用缓冲**：`streamErrorNormalizer.Read` 在每次从上游读取时都 `make([]byte, 32*1024)`；该归一化器挂在 chat/completions 的**全部**流式响应路径上（`forward_convert.go`），所以每个 SSE 响应按上游返回的分片数分配大块内存——实测 300 分片的流每次分配 ~10.3MB（300×32KB），生产每天上万条 chat 流式请求全是可回收的垃圾，纯粹抬高 GC 压力。修复：缓冲改为 `streamErrorNormalizer.buf` 字段按流懒分配一次复用（每流 1 个 32KB 块，不再随分片数增长）。新增 `TestStreamErrorNormalizerReusesReadBuffer`（按分配字节数断言，修复前 FAIL：~10.3MB/流 > 阈值 4.9MB；修复后 PASS；`-race` 下 `raceInstrumented` 跳过）。 |
 | v4.193.10 | **请求/响应体落库前脱敏**：`proxy_log_bodies` 存的是转发前后的**原始**请求/响应体，客户端写进 payload 的任何凭据（Authorization 头被折进上游 envelope、聊天文本里贴的 bot token、tool call 里的 `api_key` 字段）都会原文入库，并被复制到每一份 SQLite 备份——此前生产库中就真实残留过含 Telegram bot token 的请求体。修复：新增 `internal/httpapi/body_redact.go`，`recordCapturedBody` 在落库前对请求体与响应体先过 `redactCapturedBody()`，遮蔽 `Bearer <token>`、`sk-…`、`"api_key"/"auth_token"/"password"/"bot_token"…":"…"` 等 JSON 字段、URL query 里的 `?token=`/`&access_token=`、以及裸写的 Telegram bot token（`<digits>:<base64ish>`）；先用 `looksSensitive` 廉价预筛，干净体（绝大多数模型响应）不走正则、零改动。新增 `TestRedactCapturedBody`（7 例，含 bot token / sk- / Bearer / query / JSON 字段 / 干净体不误伤）。 |
 | v4.193.9 | **无参数工具调用的流式 arguments 补成 `{}`**：Anthropic 上游的 `tool_use` 块若不带 `input`（无参工具调用，Anthropic 表示为 `{}`），则不会发送任何 `input_json_delta`；原来的流式转换只在 `content_block_delta` 里写 `arguments`，于是这类工具调用在 OpenAI 侧留下 `arguments=""`（空串）——不是合法 JSON，客户端 `json.Unmarshal(arguments)` 会在一个完全合法的无参调用上直接报错。修复：`AnthropicToOpenAIStream` 新增 `toolArgSeen` 记录，`onContentBlockStop` 对「已注册但从未有过参数字节」的工具索引补发一个 `{"arguments":"{}"}` chunk（`content_block_start` 携带完整 `input` 的情况已在 start 时标记，不会重复补发）。新增 `TestAnthropicToOpenAIStreamNoArgToolSendsEmptyObject`（修复前 FAIL：输出无 `"arguments":"{}"`）。 |
 | v4.193.8 | **测试修复（无行为变更）**：`v4.193.7` 的 `TestCopySSEWithKeepaliveReusesBuffers` 在 CI 的 `-race` 步骤失败——不是数据竞争，而是 `-race` 插桩抬高分配计数（111 > 阈值 50；非 race 下是 8）。新增 `//go:build race` 开关 `raceInstrumented`（`raceflag_on_test.go` / `raceflag_off_test.go`），race 构建跳过该分配断言，非 race 构建仍严格校验。`v4.193.7` 因 CI 红未部署，由本版取代。 |
