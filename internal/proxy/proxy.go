@@ -62,6 +62,13 @@ var (
 	// it reached an upstream. It is a deliberate local decision, not an
 	// upstream fault: the request must not fail over to another channel.
 	ErrPluginRejected = errors.New("proxy: request rejected by plugin")
+	// ErrStreamTruncated marks a forced upstream stream that ended before the
+	// generation finished: no finish_reason and no [DONE], or an error frame
+	// while the answer was still being written. A non-streaming client is owed
+	// a whole completion, so handing back the partial aggregation as a 200
+	// silently truncates the answer (and bills the partial turn as if it were
+	// complete). It is a retryable, member-scoped upstream fault instead.
+	ErrStreamTruncated = errors.New("proxy: upstream stream ended before the answer finished")
 )
 
 type Selector interface {

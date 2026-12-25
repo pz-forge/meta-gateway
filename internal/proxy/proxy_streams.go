@@ -376,6 +376,13 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 	completion := map[string]any{}
 	choices := map[int]*aggregateChoice{}
 	var usage map[string]any
+	// sawDone/sawFinishReason decide whether the upstream actually finished the
+	// generation. An error frame below the finish_reason is an abort, not a
+	// keepalive: the buffered text is only part of the answer.
+	sawDone := false
+	sawFinishReason := false
+	abort := streamErrorFrame{}
+	sawAbort := false
 	for _, frame := range bytes.Split(normalizeSSEFrames(raw), []byte("\n\n")) {
 		for _, line := range bytes.Split(frame, []byte("\n")) {
 			trimmed := bytes.TrimSpace(line)
@@ -383,13 +390,18 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 				continue
 			}
 			payload := bytes.TrimSpace(trimmed[len("data:"):])
-			if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+			if len(payload) == 0 {
+				continue
+			}
+			if bytes.Equal(payload, donePayload) {
+				sawDone = true
 				continue
 			}
 			var chunk struct {
-				ID      string `json:"id"`
-				Created any    `json:"created"`
-				Model   string `json:"model"`
+				ID      string          `json:"id"`
+				Created any             `json:"created"`
+				Model   string          `json:"model"`
+				Error   json.RawMessage `json:"error"`
 				Choices []struct {
 					Index int `json:"index"`
 					Delta struct {
@@ -414,6 +426,12 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 			}
 			if err := json.Unmarshal(payload, &chunk); err != nil {
 				continue
+			}
+			if len(chunk.Error) > 0 && !isJSONNull(chunk.Error) && !sawAbort {
+				// Reuse the stream error-frame parser: it reads the object and
+				// the plain-string shape and defaults an unknown shape to 502.
+				abort = parseStreamErrorFrame(map[string]json.RawMessage{"error": chunk.Error}, chunk.Error)
+				sawAbort = true
 			}
 			if completion["id"] == nil && chunk.ID != "" {
 				completion["id"] = chunk.ID
@@ -488,9 +506,25 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 				}
 				if choice.FinishReason != nil {
 					acc.finishReason = choice.FinishReason
+					sawFinishReason = true
 				}
 			}
 		}
+	}
+	// An error frame before any finish_reason aborts the generation mid-answer,
+	// and a stream that stops without a finish_reason and without [DONE] was cut
+	// short by the upstream. Both leave only part of the answer in the buffer,
+	// so the caller has to fail over instead of handing a non-streaming client
+	// half a completion dressed up as a success.
+	if !sawFinishReason && !sawDone {
+		if sawAbort {
+			reason := abort.Message
+			if reason == "" {
+				reason = "upstream aborted the stream"
+			}
+			return nil, fmt.Errorf("%w: %s", ErrStreamTruncated, reason)
+		}
+		return nil, fmt.Errorf("%w: %d bytes without a finish_reason or [DONE]", ErrStreamTruncated, len(raw))
 	}
 	if len(choices) == 0 {
 		// Nothing parsed as a choice (e.g. a usage-only stream): keep emitting a

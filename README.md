@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 313 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 314 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.44 | **被截断的强制流式答案不再冒充成功**：上游按流式返回、网关聚合成非流式时，只要上游中途断流（连接被干净关闭、没有 `finish_reason` 也没有 `[DONE]`），或者中途塞进一帧 `{"error":...}`，`aggregateChatStream` 过去会把已到达的半截 `content` 原样拼成 `200` 返回，`finish_reason` 为 `null`——非流式客户端拿到的是**半句答案当整句**，既没有故障转移，又把这半轮当完整轮计费。本轮在聚合里跟踪 `[DONE]`、`finish_reason` 与顶层 `error` 帧：只有「既没 `finish_reason` 也没 `[DONE]`」才判为截断（照旧放行那些不发 `[DONE]` 的兼容上游），返回哨兵 `ErrStreamTruncated`，`classifyForChannel` 归为 `stream_interrupted`（可重试、成员级），交给既有故障转移换渠道；error 帧的原文会带进错误消息。新增 3 个单元测试（截断/中途 error 帧/只有 `finish_reason` 没有 `[DONE]` 仍算成功）+ 1 个端到端测试（high 渠道截断 → 自动转到 low 渠道拿到完整 `stop` 答案）；**去掉修复后三条测试全红**，其中端到端直接吐 `"finish_reason":null` 的半截 body。 |
 | v4.193.43 | **只吃流式的上游，非流式请求不再白烧三次重试后吃 400**：生产日志里 `{"code":11101,"msg":"Non-stream chat request is currently not supported"}` 的拒绝被当成「可重试」，于是同一个渠道换了 3 个成员（1956→1958→2219）继续撞同一面墙，最后一次的 400 直接丢给客户端——可这个渠道用流式明明能跑。本轮把这类拒绝变成「学到的能力」并当场补偿：① 分类为 `stream_only_channel` 时用 `markStreamOnlyChannel` 记住该渠道（30 分钟 TTL，`streamOnlyMu`/`streamOnlyChannels`，与既有 `nativeResponsesMiss` 同一套范式）；② 同一 attempt 内立刻用 `forceStreamRequestBody` 把请求体改成 `stream:true`（含 `stream_options.include_usage`）**在同一渠道/同一成员上重放一次**，并置 `aggregateUpstreamStream=true`，由既有聚合路径把流式答案还原成客户端要的非流式 body（`streamOnlyReplayed` 保证每次 attempt 只补一次）；③ `planAttempt` 里对已学到的渠道 + 非流式 chat 请求直接 `upstreamStream=true`/`aggregateUpstreamStream=true`，后续请求第一次尝试就走流式，不再先付一次 400。新增两个回归测试（首个请求 2 次上游调用、第 1 次非流式第 2 次带 `"stream":true`、聚合出 `hi there`/`stop`/usage 5；第二个请求只要 1 次上游调用），**去掉修复两条都红（status=400）**。仅覆盖 `chat/completions`；`completions` 与 Anthropic 原生透传不受影响。 |
 | v4.193.42 | **强制流式渠道不再把 n>1 的两个候选答案揉成一坨**：给「只支持流式上游 + 非流式客户端」这条路的 `aggregateChatStream` 补上按 choice 聚合。原来它把所有 `choices[].delta` 的内容、推理、tool_calls 都灌进同一个累加器：客户端要 `n=2` 时，两个候选的正文会被**交错拼成一段**，两边的 `tool_calls`（流里都从 index 0 开始）也会被**粘成同一个参数的字符串拼接**，非流式返回里只剩一个 choice。修复：`choices` 改成 `map[choiceIndex]*aggregateChoice`，每个 choice 独立累加 role/content/reasoning/refusal/tool_calls/finish_reason，输出时按 index 升序还原（负 index 折回 0 不丢文本；usage 仍取最后一个非空计数帧；只有 usage 帧的流仍产出单个空 choice 保持旧行为）。新增 `TestAggregateChatStreamKeepsParallelChoices`：两条 choice 各自的正文、`finish_reason`、各自的 tool_calls 参数都必须分开，**旧代码上该测试直接失败（choices=1）**。 |
 | v4.193.41 | **重复推理守卫的两处漏口：解析不了的 `data:` 帧不再插队，带空格的 `[DONE]` 也认得**：`duplicateReasoningGuard.processEvent` 里，单个 `data:` 行的 payload 如果不是它能建模的 chat chunk（`data: 42`、`data: null`、`{"choices":"oops"}`、被截断的半截 JSON 等），`json.Unmarshal` 失败后代码**直接 `emit(rawEvent)`**，而此前扣着的匹配正文仍留在 `held` 里 → 这个事件会抢在正文前面发出去，客户端看到的字节顺序 ≠ 上游顺序（与 v4.193.39 修的「看不懂的事件」同一类漏洞，只是换成了合法 SSE 里塞了非法形状的 JSON）。修复：该分支先 `disabled = true` + `flushHeld()` 再 `emit`，守住顺序。另一处：部分中转会给终止符加尾随空格（`data: [DONE] `），原先的 `bytes.Equal(payload, "[DONE]")` 认不出来，会走上面的 JSON 解析失败分支，把重复推理流的 `[DONE]` 先放出去、再把正文判成异常丢掉 → 客户端拿到一个**干净空的成功响应**而不是触发重试。现在终止符比较改成 `bytes.TrimSpace(payload)`，仍按原逻辑判重复并截断重试。新增两个回归测试（非数组 `choices` 的 `data:` 帧不得乱序；带空格的 `[DONE]` 必须仍触发异常且不泄漏正文），**旧代码上两条都红**。 |

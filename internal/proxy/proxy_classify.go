@@ -111,6 +111,8 @@ func classifyForChannel(result *relay.Result, cfg domain.RetryConfig) (string, b
 			return "empty_response", true
 		case errors.Is(result.Err, ErrDuplicateReasoning):
 			return "duplicate_reasoning", true
+		case errors.Is(result.Err, ErrStreamTruncated):
+			return "stream_interrupted", true
 		case errors.Is(result.Err, adapters.ErrInvalidURL):
 			return "invalid_url", false
 		case errors.Is(result.Err, adapters.ErrUnsupportedPath):

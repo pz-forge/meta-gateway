@@ -163,6 +163,7 @@
 | `empty_response` | empty_response |
 | `invalid_url` | config |
 | `response_too_large` | server |
+| `stream_interrupted` | network |
 | `stream_only_channel` | upstream_reject |
 | `transport` | network |
 | `unsupported_feature` | config |
