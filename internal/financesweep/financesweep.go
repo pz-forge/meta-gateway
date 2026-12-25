@@ -305,6 +305,19 @@ func jobRunDelivered(summary string) bool {
 	return *payload.Sent
 }
 
+// silentAgeLabel renders how long a job has been quiet in the unit that reads
+// naturally at that scale, e.g. "51 小时" or "4 天".
+func silentAgeLabel(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	hours := int(d.Hours())
+	if hours >= 48 {
+		return fmt.Sprintf("%d 天", hours/24)
+	}
+	return fmt.Sprintf("%d 小时", hours)
+}
+
 // balanceLine names the cheapest channels from the latest balance snapshots,
 // e.g. "余额最低: 灵境 0.4万 · 伏枥 12.0万". Empty when no snapshot exists — the
 // caller then omits the line instead of printing a pointer to empty pages.
@@ -652,6 +665,28 @@ func (s *DailySummary) runOnce(ctx context.Context) {
 		lines = append(lines, line)
 	} else if health.OK > 0 {
 		lines = append(lines, fmt.Sprintf("近24小时任务: %d 次全部成功", health.OK))
+	}
+	// The line above only counts the jobs that did run. A job that stops being
+	// scheduled writes no row at all, so "全部成功" stays true while — say — the
+	// backup has not run for three days, and nothing in the digest contradicts
+	// it. Absence is the only trace, so ask for it explicitly. 36h is safe: over
+	// 30 days the largest real gap in production was 24h (daily_summary) and
+	// everything else stayed under 10.8h, and a daily job that misses a night is
+	// exactly what this should catch. The lookback matches the default job_runs
+	// retention (14 days); past that the evidence is pruned and the silence
+	// becomes unknowable, so do not extend it past the retention setting.
+	if silent, err := db.SilentJobs(s.now(), 14*24*time.Hour, 36*time.Hour, 5); err != nil {
+		log.Printf("alert: daily summary silent jobs: %v", err)
+	} else if len(silent) > 0 {
+		parts := make([]string, 0, len(silent))
+		for _, sj := range silent {
+			name, truncated := textclip.Runes(sj.Job, 32)
+			if truncated {
+				name += "…"
+			}
+			parts = append(parts, fmt.Sprintf("%s 已 %s未运行", name, silentAgeLabel(s.now().Sub(sj.LastRunAt))))
+		}
+		lines = append(lines, "任务静默: "+strings.Join(parts, " · "))
 	}
 	// Alert delivery: the digest arriving at 03:00 proves the notifier worked at
 	// 03:00, but a channel that fails only part of the day (Telegram 429/5xx, a

@@ -235,6 +235,60 @@ func TestDailySummaryNamesCheapestChannels(t *testing.T) {
 	}
 }
 
+// The "近24小时任务" line counts attempts, so a job that stopped being scheduled
+// leaves it saying 全部成功 forever: no row, no failure, no complaint. This is
+// the worst kind of silence — a backup that stopped three days ago still reads as
+// healthy until the night it is needed. The digest has to say it out loud.
+func TestDailySummaryReportsSilentJobs(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 23, 45, 0, 0, time.UTC)
+	record := func(job string, at time.Time) {
+		t.Helper()
+		if err := db.RecordJobRun(job, at, time.Second, nil, nil); err != nil {
+			t.Fatalf("record %s: %v", job, err)
+		}
+	}
+	// health_sweep is deliberately excluded from the failure line, so use a job
+	// that is actually counted there.
+	record("balance_sweep", now.Add(-10*time.Minute))
+	record("backup_create", now.Add(-100*time.Hour))
+
+	msg := captureDigest(t, db, now)
+	if !strings.Contains(msg, "近24小时任务") {
+		t.Fatalf("attempt line should still print:\n%s", msg)
+	}
+	if !strings.Contains(msg, "任务静默: backup_create 已 4 天未运行") {
+		t.Fatalf("digest should name the silent job:\n%s", msg)
+	}
+}
+
+// The line is for anomalies only; a healthy install must not grow a permanent
+// "任务静默: (none)" row.
+func TestDailySummaryOmitsSilentLineWhenAllJobsRun(t *testing.T) {
+	db, err := store.OpenTest(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	now := time.Date(2026, 12, 25, 23, 45, 0, 0, time.UTC)
+	for _, job := range []string{"health_sweep", "backup_create"} {
+		if err := db.RecordJobRun(job, now.Add(-time.Hour), time.Second, nil, nil); err != nil {
+			t.Fatalf("record %s: %v", job, err)
+		}
+	}
+
+	msg := captureDigest(t, db, now)
+	if strings.Contains(msg, "任务静默") {
+		t.Fatalf("no silent line expected when every job ran:\n%s", msg)
+	}
+}
+
 // The health line has to be a partition of the channel list: an operator reading
 // it next to 渠道总数 should be able to add the numbers up. Two things used to
 // break that. Auto-disabled channels were printed as a fifth sibling category

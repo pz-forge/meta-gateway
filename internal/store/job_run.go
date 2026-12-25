@@ -273,6 +273,78 @@ func (s *DB) JobRunHealth(since time.Time, topFailed int, skip ...string) (JobHe
 	return h, rows.Err()
 }
 
+// SilentJob is a job that used to run but has stopped being scheduled.
+type SilentJob struct {
+	Job       string
+	LastRunAt time.Time
+}
+
+// jobRunLayout matches the started_at format written by sqliteUTC.
+const jobRunLayout = "2006-01-02 15:04:05"
+
+// SilentJobs returns jobs that have run inside the lookback window but have not
+// started for longer than staleAfter, oldest first.
+//
+// This covers the one failure mode job_runs otherwise cannot report at all: a
+// job that stops being scheduled writes no row, so JobRunHealth counts it
+// nowhere and the daily digest keeps announcing "all jobs succeeded" while, say,
+// the backup has not run for days. Absence of rows is the only trace, so it has
+// to be queried deliberately.
+//
+// Jobs with no row inside the lookback window are ignored on purpose: a name
+// that never ran here was never configured for this install, and reporting it
+// forever would be pure noise. The caller therefore wants a lookback close to
+// the job_runs retention (14 days by default) — beyond that the evidence is
+// deleted and the silence is unknowable.
+func (s *DB) SilentJobs(now time.Time, lookback, staleAfter time.Duration, limit int) ([]SilentJob, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if lookback <= 0 {
+		lookback = 14 * 24 * time.Hour
+	}
+	if staleAfter <= 0 {
+		staleAfter = 36 * time.Hour
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	rows, err := s.Query(
+		`SELECT job, MAX(started_at)
+		 FROM job_runs
+		 WHERE julianday(started_at) >= julianday(?)
+		 GROUP BY job
+		 HAVING julianday(MAX(started_at)) < julianday(?)
+		 ORDER BY MAX(started_at) ASC
+		 LIMIT ?`,
+		sqliteUTC(now.Add(-lookback)), sqliteUTC(now.Add(-staleAfter)), limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("silent jobs: %w", err)
+	}
+	defer rows.Close()
+	out := make([]SilentJob, 0, limit)
+	for rows.Next() {
+		var sj SilentJob
+		var last string
+		if err := rows.Scan(&sj.Job, &last); err != nil {
+			return nil, fmt.Errorf("silent jobs scan: %w", err)
+		}
+		// A row we cannot parse cannot be aged, and reporting "0 小时未运行"
+		// would read as a healthy job; skip it rather than lie.
+		t, err := time.ParseInLocation(jobRunLayout, last, time.UTC)
+		if err != nil {
+			continue
+		}
+		sj.LastRunAt = t
+		out = append(out, sj)
+	}
+	return out, rows.Err()
+}
+
 // PruneJobRuns deletes job run rows started before the cutoff.
 func (s *DB) PruneJobRuns(olderThan time.Time) (int64, error) {
 	res, err := s.Exec(
