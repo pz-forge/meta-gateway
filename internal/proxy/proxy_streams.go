@@ -548,9 +548,6 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 		message["content"] = acc.content.String()
 		if acc.refusal.Len() > 0 {
 			message["refusal"] = acc.refusal.String()
-			if acc.content.Len() == 0 {
-				message["content"] = nil
-			}
 		}
 		if acc.reasoning.Len() > 0 {
 			message["reasoning_content"] = acc.reasoning.String()
@@ -559,6 +556,13 @@ func aggregateChatStream(body io.Reader) ([]byte, error) {
 		}
 		if acc.toolCalls != nil {
 			message["tool_calls"] = acc.toolCalls
+		}
+		// An answer with no text — only tool calls, or only a refusal — has no
+		// content string: the non-streaming schema says null, and the refusal
+		// branch already wrote null. Leaving "" in a tool-call-only aggregation
+		// hands typed clients an empty string they treat as "there is text".
+		if acc.content.Len() == 0 && (acc.toolCalls != nil || acc.refusal.Len() > 0) {
+			message["content"] = nil
 		}
 		outChoices = append(outChoices, map[string]any{"index": index, "message": message, "finish_reason": acc.finishReason})
 	}

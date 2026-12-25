@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 315 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 316 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.46 | **纯工具调用答案的 `content` 回归 `null`**：强制流式聚合成非流式时，`aggregateChatStream` 一律写 `"content": ""`；只有 refusal 分支额外把空正文改成 `null`。也就是说模型只回工具调用、没有正文时，非流式客户端拿到的是 `content: ""` + `tool_calls`，而 OpenAI 非流式 schema 在该场景给 `null`——按 `str | None` 区分「有文本 / 没有文本」的客户端会把空串当成有文本，走错分支。并行工具调用的拼装（190 轮）与截断保护（192 轮）都让这条聚合路径更常用，因此按同一函数内既有约定统一：正文为空且只有 `tool_calls`（或只有 `refusal`）时输出 `null`，正文非空则原样保留字符串。新增 2 个测试（纯工具调用 → `content: null` 且参数拼装完整；文本 + 工具调用 → 文本保留）；**回滚改动后测试立刻红**（`content = ""`）。 |
 | v4.193.45 | **legacy `/v1/completions` 不再被渠道流式策略改写**：`StreamPolicyForceStream/ForceNonStream` 只对 OpenAI 形状的 chat 交换有意义，但旧代码的执行条件是 `chat/completions` 或 `completions`。走 legacy 路径时它会往请求体注入只有 chat 接口才有的 `stream_options.include_usage`（严格上游直接按非法参数 400），随后又用 chat 形状的 `aggregateChatStream` 把流拼成 `choices[].message`——legacy 客户端读的是 `choices[].text`，等于拿到一个 schema 错误、内容丢失的 200。现在策略判断收紧到 `effectivePath == "chat/completions"`，legacy 路径完全保持客户端原始选择（与 Anthropic 原生透传、Responses API 的既有约定一致）。新增测试 `TestStreamPolicyLeavesLegacyCompletionsAlone`：断言上游收到的 body 不含 `"stream":true` 与 `stream_options`，且客户端拿到未被改写的 `text_completion`；**回滚该改动后测试立刻红**（legacy 请求被强制成流，聚合失败）。 |
 | v4.193.44 | **被截断的强制流式答案不再冒充成功**：上游按流式返回、网关聚合成非流式时，只要上游中途断流（连接被干净关闭、没有 `finish_reason` 也没有 `[DONE]`），或者中途塞进一帧 `{"error":...}`，`aggregateChatStream` 过去会把已到达的半截 `content` 原样拼成 `200` 返回，`finish_reason` 为 `null`——非流式客户端拿到的是**半句答案当整句**，既没有故障转移，又把这半轮当完整轮计费。本轮在聚合里跟踪 `[DONE]`、`finish_reason` 与顶层 `error` 帧：只有「既没 `finish_reason` 也没 `[DONE]`」才判为截断（照旧放行那些不发 `[DONE]` 的兼容上游），返回哨兵 `ErrStreamTruncated`，`classifyForChannel` 归为 `stream_interrupted`（可重试、成员级），交给既有故障转移换渠道；error 帧的原文会带进错误消息。新增 3 个单元测试（截断/中途 error 帧/只有 `finish_reason` 没有 `[DONE]` 仍算成功）+ 1 个端到端测试（high 渠道截断 → 自动转到 low 渠道拿到完整 `stop` 答案）；**去掉修复后三条测试全红**，其中端到端直接吐 `"finish_reason":null` 的半截 body。 |
 | v4.193.43 | **只吃流式的上游，非流式请求不再白烧三次重试后吃 400**：生产日志里 `{"code":11101,"msg":"Non-stream chat request is currently not supported"}` 的拒绝被当成「可重试」，于是同一个渠道换了 3 个成员（1956→1958→2219）继续撞同一面墙，最后一次的 400 直接丢给客户端——可这个渠道用流式明明能跑。本轮把这类拒绝变成「学到的能力」并当场补偿：① 分类为 `stream_only_channel` 时用 `markStreamOnlyChannel` 记住该渠道（30 分钟 TTL，`streamOnlyMu`/`streamOnlyChannels`，与既有 `nativeResponsesMiss` 同一套范式）；② 同一 attempt 内立刻用 `forceStreamRequestBody` 把请求体改成 `stream:true`（含 `stream_options.include_usage`）**在同一渠道/同一成员上重放一次**，并置 `aggregateUpstreamStream=true`，由既有聚合路径把流式答案还原成客户端要的非流式 body（`streamOnlyReplayed` 保证每次 attempt 只补一次）；③ `planAttempt` 里对已学到的渠道 + 非流式 chat 请求直接 `upstreamStream=true`/`aggregateUpstreamStream=true`，后续请求第一次尝试就走流式，不再先付一次 400。新增两个回归测试（首个请求 2 次上游调用、第 1 次非流式第 2 次带 `"stream":true`、聚合出 `hi there`/`stop`/usage 5；第二个请求只要 1 次上游调用），**去掉修复两条都红（status=400）**。仅覆盖 `chat/completions`；`completions` 与 Anthropic 原生透传不受影响。 |
