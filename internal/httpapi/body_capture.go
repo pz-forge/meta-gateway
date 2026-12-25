@@ -144,8 +144,11 @@ func (h *RelayHandler) recordCapturedBody(bw *bodyCaptureWriter, outcome, reques
 		return
 	}
 	maxBytes := h.bodyCapture.maxBytes
-	reqText, reqTrunc := truncateUTF8Prefix(string(requestBody), maxBytes)
-	respText, respTrunc := truncateUTF8Prefix(bw.buf.String(), maxBytes)
+	// Redact secrets (bearer keys, sk-…, api_key/token fields, bot tokens) before
+	// the raw bytes are persisted, so debug captures and their backups never
+	// retain live credentials.
+	reqText, reqTrunc := truncateUTF8Prefix(redactCapturedBody(string(requestBody)), maxBytes)
+	respText, respTrunc := truncateUTF8Prefix(redactCapturedBody(bw.buf.String()), maxBytes)
 	row := &store.ProxyLogBody{
 		RequestID:         requestID,
 		Path:              path,
