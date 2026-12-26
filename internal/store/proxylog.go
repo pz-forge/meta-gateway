@@ -155,6 +155,13 @@ func (s *ProxyLogStore) Exists(id int64) (bool, error) {
 // matching request ids by eye. So each new attempt points its predecessors at
 // itself, and list queries read only the rows nothing points at.
 //
+// Every superseded row is re-pointed at the new attempt, not only the rows that
+// still point at nothing. Touching just the NULLs left a chain of pointers
+// (1 -> 2 -> 3 -> ...), so any reader that asks "which attempts lost to the
+// survivor" (x.merged_into = pl.id in TopFailoverSources / FailoverAbsorbed)
+// saw only the most recent hop and silently dropped the earlier ones — a
+// three-channel walk counted one failover instead of two.
+//
 // The earlier rows are not deleted: they are the chain (see attachAttempts) and
 // the only record of what each channel answered.
 func (s *ProxyLogStore) MarkSuperseded(requestID string, keepID int64) error {
@@ -163,7 +170,7 @@ func (s *ProxyLogStore) MarkSuperseded(requestID string, keepID int64) error {
 	}
 	_, err := s.db.Exec(
 		`UPDATE proxy_logs SET merged_into = ?
-		 WHERE request_id = ? AND id <> ? AND merged_into IS NULL`,
+		 WHERE request_id = ? AND id <> ?`,
 		keepID, requestID, keepID,
 	)
 	if err != nil {
@@ -424,8 +431,10 @@ func (s *ProxyLogStore) TopFailoverSources(since time.Time, limit int) ([]FailCh
 // reads as "0 failures" as long as another channel rescues the request. In
 // production that gap is not theoretical — over seven days 352 cross-channel
 // attempts were absorbed while only 71 requests finally failed (767 attempts
-// were superseded in total, the rest being same-channel retries and merge
-// chains), and a single 24h window absorbed 118 against a "失败 2" headline.
+// were superseded in total, the rest being same-channel retries), and a single
+// 24h window absorbed 118 against a "失败 2" headline. Since MarkSuperseded now
+// re-points every earlier attempt at the survivor, multi-hop chains count each
+// of their cross-channel hops rather than only the last one.
 func (s *ProxyLogStore) FailoverAbsorbed(since time.Time) (int, error) {
 	var n int
 	err := s.db.QueryRow(
