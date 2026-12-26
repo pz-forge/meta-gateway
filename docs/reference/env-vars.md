@@ -7,7 +7,7 @@
 默认值列来自 `internal/config/config.go` 里的字面量。显示为空表示该变量没有字面量默认值（例如 `MASTER_KEY` 必须显式提供）；显示为包限定名（如 `time.Minute`）表示默认值在代码里是计算得出的。
 必填项（`ADMIN_TOKEN`、`MASTER_KEY`）由启动校验强制，缺失会让进程直接退出——compose 文件刻意没有兜底凭据。
 
-共 **125** 个环境变量。
+共 **126** 个环境变量。
 
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -74,6 +74,7 @@
 | `OUTBOUND_MAX_IDLE_CONNS_PER_HOST` | 整数 | 64 | OutboundMaxIdleConnsPerHost is the per-upstream-host idle connection ceiling. |
 | `OUTBOUND_SLOW_HEADER_TIMEOUT_SECONDS` | 整数（秒） | 180 | OutboundSlowHeaderTimeout is the response-header ceiling for reasoning requests and for channels whose timeout policy already allows a longer first byte / total wait than the default outbound header timeout. |
 | `OUTBOUND_TLS_TIMEOUT_SECONDS` | 整数（秒） | 10 | — |
+| `OUTPUT_ACCEPTANCE_ENABLED` | 布尔 | false | OutputAcceptanceEnabled starts the new-member long-output acceptance sweep: one long generation per newly added route member, used to learn a silent upstream output ceiling before a user's own conversation gets cut off. Off by default. It spends a real generation on the gateway's own schedule rather than in response to traffic, and some sites treat calls that do not look like real usage as abuse — the same reason scheduled probing ships off. Turn it on only for a deployment where that spend and that risk are wanted. |
 | `PLUGINS_DIR` | 字符串 | — | — |
 | `PLUGIN_CATALOG_URL` | 字符串 | "" | — |
 | `PLUGIN_MARKET_URLS` | 逗号分隔列表 | — | PluginMarketURLs appends extra plugin market registry URLs (comma-separated; the built-in official registry is always included). |
@@ -140,6 +141,6 @@
 ## 怎么读这张表
 
 - **类型** 列决定值的写法：`逗号分隔列表` 不是 JSON 数组，`整数（秒）` 是秒数而不是 Go duration 字符串。
-- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 125 个变量，67 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
+- **说明** 列取自 `Config` 结构体字段的文档注释。本表共 126 个变量，68 个在代码里带注释，其余 58 个显示为 `—`——那是代码里的文档缺口，不是生成器失败。
 - `0` 在多数保留期与阈值项里表示「关闭该功能」，具体见各项说明。
 

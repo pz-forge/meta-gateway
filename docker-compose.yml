@@ -132,6 +132,13 @@ services:
       # every case where the picture may already exist. It can bill one image
       # twice and there is no usage receipt to reconcile afterwards.
       IMAGES_FAILOVER_INCLUDE_UNCERTAIN: "${IMAGES_FAILOVER_INCLUDE_UNCERTAIN:-false}"
+      # Long-output acceptance sweep for newly added route members. Off by default:
+      # it spends one long generation per member on the gateway's own schedule,
+      # outside real traffic, which is both a bill and an account risk. With it off
+      # the member is still accepted lazily — a silent upstream output ceiling is
+      # learned from real traffic instead, and the admin endpoints still allow a
+      # manual run.
+      OUTPUT_ACCEPTANCE_ENABLED: "${OUTPUT_ACCEPTANCE_ENABLED:-false}"
       COOLDOWN_SECONDS: "${COOLDOWN_SECONDS:-30}"
       FAULT_PROTECTION_ENABLED: "${FAULT_PROTECTION_ENABLED:-true}"
       STICKY_ENABLED: "${STICKY_ENABLED:-false}"

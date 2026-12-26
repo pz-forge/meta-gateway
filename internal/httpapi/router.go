@@ -566,10 +566,17 @@ func NewWithDependencies(cfg *config.Config, db *store.DB, enc *crypto.Encrypter
 	// member joins instead of by a user's cut-off conversation. The observed
 	// ceiling lands in channel_output_caps and feeds the learned output-cap gate
 	// in the proxy, which steers later requests around the truncated channel.
-	acceptanceService := probe.NewAcceptanceService(db, proxyService, logger)
-	acceptanceCtx, stopAcceptance := context.WithCancel(context.Background())
-	go acceptanceService.Run(acceptanceCtx)
-	RegisterStopper(stopAcceptance)
+	//
+	// Off unless OUTPUT_ACCEPTANCE_ENABLED is set: this sweep calls upstreams on
+	// its own schedule and spends a real long generation per member, which is a
+	// bill and an account risk the operator has to opt into. The admin endpoints
+	// keep working either way, so a run can still be triggered by hand.
+	if cfg.OutputAcceptanceEnabled {
+		acceptanceService := probe.NewAcceptanceService(db, proxyService, logger)
+		acceptanceCtx, stopAcceptance := context.WithCancel(context.Background())
+		go acceptanceService.Run(acceptanceCtx)
+		RegisterStopper(stopAcceptance)
+	}
 
 	// Keepalive: one small call to an account that has gone quiet, before the
 	// site's own "no call for N days" rule becomes a ban. It shares the probe's

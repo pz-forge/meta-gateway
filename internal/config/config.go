@@ -44,6 +44,14 @@ type Config struct {
 	// request rejections) are replayed; 5xx, 504 and timeouts still stop after
 	// one attempt.
 	ImagesFailoverEnabled bool `env:"IMAGES_FAILOVER_ENABLED"`
+	// OutputAcceptanceEnabled starts the new-member long-output acceptance sweep:
+	// one long generation per newly added route member, used to learn a silent
+	// upstream output ceiling before a user's own conversation gets cut off.
+	// Off by default. It spends a real generation on the gateway's own schedule
+	// rather than in response to traffic, and some sites treat calls that do not
+	// look like real usage as abuse — the same reason scheduled probing ships off.
+	// Turn it on only for a deployment where that spend and that risk are wanted.
+	OutputAcceptanceEnabled bool `env:"OUTPUT_ACCEPTANCE_ENABLED"`
 	// ImagesFailoverIncludeAmbiguous is the warned tier: with ImagesFailover
 	// enabled, also replay 5xx answers other than 504, which may arrive after
 	// the picture was generated and billed. 504, transport timeouts, dead
@@ -342,6 +350,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	imagesFailoverUncertain, err := envBool("IMAGES_FAILOVER_INCLUDE_UNCERTAIN", false)
+	if err != nil {
+		return nil, err
+	}
+	outputAcceptanceEnabled, err := envBool("OUTPUT_ACCEPTANCE_ENABLED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -783,6 +795,7 @@ func Load() (*Config, error) {
 		ImagesFailoverEnabled:          imagesFailover,
 		ImagesFailoverIncludeAmbiguous: imagesFailoverAmbiguous,
 		ImagesFailoverIncludeUncertain: imagesFailoverUncertain,
+		OutputAcceptanceEnabled:        outputAcceptanceEnabled,
 		Cooldown:                       time.Duration(cooldownSeconds) * time.Second,
 		CheckinEnabled:                 checkinEnabled,
 		CheckinCron:                    envStr("CHECKIN_CRON", "0 8 * * *"),
