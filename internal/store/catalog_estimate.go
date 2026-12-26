@@ -263,6 +263,13 @@ type UsageBillingSummaryRow struct {
 	CompletionTokens int64   `json:"completion_tokens"`
 	CacheReadTokens  int64   `json:"cache_read_tokens"`
 	Cost             float64 `json:"cost"`
+	// Upstreams do not always report a total that adds up: some send
+	// total_tokens ≠ prompt+completion, which makes the recorded total and the
+	// cost derived from it disagree with what was actually metered. These two
+	// columns surface that instead of leaving it buried in billing_evidence,
+	// where the only way to see it was to open the database.
+	DriftRecords int64 `json:"drift_records"`
+	DriftTokens  int64 `json:"drift_tokens"`
 }
 
 // UsageBillingSummary returns per-billing-status count/tokens/cost for the
@@ -277,7 +284,9 @@ func (db *DB) UsageBillingSummary(days int) ([]UsageBillingSummaryRow, error) {
 	}
 	rows, err := db.Query(`SELECT COALESCE(NULLIF(billing_status, ''), 'unpriced'),
 			COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
-			COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cost), 0)
+			COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cost), 0),
+			COALESCE(SUM(CASE WHEN COALESCE(total_tokens, 0) <> COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(ABS(COALESCE(total_tokens, 0) - COALESCE(prompt_tokens, 0) - COALESCE(completion_tokens, 0))), 0)
 		FROM usage_records
 		WHERE created_at >= datetime('now', ?)
 		GROUP BY 1 ORDER BY 2 DESC`, fmt.Sprintf("-%d days", days))
@@ -288,7 +297,7 @@ func (db *DB) UsageBillingSummary(days int) ([]UsageBillingSummaryRow, error) {
 	out := make([]UsageBillingSummaryRow, 0, 6)
 	for rows.Next() {
 		var r UsageBillingSummaryRow
-		if err := rows.Scan(&r.BillingStatus, &r.Records, &r.PromptTokens, &r.CompletionTokens, &r.CacheReadTokens, &r.Cost); err != nil {
+		if err := rows.Scan(&r.BillingStatus, &r.Records, &r.PromptTokens, &r.CompletionTokens, &r.CacheReadTokens, &r.Cost, &r.DriftRecords, &r.DriftTokens); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
