@@ -191,6 +191,22 @@ func isAccountLevelError(status int, text string) bool {
 			strings.Contains(lower, "funds") || strings.Contains(lower, "quota")) {
 		return true
 	}
+	// Prepaid point balances. A new-api style relay answers 403 with
+	// "7天免费点数不足以支持本次请求，请等待当前额度窗口结束" once the account's points
+	// for the current window are spent. Like a ban, the empty balance belongs to
+	// the channel's account, not to the caller, and every key of that channel
+	// drains together — production showed a single request trying three members of
+	// the same channel back to back, each dying on that same line before failover
+	// finally moved on.
+	//
+	// Throttling wording is excluded: "请求过于频繁" is a per-window speed limit that
+	// the retry-after path already handles, and cooling a whole channel for it
+	// would drop a healthy channel for no reason.
+	if !isThrottleText(lower) &&
+		(strings.Contains(lower, "点数不足") || strings.Contains(lower, "积分不足") ||
+			strings.Contains(lower, "点数已用完") || strings.Contains(lower, "点数已用尽")) {
+		return true
+	}
 	// Banned relay accounts. A new-api style upstream answers 403 with
 	// {"error":{"code":"user_relay_banned","message":"您已被封禁，请联系管理员。"}}
 	// when the account our channel authenticates with has been banned upstream.
@@ -210,6 +226,21 @@ func isAccountLevelError(status int, text string) bool {
 		(strings.Contains(lower, "您") || strings.Contains(lower, "账号") ||
 			strings.Contains(lower, "帐号") || strings.Contains(lower, "用户")) {
 		return true
+	}
+	return false
+}
+
+// isThrottleText reports per-request speed-limit wording. Those belong to a single
+// request and are answered with a short retry-after, so they must never be read as
+// an account-level verdict even when the upstream phrases them as a quota window.
+func isThrottleText(lower string) bool {
+	for _, marker := range []string{
+		"请求过于频繁", "请求太频繁", "频率限制", "访问过快",
+		"rate limit", "rate_limit", "too many requests", "throttl",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
 	}
 	return false
 }
