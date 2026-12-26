@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,8 +194,12 @@ func peekStreamStart(body io.Reader) (prefix []byte, silent bool, err error) {
 
 // peekStreamStartWithTimeout bounds peekStreamStart: a 200 stream that never
 // emits content (nor an end) is closed and reported as a first-byte timeout
-// so the candidate loop can fail over.
-func peekStreamStartWithTimeout(body io.ReadCloser, timeout time.Duration) (prefix []byte, silent bool, err error) {
+// so the candidate loop can fail over. A cancelled request context ends the
+// wait immediately: the client is gone, so holding the upstream connection for
+// the rest of the first-byte budget (up to 30s, relaxed further for reasoning
+// requests) only burns upstream capacity before the walk notices the
+// cancellation anyway.
+func peekStreamStartWithTimeout(ctx context.Context, body io.ReadCloser, timeout time.Duration) (prefix []byte, silent bool, err error) {
 	type outcome struct {
 		prefix []byte
 		silent bool
@@ -213,6 +218,9 @@ func peekStreamStartWithTimeout(body io.ReadCloser, timeout time.Duration) (pref
 		// which releases the goroutine; the result is discarded.
 		_ = body.Close()
 		return nil, false, fmt.Errorf("first byte timeout after %s", timeout)
+	case <-ctx.Done():
+		_ = body.Close()
+		return nil, false, ctx.Err()
 	}
 }
 

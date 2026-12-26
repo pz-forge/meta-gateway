@@ -1016,7 +1016,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				var streamErrFrame streamErrorFrame
 				if req.Stream && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
 					peekStarted := time.Now()
-					first, silent, peekErr := peekStreamStartWithTimeout(result.Body, timeouts.FirstByte)
+					first, silent, peekErr := peekStreamStartWithTimeout(ctx, result.Body, timeouts.FirstByte)
 					// The first-byte wait is spent inside this attempt. When the peek
 					// fails the attempt really held the request for header latency plus
 					// up to the whole first-byte budget, and the walk records no

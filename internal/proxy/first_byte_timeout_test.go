@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -52,7 +54,7 @@ func (c *closeRecorder) Close() error {
 func TestPeekStreamStartTimeoutFailsOverOnSilence(t *testing.T) {
 	body := newBlockingBody()
 	started := time.Now()
-	_, _, err := peekStreamStartWithTimeout(body, 120*time.Millisecond)
+	_, _, err := peekStreamStartWithTimeout(context.Background(), body, 120*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected first-byte timeout error")
 	}
@@ -70,7 +72,7 @@ func TestPeekStreamStartTimeoutFailsOverOnSilence(t *testing.T) {
 // released — one leaked connection per silent upstream per request.
 func TestPeekStreamStartClosesBodyOnTimeout(t *testing.T) {
 	body := newBlockingBody()
-	if _, _, err := peekStreamStartWithTimeout(body, 80*time.Millisecond); err == nil {
+	if _, _, err := peekStreamStartWithTimeout(context.Background(), body, 80*time.Millisecond); err == nil {
 		t.Fatal("expected first-byte timeout error")
 	}
 	if !body.didClose {
@@ -84,7 +86,7 @@ func TestPeekStreamStartClosesBodyOnTimeout(t *testing.T) {
 func TestPeekStreamStartKeepsBodyOnSuccess(t *testing.T) {
 	body := &closeRecorder{Reader: strings.NewReader(
 		"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"index\":0}]}\n\n")}
-	prefix, silent, err := peekStreamStartWithTimeout(body, 5*time.Second)
+	prefix, silent, err := peekStreamStartWithTimeout(context.Background(), body, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +101,31 @@ func TestPeekStreamStartKeepsBodyOnSuccess(t *testing.T) {
 	}
 }
 
+// TestPeekStreamStartStopsOnClientCancel verifies a cancelled request does not
+// keep the upstream attempt alive for the rest of the first-byte budget: the
+// peek must return as soon as the context is cancelled, close the upstream
+// body, and surface context.Canceled so the attempt walk records it as a
+// client-side abort instead of a first-byte timeout.
+func TestPeekStreamStartStopsOnClientCancel(t *testing.T) {
+	body := newBlockingBody()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	started := time.Now()
+	_, _, err := peekStreamStartWithTimeout(ctx, body, 30*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("cancel must end the peek promptly, took %v", elapsed)
+	}
+	if !body.didClose {
+		t.Fatal("cancel path must close the upstream body")
+	}
+}
+
 // TestPeekStreamStartCommitsOnRoleHeader verifies a leading role-header frame
 // keeps the peek reading instead of committing an empty answer, and that it
 // commits as soon as real content arrives.
@@ -107,7 +134,7 @@ func TestPeekStreamStartCommitsOnRoleHeader(t *testing.T) {
 		"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}]}\n\n" +
 			"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"index\":0}]}\n\n"))
 	started := time.Now()
-	prefix, silent, err := peekStreamStartWithTimeout(body, 5*time.Second)
+	prefix, silent, err := peekStreamStartWithTimeout(context.Background(), body, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
