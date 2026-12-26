@@ -109,6 +109,27 @@ func (t Tokens) Normalize() Tokens {
 	return t
 }
 
+// TotalDrift reports how far the upstream's total_tokens sits from the prompt and
+// completion counts it shipped alongside it, or 0 when the three numbers agree
+// (or when the record carries cache/reasoning detail, where a total larger than
+// prompt+completion is legitimate).
+//
+// Some relays answer with a split that contradicts their own total: production
+// saw channels 32/33 report prompt 34373 + completion 46 against total 34412,
+// always exactly 7 tokens low. Those numbers are stored as reported on purpose -
+// the gateway does not invent replacements for upstream figures - but the drift
+// is otherwise invisible, so it is surfaced in billing evidence to make a
+// misreporting upstream identifiable instead of silently skewing reconciliation.
+func (t Tokens) TotalDrift() int {
+	if t.TotalTokens <= 0 || t.PromptTokens <= 0 || t.CompletionTokens <= 0 {
+		return 0
+	}
+	if t.CacheReadTokens > 0 || t.CacheCreationTokens > 0 || t.ReasoningTokens > 0 {
+		return 0
+	}
+	return t.PromptTokens + t.CompletionTokens - t.TotalTokens
+}
+
 // BillingInputTokens returns ordinary input plus cache creation, without
 // counting cache reads a second time. Zero-valued protocol metadata preserves
 // the legacy/internal Anthropic convention: prompt excludes cache detail.

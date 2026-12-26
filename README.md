@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 333 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 334 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.65 | **上游自报的 token 账目自相矛盾，而且此前完全不可见**：同一条 usage 里 `total_tokens` 与它自己的 `prompt_tokens`/`completion_tokens` 可以对不上——生产实证渠道 32/33 的 10 条记录全是 `prompt + completion` 比 `total_tokens` 多 **恒定 7 个 token**（如 34373+46 对 34412、24891+40 对 24924）。网关沿用上一轮定下的原则：不替上游编数字，三个数按原样落库；但这些矛盾行谁也没法发现，对账时只能手工重算。本轮新增 `Tokens.TotalDrift()`：仅在三个数俱全、且没有 cache 读写/推理明细（这类协议里 total 本来就该更大）时算出差值，并把它写进计费证据 JSON 的 `total_drift_tokens`，于是「哪家上游在谎报」可以直接从账目里查出来。**不动计费、不动落库计数**，既有「不臆测上游数字」的测试照旧通过；新增 5 条测试（差值上报 / 一致时静默 / cache 与推理不误报 / 单边缺失不报 / Normalize 后计数不被改写），**红检：把 `TotalDrift` 改成 `return 0` 后报「drift = 0, want 7」**。 |
 | v4.193.64 | **「账号级错误」一刀切整渠道冷冻，把还有余额的渠道连带冻死**：`account_error` 一律走 `CoolByChannel`，把该渠道所有路由成员一起冷却 30 分钟。但额度不足是**按单价决定**的：生产实证渠道 12 剩余额度 ＄0.010318，因一单需要 ＄0.113270 而 403，同站的 deepseek/claude 等便宜模型本可照常服务，却被一起冻住；探活每约 30 分钟又探一次同一贵模型，冷却无缝续上，等于这个仍有余额的渠道长期被踢出选路。本轮新增 `accountErrorCoolsChannel(status, text)`：封禁/停用/未绑定，以及**余额已为负**或**没写明余额**的，维持整渠道冷却（原行为不变）；只有明确写出「剩余余额为正」的额度不足，才改判为只冷却本次失败的（渠道, 模型）成员，基数取账号级 30 分钟而非 30 秒重试默认值，且不计入渠道连败、不触发渠道级告警文案。既有 4 条测试改为用真封禁文案保留「整渠道升级/不自动禁用/流式帧/告警一次」的原意，新增 3 条测试覆盖分类判定与端到端作用域，**红检：旧写法报「sibling member was cooled ... by another model's shortfall」**。 |
 | v4.193.63 | **账号级错误的升级冷却从来没真正生效过（死渠道每半小时被重试一次）**：`account_error` 的罚时是「30m → 1h → 2h … 上限 24h」，靠连续失败次数翻倍，但这个次数只存在进程内存里。代理每次部署都重启，内存清零，于是永久性坏掉的账号永远回到 30m 起点。生产实证：渠道 24 在 7 小时内连续 12 次上游 403「您已被封禁」、零成功，相邻两次间隔始终 25–45 分钟，408 个成员全是 `fail_count=1`、冷却只剩约 25 分钟——每次都落在新进程里。本轮把连续次数落库（新增迁移 `178`，`channels.account_error_streak`），成功转发时与 `consecutive_failures` 在同一条 UPDATE 里一起清零，不额外增加写；管理员「清除健康」也同步清库，避免行看着干净却还挂着翻倍罚时。探测与诊断走同一条转发链，显式传 `persist=false`，不让探活替真实流量把窗口顶到 24h。新增 6 条测试（连续递增 / 成功后清零 / 显式复位 / 缺失渠道不误报 / 跨重启升级 / 探活不升级），**红检：旧写法报「second failure after restart cooled 30m0s, want 1h0m0s」**；同步生成文档（迁移 180 个、`channels` 61 列）。 |
 | v4.193.61 | **后台手动启用一个处于冷却中的成员，点完还是不接流量**：`PatchConfiguration` 处理 `enabled` 时，关闭成员会顺手清掉健康标记（保证自动恢复不会把它复活），但重新启用时只清 `auto_disabled`，`cooldown_until` / `fail_count` / `last_error` 原样留着。选路按 `CooldownUntil.After(now)` 跳过候选，于是「已启用」的成员在旧冷却窗口内一条请求都拿不到，最长十分钟（升级冷却更久）。生产实证：30 个手动禁用成员里有 2 个带着未来的 `cooldown_until`。本轮把启用分支也补上健康复位，但用 `CASE WHEN enabled=0`（SQLite 按旧行取值）限定成「原本是禁用状态」才清，避免普通保存把服务中成员的活跃冷却误清掉、把流量直接打回正在限流的上游。新增 2 条测试（启用清标记 + 服务中成员保住冷却），**红检：旧代码报「enabled member kept a stale cooldown … selection would skip it」「kept fail_count=1」「kept last_error」**，守卫用例在新旧代码上都通过。 |

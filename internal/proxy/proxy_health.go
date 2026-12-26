@@ -810,6 +810,12 @@ func (s *Service) billingDecision(req Request, tokens usage.Tokens) (float64, st
 		status = "usage_missing"
 	}
 	evidenceMap := map[string]any{"owner": layer.Owner, "revision": layer.Revision, "source": layer.Source, "quote_id": layer.QuoteID, "rule_state": layer.State, "rates": rates, "ratio": ratio, "evaluated_at": at, "usage_source": tokens.Source(), "ordinary_input_tokens": ordinary, "cache_read_tokens": tokens.CacheReadTokens, "cache_write_tokens": tokens.CacheCreationTokens}
+	if drift := tokens.TotalDrift(); drift != 0 {
+		// The upstream's total_tokens contradicts its own prompt/completion split.
+		// The counts stay as reported; the drift is recorded so a misreporting
+		// relay can be traced from the ledger instead of from a manual recount.
+		evidenceMap["total_drift_tokens"] = drift
+	}
 	if estimatedCatalog {
 		evidenceMap["estimated"] = true
 		evidenceMap["estimate_source"] = "catalog_reference"
