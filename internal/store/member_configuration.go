@@ -6,7 +6,10 @@ import (
 )
 
 // UpdateConfiguration is the full configuration form, with an explicit flag
-// for an intentional enabled change. Neither form can write relay health.
+// for an intentional enabled change. Neither form writes relay health, with the
+// single exception of an explicit enabled change: switching a member off clears
+// its health mark (so an automatic recovery cannot resurrect it), and switching
+// it back on clears a stale one (so the member is actually selectable again).
 //
 // The HTTP layer deliberately does NOT use it: PATCH builds the field set from
 // the keys the client actually sent (admin_routes.go), so an omitted field is
@@ -56,6 +59,19 @@ func (s *RouteMemberStore) PatchConfiguration(r *domain.RouteMember, fields map[
 		updates = append(updates, "auto_disabled=0")
 		if !r.Enabled {
 			updates = append(updates, "fail_count=0", "cooldown_until=NULL", "last_error=''")
+		} else {
+			// Re-enabling is an explicit "put this member back into rotation",
+			// so a stale health mark must not keep it out: selection skips any
+			// candidate whose cooldown has not expired, which would leave the
+			// operator's switch looking like it did nothing for the rest of the
+			// window. Scoped to rows that were parked (old enabled=0 — SQLite
+			// evaluates SET expressions against the old row) so a save that
+			// merely resends enabled=true for a serving member cannot wipe a
+			// live cooldown.
+			updates = append(updates,
+				"fail_count=CASE WHEN enabled=0 THEN 0 ELSE fail_count END",
+				"cooldown_until=CASE WHEN enabled=0 THEN NULL ELSE cooldown_until END",
+				"last_error=CASE WHEN enabled=0 THEN '' ELSE last_error END")
 		}
 	}
 	if fields["price_prompt_per_1k"] || fields["price_completion_per_1k"] || fields["price_cache_per_1k"] || fields["price_per_request"] || fields["price_tiers"] || fields["price_schedule"] {
