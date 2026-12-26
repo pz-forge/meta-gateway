@@ -12,16 +12,29 @@ import (
 // concurrent use from the relay path. Entries expire after the configured TTL,
 // so a stale binding never pins a channel forever.
 type StickyStore struct {
-	mu      sync.Mutex
-	entries map[string]stickyEntry
-	ttl     time.Duration
-	clock   Clock
-	hits    atomic.Int64
-	binds   atomic.Int64
-	escapes atomic.Int64
+	mu        sync.Mutex
+	entries   map[string]stickyEntry
+	ttl       time.Duration
+	clock     Clock
+	nextPrune time.Time
+	hits      atomic.Int64
+	binds     atomic.Int64
+	escapes   atomic.Int64
+	prunes    atomic.Int64
 }
 
 const maxStickyEntries = 10000
+
+// stickyEvictionSample bounds the work done when the store is full: instead of
+// scanning all maxStickyEntries to find the earliest expiry, Bind looks at a
+// handful of candidates and drops the one closest to expiring. Go randomises map
+// iteration order, so the sample is spread over the map rather than always
+// hitting the same few keys.
+const stickyEvictionSample = 16
+
+// stickyPruneFloor keeps the amortised prune from running on every Bind when the
+// configured TTL is tiny.
+const stickyPruneFloor = time.Second
 
 // DefaultStickyTTL is the binding lifetime used when the runtime setting is
 // unusable (unset, or left at its placeholder while sticky was off). The store
@@ -92,25 +105,58 @@ func (s *StickyStore) Bind(key string, channelID int64, now time.Time) {
 		return
 	}
 	s.mu.Lock()
-	s.pruneLocked(now)
+	// Bind runs once per successful relay, so it must not sweep the whole map on
+	// every call: at maxStickyEntries that sweep is O(n) work under the mutex
+	// every lookup needs. Pruning is amortised instead — a stale entry stays
+	// invisible to Lookup and Refresh (both check the expiry themselves), so
+	// deferring the sweep never resurrects an expired binding, it only keeps the
+	// map from shrinking the moment an entry dies.
+	if !now.Before(s.nextPrune) {
+		s.pruneLocked(now)
+		s.nextPrune = now.Add(s.pruneInterval())
+		s.prunes.Add(1)
+	}
 	if _, exists := s.entries[key]; !exists && len(s.entries) >= maxStickyEntries {
-		// Evict the least recently extended binding. Bind refreshes expiry, so
-		// the earliest expiry is the least useful entry to retain.
-		var oldestKey string
-		var oldest time.Time
-		for candidate, entry := range s.entries {
-			if oldestKey == "" || entry.ExpiresAt.Before(oldest) {
-				oldestKey = candidate
-				oldest = entry.ExpiresAt
-			}
-		}
-		if oldestKey != "" {
-			delete(s.entries, oldestKey)
-		}
+		s.evictOldestLocked()
 	}
 	s.entries[key] = stickyEntry{ChannelID: channelID, ExpiresAt: now.Add(s.ttl)}
 	s.mu.Unlock()
 	s.binds.Add(1)
+}
+
+// pruneInterval is how often the amortised sweep may run: often enough that dead
+// entries do not pile up, rare enough that it stays off the per-request path.
+func (s *StickyStore) pruneInterval() time.Duration {
+	interval := s.ttl / 4
+	if interval < stickyPruneFloor {
+		interval = stickyPruneFloor
+	}
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	return interval
+}
+
+// evictOldestLocked frees one slot for a new binding by sampling candidates and
+// dropping the one that expires soonest. Expiry is extended on every Bind, so the
+// soonest expiry is the least recently used binding.
+func (s *StickyStore) evictOldestLocked() {
+	var oldestKey string
+	var oldest time.Time
+	seen := 0
+	for candidate, entry := range s.entries {
+		if oldestKey == "" || entry.ExpiresAt.Before(oldest) {
+			oldestKey = candidate
+			oldest = entry.ExpiresAt
+		}
+		seen++
+		if seen >= stickyEvictionSample {
+			break
+		}
+	}
+	if oldestKey != "" {
+		delete(s.entries, oldestKey)
+	}
 }
 
 // Refresh extends the binding only when the entry observed at selection time
