@@ -75,6 +75,23 @@ func (g *duplicateReasoningGuard) Read(p []byte) (int, error) {
 		}
 		if g.eof {
 			if g.readErr != nil {
+				// The upstream failed mid-stream. Every byte already received must
+				// still reach the client before the error: content frames the guard
+				// is holding (up to duplicateReasoningHoldLimit) are part of the
+				// answer the upstream did deliver, and a trailing partial event is
+				// likewise upstream output. Dropping them would truncate the answer
+				// further than the upstream actually failed, and the client would
+				// have no way to tell the two apart.
+				g.flushHeld()
+				if len(g.raw) > 0 {
+					g.emit(g.raw)
+					g.raw = nil
+				}
+				g.done = true
+				if len(g.out) > 0 {
+					// Hand these bytes out first; the next Read reports readErr.
+					break
+				}
 				err := g.readErr
 				g.readErr = nil
 				return 0, err

@@ -639,3 +639,46 @@ func TestDuplicateReasoningGuardRecognizesPaddedDone(t *testing.T) {
 		t.Fatalf("diagnostic SSE comment missing: %q", body)
 	}
 }
+
+// bodyThenError hands out body in pieces, then fails the way a reset upstream
+// connection does. The guard reads 32KB at a time, so the copy loop matters.
+type bodyThenError struct {
+	body []byte
+	err  error
+}
+
+func (b *bodyThenError) Read(p []byte) (int, error) {
+	if len(b.body) > 0 {
+		n := copy(p, b.body)
+		b.body = b.body[n:]
+		return n, nil
+	}
+	return 0, b.err
+}
+
+func (b *bodyThenError) Close() error { return nil }
+
+// An upstream failure mid-answer must not swallow what already arrived. The
+// guard holds content frames while it checks whether they merely copy the
+// reasoning; on a read error it used to return the error straight away, so up
+// to duplicateReasoningHoldLimit of real answer text never reached the client.
+func TestDuplicateReasoningGuardFlushesHeldContentOnUpstreamError(t *testing.T) {
+	reasoning := strings.Repeat("r", 400)
+	sse := dupGuardStream(t,
+		dsmlChunk(t, map[string]any{"reasoning_content": reasoning}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning[:200]}, nil),
+		dsmlChunk(t, map[string]any{"content": reasoning[200:]}, nil),
+	)
+	sentinel := errors.New("upstream connection reset")
+	g := newDuplicateReasoningGuard(&bodyThenError{body: []byte(sse), err: sentinel}, func() {
+		t.Error("anomaly callback fired on a truncated stream")
+	})
+
+	out, err := io.ReadAll(g)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want the upstream error", err)
+	}
+	if string(out) != sse {
+		t.Fatalf("delivered %d bytes, want all %d received bytes:\n got %q\nwant %q", len(out), len(sse), out, sse)
+	}
+}
