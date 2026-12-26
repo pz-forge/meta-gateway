@@ -28,6 +28,13 @@ func TestTrafficAvailabilityExcludesClientErrors(t *testing.T) {
 	// client cancel is excluded from samples entirely.
 	seed("c6-cancel", 6, 499, "canceled", "client_canceled")
 
+	// channel 7: a promoted failover row from a deleted channel — the request was
+	// delivered elsewhere, but this channel's attempt really did return 429, so
+	// the availability ratio must count it. Otherwise a channel that only ever
+	// failed reads as healthy.
+	seed("c7-429-delivered", 7, 429, "delivered_elsewhere", "upstream_status_429")
+	seed("c7-ok", 7, 200, "ok", "")
+
 	stats, err := db.TrafficAvailability(time.Now().Add(-time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -39,5 +46,9 @@ func TestTrafficAvailabilityExcludesClientErrors(t *testing.T) {
 	s6 := stats[store.TrafficKey(6, "m")]
 	if s6.Samples != 2 || s6.Failures != 1 || s6.Ratio != 0.5 {
 		t.Fatalf("channel 6 = %+v, want samples=2 failures=1 ratio=0.5", s6)
+	}
+	s7 := stats[store.TrafficKey(7, "m")]
+	if s7.Samples != 2 || s7.Failures != 1 || s7.Ratio != 0.5 {
+		t.Fatalf("channel 7 = %+v, want samples=2 failures=1 ratio=0.5 (delivered_elsewhere still counts as a channel failure)", s7)
 	}
 }

@@ -34,16 +34,23 @@ func TrafficKey(channelID int64, model string) string {
 // TrafficAvailability aggregates proxy_logs per (channel, model) since the given
 // time.
 //
-// The failure predicate is the one the console's failure-rate stat already uses
-// (status >= 400 OR a non-empty error_brief, excluding client-error responses
-// 400/422 — malformed client requests are not channel outages): inventing a
-// second definition here would make two screens disagree about the same
-// requests. Client 400/422 rows stay in Samples so the ratio reflects real
+// The failure predicate follows the console's failure-rate rules (status >= 400
+// OR a non-empty error_brief, excluding client-error responses 400/422 —
+// malformed client requests are not channel outages) so the two screens do not
+// disagree. Client 400/422 rows stay in Samples so the ratio reflects real
 // traffic volume.
+//
+// The one deliberate difference is delivered_elsewhere: those rows were promoted
+// by the channel-deletion repair and their request was delivered by another
+// channel, so the request-level screens skip them — but this channel's own
+// attempt did fail, and availability is a per-channel question. Leaving them out
+// of Failures (their outcome is neither 'failed' nor empty) laundered real
+// outages out of the ratio: before this was fixed, a channel with 7 attempts and
+// 7 failures read as 43% available instead of 0%.
 func (db *DB) TrafficAvailability(since time.Time) (map[string]TrafficStat, error) {
 	rows, err := db.Query(`SELECT member_id, channel_id, COALESCE(NULLIF(upstream_model,''),model),
 			COUNT(*) AS samples,
-			COALESCE(SUM(CASE WHEN (completion_outcome='failed' OR (completion_outcome='' AND (status<200 OR status>=300 OR error_brief<>''))) AND status NOT IN (400, 422) THEN 1 ELSE 0 END), 0) AS failures,
+			COALESCE(SUM(CASE WHEN (completion_outcome IN ('failed', 'delivered_elsewhere') OR (completion_outcome='' AND (status<200 OR status>=300 OR error_brief<>''))) AND status NOT IN (400, 422) THEN 1 ELSE 0 END), 0) AS failures,
 			COALESCE(AVG(CASE WHEN first_byte_ms > 0 THEN first_byte_ms END), 0) AS avg_first_byte
 		FROM proxy_logs
 		WHERE created_at >= ? AND model <> '' AND channel_id > 0 AND request_kind='traffic' AND completion_outcome NOT IN ('pending','canceled')
