@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 339 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 340 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.71 | **插件反向代理不再把 console 会话 cookie 转给第三方插件**：`AdminAuth` 接受 `mg_team_session` cookie 作为管理员身份，而插件入口 `/admin/plugins/{id}/proxy/*` 与根路由 `/*` 的插件代理**不经过 adminGroup**（由 `newPluginReverseProxy` 自校验 `?t=`），于是浏览器打开插件页面时自动附带的会话 cookie 会被 `httputil.ReverseProxy` 原样转发给插件进程——第三方插件拿到一枚**可回放的管理员凭据**，可直接打 `/admin/*` 提权。本轮在 `Rewrite` 里先 `Del("Cookie")`，再用 `dropConsoleCookies` 回填剔除 `mg_team_session`/`mg_team_csrf` 后的 cookie（插件自有 cookie 保留，`?t=` 剥离、admin 模式删 `Authorization` 等既有防护不变）。cookie 名按大小写精确匹配（与 Go `r.Cookie` 一致），不会误删插件同名不同大小写的 cookie。新增 2 条测试（`dropConsoleCookies` 6 例表驱动 + 直接驱动 `Rewrite` 断言上游 Cookie 只剩插件自有项）；**红检：移除过滤后上游收到 `mg_team_session=live-session`，用例 FAIL**。生产现状：插件 0 个、团队模式 personal、活跃团队会话 0 个，**当前不可利用**。 |
 | v4.193.70 | **合并指针加一道归属校验**：上一轮让 `MarkSuperseded` 把该请求此前的所有 attempt 都指向新 attempt（扁平化链路），影响面从「只改还指向空的那一行」扩大到「改该 request_id 的全部行」，于是一次错误的 `keepID` 就会把别的请求的行改成指向另一条请求——这些行不再回答自己携带的 request_id，链路查询与控制台的 attempt 列表会各自少一半。本轮在 UPDATE 上加 `EXISTS (SELECT 1 FROM proxy_logs keep WHERE keep.id = ? AND keep.request_id = ?)`，keepID 不属于该 request_id 时整条语句不生效（与 `PromoteAttempt` 的归属约定一致）。调用方始终传刚插入的那一行，因此正常链路零变化。新增 1 条测试（跨请求 keepID 必须为 no-op，两个请求读回原样）；**红检：去掉 EXISTS 后 `req-mine` 从根行列表消失、用例 FAIL**。 |
 | v4.193.69 | **三次以上重试链条里的跨渠道失败被统计静默吞掉**：`MarkSuperseded` 只把「还指向空」的旧 attempt 指向新 attempt（`AND merged_into IS NULL`），于是 1→2→3 的链路留下的是指针链而不是扁平指向；而 `TopFailoverSources` / `FailoverAbsorbed` 靠 `x.merged_into = pl.id` 找「输给幸存者的那些 attempt」，只看到最后一跳，**三渠道的绕行只记 1 次故障转移**，控制台显示的绕行数与真实链路对不上。本轮去掉该谓词，每次新 attempt 把此前所有 attempt 都指向自己（与 `PromoteAttempt`、GC 的指针修复逻辑一致），链路恒为一层。生产 24h 实测：135 次被取代 attempt，旧算法只数到 108 次跨渠道吸收，**少报 27 次（20%）**。新增 1 条三跳链路测试；**红检：换回旧谓词后 `absorbed = 1, want 2`，用例 FAIL**。 |
 | v4.193.68 | **探活/诊断的失败会把真实流量的冷却越抬越高**：`accountErrorPenalty` 的注释明确写着「probes and diagnostics pass persist=false: they must not arm a longer window for real traffic」，而真实实现只守住了数据库（persist=false 不写渠道行），**没守住内存里的 streak**：探活每失败一次，`accountFails[channel]` 照样 +1。同一进程里探活失败两次后，下一次真实失败按 streak=3 计算，直接把渠道停 **2 小时**（30m 的 4 倍），而这正是那句注释承诺不会发生的事。老的回归测试之所以没抓到，是因为它用**全新 Service** 验证「探活后再真实失败」——生产里探活与下一次真实请求之间没有重启，内存永远是热的。本轮在失败的决策点新增 `applyAccountErrorWindow(channelID, escalate, current)`：探活/诊断直接保留当前 penalty，完全不碰 streak；真实流量才走升级。新增 2 条测试；**红检：去掉 escalate 分支后，探活立刻返回 30m、把 1m30s 的 Retry-After 覆盖掉，两条用例 FAIL**。 |
