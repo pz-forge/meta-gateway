@@ -240,6 +240,15 @@ func (s *UsageStore) SummaryRange(scope UsageScope, since, until *time.Time) (do
 // average is taken over the rows that actually answered with 2xx — a request
 // that failed over reads once, not twice.
 //
+// "Answered with 2xx" is not enough on its own: a 2xx row whose
+// completion_outcome is 'failed' was a stream cut off after bytes went out, and
+// the summary already counts it in ServerErrorCount, not OkCount. Averaging it
+// in made the console's latency reflect requests the dashboard calls failed —
+// and those are the slow ones (20s+ versus 5s), so a channel that started
+// breaking streams inflated its own success latency. Rows folded into a later
+// attempt (merged_into set) are likewise skipped: the surviving attempt already
+// stands for the request.
+//
 // The scope is honoured through the two columns proxy_logs shares with the
 // summary: downstream_key_id directly, and user_id by way of the request ids
 // that usage_records assigns to that user (proxy_logs has no user column).
@@ -250,7 +259,11 @@ func (s *UsageStore) attachAvgLatency(summary *domain.UsageSummary, scope UsageS
 		return nil
 	}
 	query := `SELECT CAST(COALESCE(AVG(latency_ms),0) AS INTEGER) FROM proxy_logs`
-	where := []string{"status >= 200", "status < 300"}
+	where := []string{
+		"status >= 200", "status < 300",
+		"COALESCE(completion_outcome, '') <> 'failed'",
+		"merged_into IS NULL",
+	}
 	args := []any{}
 	if scope.DownstreamKeyID != nil {
 		where = append(where, "downstream_key_id = ?")
