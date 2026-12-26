@@ -11,6 +11,9 @@ import (
 type usageBillingSummaryResponse struct {
 	Days int                            `json:"days"`
 	Rows []store.UsageBillingSummaryRow `json:"rows"`
+	// DriftChannels names the channels behind the drift the rows above count.
+	// The aggregate says how much is off; this says whose upstream is doing it.
+	DriftChannels []store.TokenDriftRow `json:"drift_channels"`
 }
 
 // usageBillingSummary aggregates usage_records by billing status for the
@@ -33,7 +36,15 @@ func (h *AdminHandler) usageBillingSummary(w http.ResponseWriter, r *http.Reques
 	if rows == nil {
 		rows = []store.UsageBillingSummaryRow{}
 	}
-	writeJSON(w, 200, usageBillingSummaryResponse{Days: days, Rows: rows})
+	drift, err := h.db.TokenDriftByChannel(days, 5)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if drift == nil {
+		drift = []store.TokenDriftRow{}
+	}
+	writeJSON(w, 200, usageBillingSummaryResponse{Days: days, Rows: rows, DriftChannels: drift})
 }
 
 // backfillUsageEstimates estimates historical unpriced usage rows from catalog
