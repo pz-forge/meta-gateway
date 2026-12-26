@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 316 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 317 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.47 | **流式热路径不再逐块分配缓冲区**：`idleTimeoutBody.Read` 为了避免「超时后仍在下沉的 goroutine 写进调用方缓冲区」，每读一块都 `make([]byte, len(p))` 新建一份——一次 40 块的回答就是 40 个同样大小的短命缓冲，全部进 GC；而空闲超时守卫几乎覆盖所有流式请求，属于最热路径。本轮改成 body 自带一块自有缓冲，按需增长一次后跨块复用，只有在读取被超时抢占时才把缓冲丢掉（`b.buf = nil`，把旧缓冲留给那个可能还在下沉的 goroutine，语义不变、竞态不变）。新增测试：连续两次读取断言底层数组指针未变（复用成立），以及超时后缓冲被丢弃且 body 被关闭；`-race` 通过，原有 stall/stream 测试无回归。注意：这是性能与 GC 开销改进，不改任何响应语义。 |
 | v4.193.46 | **纯工具调用答案的 `content` 回归 `null`**：强制流式聚合成非流式时，`aggregateChatStream` 一律写 `"content": ""`；只有 refusal 分支额外把空正文改成 `null`。也就是说模型只回工具调用、没有正文时，非流式客户端拿到的是 `content: ""` + `tool_calls`，而 OpenAI 非流式 schema 在该场景给 `null`——按 `str | None` 区分「有文本 / 没有文本」的客户端会把空串当成有文本，走错分支。并行工具调用的拼装（190 轮）与截断保护（192 轮）都让这条聚合路径更常用，因此按同一函数内既有约定统一：正文为空且只有 `tool_calls`（或只有 `refusal`）时输出 `null`，正文非空则原样保留字符串。新增 2 个测试（纯工具调用 → `content: null` 且参数拼装完整；文本 + 工具调用 → 文本保留）；**回滚改动后测试立刻红**（`content = ""`）。 |
 | v4.193.45 | **legacy `/v1/completions` 不再被渠道流式策略改写**：`StreamPolicyForceStream/ForceNonStream` 只对 OpenAI 形状的 chat 交换有意义，但旧代码的执行条件是 `chat/completions` 或 `completions`。走 legacy 路径时它会往请求体注入只有 chat 接口才有的 `stream_options.include_usage`（严格上游直接按非法参数 400），随后又用 chat 形状的 `aggregateChatStream` 把流拼成 `choices[].message`——legacy 客户端读的是 `choices[].text`，等于拿到一个 schema 错误、内容丢失的 200。现在策略判断收紧到 `effectivePath == "chat/completions"`，legacy 路径完全保持客户端原始选择（与 Anthropic 原生透传、Responses API 的既有约定一致）。新增测试 `TestStreamPolicyLeavesLegacyCompletionsAlone`：断言上游收到的 body 不含 `"stream":true` 与 `stream_options`，且客户端拿到未被改写的 `text_completion`；**回滚该改动后测试立刻红**（legacy 请求被强制成流，聚合失败）。 |
 | v4.193.44 | **被截断的强制流式答案不再冒充成功**：上游按流式返回、网关聚合成非流式时，只要上游中途断流（连接被干净关闭、没有 `finish_reason` 也没有 `[DONE]`），或者中途塞进一帧 `{"error":...}`，`aggregateChatStream` 过去会把已到达的半截 `content` 原样拼成 `200` 返回，`finish_reason` 为 `null`——非流式客户端拿到的是**半句答案当整句**，既没有故障转移，又把这半轮当完整轮计费。本轮在聚合里跟踪 `[DONE]`、`finish_reason` 与顶层 `error` 帧：只有「既没 `finish_reason` 也没 `[DONE]`」才判为截断（照旧放行那些不发 `[DONE]` 的兼容上游），返回哨兵 `ErrStreamTruncated`，`classifyForChannel` 归为 `stream_interrupted`（可重试、成员级），交给既有故障转移换渠道；error 帧的原文会带进错误消息。新增 3 个单元测试（截断/中途 error 帧/只有 `finish_reason` 没有 `[DONE]` 仍算成功）+ 1 个端到端测试（high 渠道截断 → 自动转到 low 渠道拿到完整 `stop` 答案）；**去掉修复后三条测试全红**，其中端到端直接吐 `"finish_reason":null` 的半截 body。 |

@@ -65,6 +65,12 @@ type idleTimeoutBody struct {
 	timeout  time.Duration
 	once     sync.Once
 	closeErr error
+	// buf is the owned read buffer, grown once and reused for every chunk.
+	// Streams are a hot path: allocating a fresh copy per Read turned a 40-chunk
+	// answer into 40 short-lived buffers of the read size. It is dropped on a
+	// timeout, because the abandoned reader goroutine may still be writing into
+	// it and must not scribble over the next chunk.
+	buf []byte
 }
 
 func (b *idleTimeoutBody) Read(p []byte) (int, error) {
@@ -72,10 +78,15 @@ func (b *idleTimeoutBody) Read(p []byte) (int, error) {
 		n   int
 		err error
 	}
-	// Read into an owned buffer. If the timeout wins, the underlying Read may
-	// still be unwinding after Close; allowing that goroutine to write into the
+	// Read into the owned buffer. If the timeout wins, the underlying Read may
+	// still be unwinding after Close; letting that goroutine write into the
 	// caller's buffer would race with the caller reusing it for the next read.
-	buffer := make([]byte, len(p))
+	// The buffer is reused between reads instead of reallocated, and abandoned
+	// (b.buf = nil) whenever a read is lost to the timeout.
+	if cap(b.buf) < len(p) {
+		b.buf = make([]byte, len(p))
+	}
+	buffer := b.buf[:len(p)]
 	result := make(chan readResult, 1)
 	go func() {
 		n, err := b.ReadCloser.Read(buffer)
@@ -90,6 +101,8 @@ func (b *idleTimeoutBody) Read(p []byte) (int, error) {
 		}
 		return outcome.n, outcome.err
 	case <-timer.C:
+		// The goroutine above may still write into buffer after it unwinds.
+		b.buf = nil
 		_ = b.Close()
 		return 0, fmt.Errorf("proxy: upstream stream idle for %s", b.timeout)
 	}
