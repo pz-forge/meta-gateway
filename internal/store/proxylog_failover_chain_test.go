@@ -65,3 +65,56 @@ func TestFailoverSourcesCountEveryHopOfAChain(t *testing.T) {
 		t.Fatal("the last hop must be the survivor")
 	}
 }
+
+// TestMarkSupersededIgnoresForeignKeepID pins the guard: re-pointing a request's
+// rows at another request's row would answer to a request_id they do not carry,
+// dropping them out of every chain query. A mismatched keepID must therefore
+// change nothing, and both requests must keep reading as they did before.
+func TestMarkSupersededIgnoresForeignKeepID(t *testing.T) {
+	db := openTestDB(t)
+
+	for _, hop := range []struct {
+		channel int64
+		status  int
+	}{{61, 429}, {62, 200}} {
+		recordAttempt(t, db, &domain.ProxyLog{
+			RequestID: "req-mine", ChannelID: hop.channel, Model: "gpt-4o", Status: hop.status,
+		})
+	}
+	recordAttempt(t, db, &domain.ProxyLog{
+		RequestID: "req-foreign", ChannelID: 63, Model: "gpt-4o", Status: 200,
+	})
+
+	roots, err := db.ProxyLog.ListFilter(store.ProxyLogFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	byRequest := map[string]domain.ProxyLog{}
+	for _, row := range roots {
+		byRequest[row.RequestID] = row
+	}
+	foreign, ok := byRequest["req-foreign"]
+	if !ok {
+		t.Fatal("foreign request vanished before the call")
+	}
+
+	// The wrong request's row must not become a merge target.
+	if err := db.ProxyLog.MarkSuperseded("req-mine", foreign.ID); err != nil {
+		t.Fatalf("MarkSuperseded: %v", err)
+	}
+
+	roots, err = db.ProxyLog.ListFilter(store.ProxyLogFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("list after: %v", err)
+	}
+	byRequest = map[string]domain.ProxyLog{}
+	for _, row := range roots {
+		byRequest[row.RequestID] = row
+	}
+	if mine, ok := byRequest["req-mine"]; !ok || len(mine.Attempts) != 2 {
+		t.Fatalf("req-mine = %+v (present %v), want one row with 2 hops", mine, ok)
+	}
+	if foreign, ok := byRequest["req-foreign"]; !ok || len(foreign.Attempts) != 1 {
+		t.Fatalf("req-foreign = %+v (present %v), want one row with 1 hop", foreign, ok)
+	}
+}

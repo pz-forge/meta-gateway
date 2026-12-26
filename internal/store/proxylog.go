@@ -164,14 +164,22 @@ func (s *ProxyLogStore) Exists(id int64) (bool, error) {
 //
 // The earlier rows are not deleted: they are the chain (see attachAttempts) and
 // the only record of what each channel answered.
+//
+// keepID must belong to this request, same as PromoteAttempt. Re-pointing one
+// request's rows at another request's row would drop them out of every chain
+// query (they would answer to a request_id they do not carry) and leave the
+// console showing two half requests. Callers pass the row they just inserted, so
+// the guard only bites a future caller that hands over the wrong id.
 func (s *ProxyLogStore) MarkSuperseded(requestID string, keepID int64) error {
 	if strings.TrimSpace(requestID) == "" || keepID <= 0 {
 		return nil
 	}
 	_, err := s.db.Exec(
 		`UPDATE proxy_logs SET merged_into = ?
-		 WHERE request_id = ? AND id <> ?`,
-		keepID, requestID, keepID,
+		 WHERE request_id = ? AND id <> ?
+		   AND EXISTS (SELECT 1 FROM proxy_logs keep
+		               WHERE keep.id = ? AND keep.request_id = ?)`,
+		keepID, requestID, keepID, keepID, requestID,
 	)
 	if err != nil {
 		return fmt.Errorf("proxylog mark superseded: %w", err)
