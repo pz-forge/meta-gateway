@@ -38,10 +38,25 @@ func preserve(result *relay.Result) *relay.Result {
 	// The original (possibly live) body is fully consumed; close it before
 	// handing the replay buffer to the caller so the connection is released.
 	_ = result.Body.Close()
+	// Copy the whole result rather than rebuilding one field at a time. The
+	// rebuild kept only the identity fields, silently dropping everything the
+	// reader had learned about the call (FirstByteMs, MeteredUsage,
+	// PromptEstimate, StreamAnomaly). That matters for the results preserve()
+	// actually sees: a 2xx whose body died mid-stream is retryable, so it is held
+	// as the last answer with its status intact — and if every later candidate
+	// fails, that held copy is what the client gets. Dropping MeteredUsage there
+	// would bill the call from the prompt estimate instead of the upstream's own
+	// usage block, and dropping StreamAnomaly would hide that the stream was cut
+	// by the duplicate-reasoning guard.
+	replayed := *result
 	if err != nil {
-		return &relay.Result{AttemptLogID: result.AttemptLogID, StatusCode: result.StatusCode, Header: result.Header, LatencyMs: result.LatencyMs, Err: fmt.Errorf("proxy: preserve upstream response: %w", err)}
+		replayed.Body = nil
+		replayed.Err = fmt.Errorf("proxy: preserve upstream response: %w", err)
+		return &replayed
 	}
-	return &relay.Result{AttemptLogID: result.AttemptLogID, StatusCode: result.StatusCode, Header: result.Header.Clone(), LatencyMs: result.LatencyMs, Body: io.NopCloser(bytes.NewReader(body))}
+	replayed.Header = result.Header.Clone()
+	replayed.Body = io.NopCloser(bytes.NewReader(body))
+	return &replayed
 }
 
 // streamFirstByteTimeout bounds how long a 200 stream may stay silent before
