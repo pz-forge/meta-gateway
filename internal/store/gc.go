@@ -7,44 +7,45 @@ import (
 
 // GCResult reports what a maintenance pass deleted and whether VACUUM ran.
 type GCResult struct {
-	RouteMembers            int64 `json:"route_members"`
-	ProxyLogs               int64 `json:"proxy_logs"`
-	ProxyLogBodies          int64 `json:"proxy_log_bodies"`
-	ProxyLogMergeRepairs    int64 `json:"proxy_log_merge_repairs"`
-	Discovered              int64 `json:"discovered_models"`
-	CheckinLogs             int64 `json:"checkin_logs"`
-	BalanceHistory          int64 `json:"balance_history"`
-	DecisionSnaps           int64 `json:"decision_snapshots"`
-	DecisionSnapsCompressed int64 `json:"decision_snapshots_compressed"`
-	DecisionSnapsSlimmed    int64 `json:"decision_snapshots_slimmed"`
-	ModelChangesIgnored     int64 `json:"model_change_flapping_ignored"`
-	ExpiredPriceQuotes      int64 `json:"expired_price_quotes"`
-	StaleSiteAnnouncements  int64 `json:"stale_site_announcements"`
-	HealthHistory           int64 `json:"channel_health_history"`
-	HealthFalseFailures     int64 `json:"channel_health_false_failures"`
-	ModelBlocks             int64 `json:"channel_model_blocks"`
-	Redemptions             int64 `json:"redemption_codes"`
-	ErrorRules              int64 `json:"error_passthrough_rules"`
-	SiteHeartbeats          int64 `json:"site_probe_heartbeats"`
-	RouteOutcomes           int64 `json:"route_request_outcomes"`
-	ModelHealth             int64 `json:"model_health"`
-	ProbeResults            int64 `json:"probe_results"`
-	KeepaliveEvents         int64 `json:"keepalive_events"`
-	FinanceSnapshots        int64 `json:"finance_snapshots"`
-	SiteProbeExternal       int64 `json:"site_probe_external"`
-	SiteProbeExternalHist   int64 `json:"site_probe_external_history"`
-	OrphanSiteAnnouncements int64 `json:"orphan_site_announcements"`
-	OrphanPriceQuotes       int64 `json:"orphan_price_quotes"`
-	TeamRequests            int64 `json:"team_requests"`
-	SiteProbeRuns           int64 `json:"site_probe_runs"`
-	SiteProbeSamples        int64 `json:"site_probe_samples"`
-	ChannelOutputCaps       int64 `json:"channel_output_caps"`
-	MemberOutputAcceptance  int64 `json:"member_output_acceptance"`
-	ShrinkStreaks           int64 `json:"discovery_shrink_streaks"`
-	FreelistPages           int64 `json:"freelist_pages"`
-	PageSize                int64 `json:"page_size"`
-	VacuumFreedBytes        int64 `json:"vacuum_freed_bytes"`
-	Vacuumed                bool  `json:"vacuumed"`
+	RouteMembers               int64 `json:"route_members"`
+	ProxyLogs                  int64 `json:"proxy_logs"`
+	ProxyLogBodies             int64 `json:"proxy_log_bodies"`
+	ProxyLogMergeRepairs       int64 `json:"proxy_log_merge_repairs"`
+	ProxyLogDeliveryRecoveries int64 `json:"proxy_log_delivery_recoveries"`
+	Discovered                 int64 `json:"discovered_models"`
+	CheckinLogs                int64 `json:"checkin_logs"`
+	BalanceHistory             int64 `json:"balance_history"`
+	DecisionSnaps              int64 `json:"decision_snapshots"`
+	DecisionSnapsCompressed    int64 `json:"decision_snapshots_compressed"`
+	DecisionSnapsSlimmed       int64 `json:"decision_snapshots_slimmed"`
+	ModelChangesIgnored        int64 `json:"model_change_flapping_ignored"`
+	ExpiredPriceQuotes         int64 `json:"expired_price_quotes"`
+	StaleSiteAnnouncements     int64 `json:"stale_site_announcements"`
+	HealthHistory              int64 `json:"channel_health_history"`
+	HealthFalseFailures        int64 `json:"channel_health_false_failures"`
+	ModelBlocks                int64 `json:"channel_model_blocks"`
+	Redemptions                int64 `json:"redemption_codes"`
+	ErrorRules                 int64 `json:"error_passthrough_rules"`
+	SiteHeartbeats             int64 `json:"site_probe_heartbeats"`
+	RouteOutcomes              int64 `json:"route_request_outcomes"`
+	ModelHealth                int64 `json:"model_health"`
+	ProbeResults               int64 `json:"probe_results"`
+	KeepaliveEvents            int64 `json:"keepalive_events"`
+	FinanceSnapshots           int64 `json:"finance_snapshots"`
+	SiteProbeExternal          int64 `json:"site_probe_external"`
+	SiteProbeExternalHist      int64 `json:"site_probe_external_history"`
+	OrphanSiteAnnouncements    int64 `json:"orphan_site_announcements"`
+	OrphanPriceQuotes          int64 `json:"orphan_price_quotes"`
+	TeamRequests               int64 `json:"team_requests"`
+	SiteProbeRuns              int64 `json:"site_probe_runs"`
+	SiteProbeSamples           int64 `json:"site_probe_samples"`
+	ChannelOutputCaps          int64 `json:"channel_output_caps"`
+	MemberOutputAcceptance     int64 `json:"member_output_acceptance"`
+	ShrinkStreaks              int64 `json:"discovery_shrink_streaks"`
+	FreelistPages              int64 `json:"freelist_pages"`
+	PageSize                   int64 `json:"page_size"`
+	VacuumFreedBytes           int64 `json:"vacuum_freed_bytes"`
+	Vacuumed                   bool  `json:"vacuumed"`
 }
 
 // vacuumFreeListPages is the freelist threshold (in pages) above which a
@@ -130,6 +131,27 @@ func (db *DB) GC() (*GCResult, error) {
 				WHERE a.request_id <> '' AND a.merged_into IS NOT NULL
 				  AND NOT EXISTS (SELECT 1 FROM proxy_logs t WHERE t.id = a.merged_into)
 			  )`, &res.ProxyLogMergeRepairs},
+		// The repair above rescues a request whose surviving attempt was on
+		// the deleted channel, but the row it promotes is the last attempt that
+		// failed — so a request that was actually delivered gets counted as an
+		// outage for a channel that has nothing to do with it. usage_records is
+		// the billing ledger and survives the deletion (see the note below), so
+		// it can still say how the request ended: delivered, and by a channel
+		// other than the one this row names. Flag the promoted row instead of
+		// rewriting its attempt data — its own status, latency and tokens stay
+		// true — and let the health predicates skip 'delivered_elsewhere' the
+		// same way they skip client-canceled requests.
+		{"proxy_log_delivery_recoveries", `UPDATE proxy_logs
+			SET completion_outcome = 'delivered_elsewhere'
+			WHERE merged_into IS NULL
+			  AND status >= 400
+			  AND request_id <> ''
+			  AND COALESCE(completion_outcome, '') NOT IN ('delivered_elsewhere', 'canceled')
+			  AND EXISTS (SELECT 1 FROM usage_records u
+						  WHERE u.request_id = proxy_logs.request_id
+							AND u.status >= 200 AND u.status < 300
+							AND COALESCE(u.completion_outcome, '') <> 'failed'
+							AND COALESCE(u.channel_id, 0) <> COALESCE(proxy_logs.channel_id, 0))`, &res.ProxyLogDeliveryRecoveries},
 		// Captured bodies are keyed by log_id. When a channel is deleted GC
 		// drops that channel's proxy_logs rows (just above), but the bodies
 		// stayed until their own retention cutoff — invisible to every

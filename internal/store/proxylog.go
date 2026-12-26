@@ -258,7 +258,17 @@ type LatencyHistogram struct {
 // aborting a stream is not a channel failure and must not trip alerts or
 // degrade routing. Both proxy_logs and the delivery path set
 // completion_outcome='canceled' for those rows.
-const canceledOutcomePredicate = `COALESCE(completion_outcome, '') NOT IN ('canceled', 'pending')`
+//
+// deliveredElsewhereOutcome is set by the proxy_log_delivery_recoveries GC job
+// on a promoted failover row: deleting a channel erases the attempt that
+// actually answered, so the merge repair re-promotes the last attempt left over
+// — a failed one. That row's attempt data is still true, but the request it now
+// stands for was delivered, and reporting it as an outage blames a healthy
+// channel for an error it did not cause. The ledger (usage_records) survives the
+// deletion, which is how the GC job knows the difference.
+const deliveredElsewhereOutcome = "delivered_elsewhere"
+
+const canceledOutcomePredicate = `COALESCE(completion_outcome, '') NOT IN ('canceled', 'pending', '` + deliveredElsewhereOutcome + `')`
 
 // clientErrorPredicate excludes upstream 400/422 responses from failure
 // statistics: those are malformed client requests (unknown model name, invalid

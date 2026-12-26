@@ -3,6 +3,7 @@ package store_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lan/meta-gateway/internal/domain"
 	"github.com/lan/meta-gateway/internal/store"
@@ -249,6 +250,95 @@ func TestGCRepairsFailoverChainAfterChannelDelete(t *testing.T) {
 	}
 	if dangling != 0 {
 		t.Fatalf("dangling merge pointers = %d, want 0", dangling)
+	}
+}
+
+// TestGCMarksPromotedFailoverRowDeliveredElsewhere is the follow-up to
+// TestGCRepairsFailoverChainAfterChannelDelete. Repairing the chain keeps the
+// request visible, but the row it promotes is the last attempt that failed, so
+// the request shows up as an outage for a live channel even though the ledger
+// says it was delivered. GC must flag that row as delivered elsewhere instead of
+// letting it count as a failure, while leaving a request that really did fail
+// alone.
+func TestGCMarksPromotedFailoverRowDeliveredElsewhere(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	site, err := db.Site.Create(&domain.Site{Name: "gc-de", BaseURL: "http://de.example.com", Platform: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := db.Channel.Create(&domain.Channel{SiteID: ptr(site), Name: "gc-de-ch", BaseURL: "http://de.example.com", TypeHint: "openai-compatible", Status: domain.StatusEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// seedChain builds "attempt 1 failed on the live channel, attempt 2 ended on
+	// channel 9999" — the shape GC leaves behind after that channel is deleted.
+	seedChain := func(requestID string, firstStatus, finalStatus int) {
+		recordAttempt(t, db, &domain.ProxyLog{RequestID: requestID, ChannelID: ch, Model: "m", Status: firstStatus, ErrorBrief: "upstream_5xx"})
+		if _, err := db.Exec(`INSERT INTO proxy_logs (request_id, channel_id, route_id, model, status, created_at) VALUES (?, 9999, 0, 'm', ?, datetime('now'))`, requestID, finalStatus); err != nil {
+			t.Fatal(err)
+		}
+		var keepID int64
+		if err := db.QueryRow(`SELECT id FROM proxy_logs WHERE request_id=? AND channel_id=9999`, requestID).Scan(&keepID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.ProxyLog.MarkSuperseded(requestID, keepID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedUsage := func(requestID string, status int, outcome string) {
+		if _, err := db.Exec(`INSERT INTO usage_records (request_id, downstream_key_id, channel_id, model, status, prompt_tokens, completion_tokens, total_tokens, cost, billing_status, completion_outcome, created_at) VALUES (?, 1, 9999, 'm', ?, 120, 30, 150, 0.01, 'settled', ?, datetime('now'))`, requestID, status, outcome); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Delivered: the answer came from the channel that no longer exists.
+	seedChain("req-gc-de-ok", 502, 200)
+	seedUsage("req-gc-de-ok", 200, "ok")
+	// Genuinely failed: the last attempt is the truth and must stay a failure.
+	seedChain("req-gc-de-bad", 503, 502)
+	seedUsage("req-gc-de-bad", 502, "failed")
+
+	res, err := db.GC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ProxyLogDeliveryRecoveries != 1 {
+		t.Fatalf("delivery recoveries = %d, want 1", res.ProxyLogDeliveryRecoveries)
+	}
+
+	var status int
+	var outcome string
+	if err := db.QueryRow(`SELECT status, COALESCE(completion_outcome,'') FROM proxy_logs WHERE request_id='req-gc-de-ok' AND merged_into IS NULL`).Scan(&status, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if status != 502 || outcome != "delivered_elsewhere" {
+		t.Fatalf("recovered row = status %d outcome %q, want 502/delivered_elsewhere (attempt data must stay true)", status, outcome)
+	}
+	if err := db.QueryRow(`SELECT COALESCE(completion_outcome,'') FROM proxy_logs WHERE request_id='req-gc-de-bad' AND merged_into IS NULL`).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if outcome == "delivered_elsewhere" {
+		t.Fatalf("failed request was relabelled %q", outcome)
+	}
+
+	// The delivered request must no longer be reported as an outage; the real
+	// failure must still be.
+	total, failed := db.ProxyLog.FailRate(time.Now().Add(-time.Hour))
+	if total != 1 || failed != 1 {
+		t.Fatalf("fail rate = %d/%d, want 1/1 (delivered request excluded, real failure kept)", failed, total)
+	}
+
+	// Idempotent: a second pass has nothing left to relabel.
+	res2, err := db.GC()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.ProxyLogDeliveryRecoveries != 0 {
+		t.Fatalf("second pass relabelled %d rows, want 0", res2.ProxyLogDeliveryRecoveries)
 	}
 }
 
