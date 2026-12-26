@@ -124,13 +124,28 @@ func remoteIP(value string) netip.Addr {
 	return addr.Unmap()
 }
 
+// forwardedChain parses the entries that the trusted hops appended. The rightmost
+// entry is the most recent one, so parsing starts there and stops at the first
+// entry that does not parse: a proxy that appends (nginx's
+// proxy_add_x_forwarded_for) preserves a caller-supplied prefix, and one junk
+// element there used to null the whole value — the caller then fell back to the
+// proxy's own address, so every such caller shared one rate-limit bucket and one
+// audit identity, and a single client sending a malformed header could exhaust
+// the bucket every client shares. Stopping instead keeps the real client the
+// trusted proxy appended. A malformed entry on the right still fails closed, so a
+// caller cannot push its way past a trusted hop.
 func forwardedChain(value string) []netip.Addr {
-	var result []netip.Addr
-	for _, part := range strings.Split(value, ",") {
-		addr, err := netip.ParseAddr(strings.TrimSpace(part))
-		if err != nil {
-			return nil
+	parts := strings.Split(value, ",")
+	usable := len(parts)
+	for usable > 0 {
+		if _, err := netip.ParseAddr(strings.TrimSpace(parts[usable-1])); err != nil {
+			break
 		}
+		usable--
+	}
+	result := make([]netip.Addr, 0, len(parts)-usable)
+	for _, part := range parts[usable:] {
+		addr, _ := netip.ParseAddr(strings.TrimSpace(part))
 		result = append(result, addr.Unmap())
 	}
 	return result
