@@ -1482,7 +1482,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					// 2h -> ... -> 24h) instead of re-hitting it every half
 					// hour; a successful relay or a cleared health resets the
 					// streak. A longer Retry-After still wins.
-					if p := s.accountErrorPenalty(candidate.Channel.ID); p > penalty {
+					if p := s.accountErrorPenalty(candidate.Channel.ID, !req.Probe && !req.Diagnostic); p > penalty {
 						penalty = p
 					}
 					s.observeAccountError(result.StatusCode)

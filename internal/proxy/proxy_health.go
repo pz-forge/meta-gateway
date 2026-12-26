@@ -405,14 +405,29 @@ const accountErrorMaxCooldown = 24 * time.Hour
 // heal on its own, so a fixed 30m cooldown would re-pick it every half hour
 // and fail again; the streak resets on a successful relay
 // (resetAccountErrorFails) or when the operator clears the member's health.
-func (s *Service) accountErrorPenalty(channelID int64) time.Duration {
+//
+// persist writes the streak to the channel row as well. The streak is channel
+// state, not process state, and it used to live in this map alone: every
+// deploy restarts the proxy, so a still-dead account went back to the 30m base
+// window and the next request failed the same way. Production showed 12 x 403
+// "banned" from one channel over 7h, each one in a fresh process — the
+// documented escalation never happened. Probes and diagnostics pass
+// persist=false: they must not arm a longer window for real traffic.
+func (s *Service) accountErrorPenalty(channelID int64, persist bool) time.Duration {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
 	if s.accountFails == nil {
 		s.accountFails = make(map[int64]int)
 	}
-	s.accountFails[channelID]++
-	n := s.accountFails[channelID]
+	n := s.accountFails[channelID] + 1
+	if persist && channelID > 0 && s.db != nil && s.db.Channel != nil {
+		if persisted, err := s.db.Channel.BumpAccountErrorStreak(channelID); err != nil {
+			log.Printf("proxy: persist account error streak channel=%d: %v", channelID, err)
+		} else if persisted > n {
+			n = persisted
+		}
+	}
+	s.accountFails[channelID] = n
 	penalty := accountErrorCooldown
 	for i := 1; i < n && penalty < accountErrorMaxCooldown; i++ {
 		penalty *= 2
@@ -423,8 +438,10 @@ func (s *Service) accountErrorPenalty(channelID int64) time.Duration {
 	return penalty
 }
 
-// resetAccountErrorFails clears the channel's consecutive account-error streak
-// after a successful relay.
+// resetAccountErrorFails drops the in-memory account-error streak after a
+// successful relay. The persisted copy is cleared by the same success path's
+// RecordRelaySuccess (one UPDATE next to consecutive_failures), so this stays
+// a map delete instead of a second write per request.
 func (s *Service) resetAccountErrorFails(channelID int64) {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
@@ -452,6 +469,14 @@ func (s *Service) ClearMemberRuntime(memberID, channelID int64, accountError boo
 	}
 	if accountError && channelID > 0 {
 		s.resetAccountErrorFails(channelID)
+		// The persisted streak is what arms the doubled penalty, so clearing
+		// only the map would leave the next real failure back on 1h+ while the
+		// rows the operator just cleared look healthy.
+		if s.db != nil && s.db.Channel != nil {
+			if err := s.db.Channel.ResetAccountErrorStreak(channelID); err != nil {
+				log.Printf("proxy: clear account error streak channel=%d: %v", channelID, err)
+			}
+		}
 	}
 }
 

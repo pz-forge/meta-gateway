@@ -18,10 +18,10 @@ func TestClearMemberRuntimeDropsStreaksAndCooldowns(t *testing.T) {
 	if got := s.transportPenalty(5, time.Minute); got != time.Minute {
 		t.Fatalf("transportPenalty before clear = %v, want 1m", got)
 	}
-	if got := s.accountErrorPenalty(7); got != accountErrorCooldown {
+	if got := s.accountErrorPenalty(7, false); got != accountErrorCooldown {
 		t.Fatalf("first account penalty = %v, want %v", got, accountErrorCooldown)
 	}
-	if got := s.accountErrorPenalty(7); got != 2*accountErrorCooldown {
+	if got := s.accountErrorPenalty(7, false); got != 2*accountErrorCooldown {
 		t.Fatalf("second account penalty = %v, want %v", got, 2*accountErrorCooldown)
 	}
 	s.recordModelCooldown(5, "gpt-x", time.Hour)
@@ -38,7 +38,7 @@ func TestClearMemberRuntimeDropsStreaksAndCooldowns(t *testing.T) {
 	if !s.isModelCooling(6, "gpt-x") {
 		t.Fatal("clearing member 5 must not release member 6")
 	}
-	if got := s.accountErrorPenalty(7); got != accountErrorCooldown {
+	if got := s.accountErrorPenalty(7, false); got != accountErrorCooldown {
 		t.Fatalf("account penalty after clear = %v, want base %v", got, accountErrorCooldown)
 	}
 }
@@ -48,12 +48,12 @@ func TestClearMemberRuntimeDropsStreaksAndCooldowns(t *testing.T) {
 func TestClearMemberRuntimeKeepsChannelAccountStreakForPlainClear(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	s := &Service{now: func() time.Time { return now }}
-	s.accountErrorPenalty(7)
-	s.accountErrorPenalty(7) // streak 2
+	s.accountErrorPenalty(7, false)
+	s.accountErrorPenalty(7, false) // streak 2
 
 	s.ClearMemberRuntime(9, 7, false)
 
-	if got := s.accountErrorPenalty(7); got != 4*accountErrorCooldown {
+	if got := s.accountErrorPenalty(7, false); got != 4*accountErrorCooldown {
 		t.Fatalf("account penalty after plain clear = %v, want %v", got, 4*accountErrorCooldown)
 	}
 }

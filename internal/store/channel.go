@@ -698,10 +698,48 @@ func (s *ChannelStore) RecordRelayFailure(channelID int64) (int, error) {
 	return next, nil
 }
 
-// RecordRelaySuccess resets the channel consecutive-failure counter.
+// RecordRelaySuccess resets the channel consecutive-failure counter and the
+// consecutive account-error streak. Both live on the same row and both mean
+// "the channel answered since the last failure", so one UPDATE keeps them in
+// step and costs nothing extra on the hot success path.
 func (s *ChannelStore) RecordRelaySuccess(channelID int64) error {
-	if _, err := s.db.Exec(`UPDATE channels SET consecutive_failures = 0 WHERE id = ?`, channelID); err != nil {
+	if _, err := s.db.Exec(`UPDATE channels SET consecutive_failures = 0, account_error_streak = 0 WHERE id = ?`, channelID); err != nil {
 		return fmt.Errorf("channel relay success: %w", err)
+	}
+	return nil
+}
+
+// BumpAccountErrorStreak advances the channel's consecutive account-level
+// failure streak and returns the new value. The streak drives the escalating
+// account_error cooldown (30m, 1h, 2h ... capped at 24h): a dead account does
+// not heal on its own, so re-picking it on the fixed 30m window only burns an
+// attempt on every half hour.
+//
+// It is persisted rather than kept in the proxy's memory because the condition
+// outlives the process: every deploy restarts the proxy, and a streak that
+// lived in a map started over at the base window each time. Production showed
+// exactly that — 12 x 403 "banned" from one channel in 7h, each in a fresh
+// process, so the penalty never escalated past 30m.
+func (s *ChannelStore) BumpAccountErrorStreak(channelID int64) (int, error) {
+	var next int
+	if err := s.db.QueryRow(`UPDATE channels SET account_error_streak = account_error_streak + 1 WHERE id = ? RETURNING account_error_streak`, channelID).Scan(&next); err != nil {
+		// SQLite supports RETURNING since 3.35; fall back for older builds.
+		if _, err2 := s.db.Exec(`UPDATE channels SET account_error_streak = account_error_streak + 1 WHERE id = ?`, channelID); err2 != nil {
+			return 0, fmt.Errorf("channel account error streak: %w", err2)
+		}
+		_ = s.db.QueryRow(`SELECT account_error_streak FROM channels WHERE id = ?`, channelID).Scan(&next)
+	}
+	return next, nil
+}
+
+// ResetAccountErrorStreak clears the channel's consecutive account-error streak
+// outside a successful relay. The success path clears it in the same UPDATE as
+// consecutive_failures; this explicit form is for the admin "clear health"
+// action, which must not leave a doubled penalty armed behind the operator's
+// back once the channel rows look clean.
+func (s *ChannelStore) ResetAccountErrorStreak(channelID int64) error {
+	if _, err := s.db.Exec(`UPDATE channels SET account_error_streak = 0 WHERE id = ?`, channelID); err != nil {
+		return fmt.Errorf("channel account error reset: %w", err)
 	}
 	return nil
 }

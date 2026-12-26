@@ -20,16 +20,16 @@ func TestAccountErrorPenaltySequence(t *testing.T) {
 		8 * time.Hour, 16 * time.Hour, 24 * time.Hour, 24 * time.Hour,
 	}
 	for i, w := range want {
-		if got := s.accountErrorPenalty(42); got != w {
+		if got := s.accountErrorPenalty(42, false); got != w {
 			t.Fatalf("penalty #%d = %v, want %v", i+1, got, w)
 		}
 	}
 	// Another channel keeps its own independent streak.
-	if got := s.accountErrorPenalty(7); got != accountErrorCooldown {
+	if got := s.accountErrorPenalty(7, false); got != accountErrorCooldown {
 		t.Fatalf("other channel penalty = %v, want %v", got, accountErrorCooldown)
 	}
 	s.resetAccountErrorFails(42)
-	if got := s.accountErrorPenalty(42); got != accountErrorCooldown {
+	if got := s.accountErrorPenalty(42, false); got != accountErrorCooldown {
 		t.Fatalf("penalty after reset = %v, want %v", got, accountErrorCooldown)
 	}
 }
