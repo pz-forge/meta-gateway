@@ -295,7 +295,7 @@ func (h *TeamHandler) AdminAuth(legacy func(string) bool) func(http.Handler) htt
 			}
 			// Limited administrators only get the team-management API. Everything
 			// else, including newly added endpoints, defaults to owner-only.
-			if p.User.Role == "admin" && !strings.HasPrefix(r.URL.Path, "/admin/team/") && !(r.Method == http.MethodGet && r.URL.Path == "/admin/mode") {
+			if p.User.Role == "admin" && !teamPathAllows(r.Method, r.URL.Path) {
 				teamFail(w, 403, "owner_required")
 				return
 			}
@@ -312,6 +312,34 @@ func (h *TeamHandler) AdminAuth(legacy func(string) bool) func(http.Handler) htt
 		})
 	}
 }
+
+// teamPathAllows reports whether a limited administrator may reach this request
+// path: the team-management API, plus a read-only GET of /admin/mode.
+//
+// The scope is decided on path segments instead of a raw string prefix so the
+// authorization decision does not depend on some other middleware having tidied
+// the path first. Today the request never reaches here with dot segments or
+// doubled slashes (the router matches on the same r.URL.Path this reads), but a
+// prefix test is the kind of check that silently turns into a limited-admin
+// bypass if that upstream normalisation ever changes or moves after this
+// middleware. Anything that is not unambiguously under /admin/team/<segment> is
+// therefore treated as outside the team API.
+func teamPathAllows(method, path string) bool {
+	if method == http.MethodGet && path == "/admin/mode" {
+		return true
+	}
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	if len(segments) < 3 || segments[0] != "admin" || segments[1] != "team" {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func teamOwner(w http.ResponseWriter, r *http.Request) bool {
 	p := teamActor(r)
 	if p != nil && p.User != nil && p.User.Role != "owner" {
