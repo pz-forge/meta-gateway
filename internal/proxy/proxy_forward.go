@@ -1015,7 +1015,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				streamErrorFrameMessage = ""
 				var streamErrFrame streamErrorFrame
 				if req.Stream && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
+					peekStarted := time.Now()
 					first, silent, peekErr := peekStreamStartWithTimeout(result.Body, timeouts.FirstByte)
+					// The first-byte wait is spent inside this attempt. When the peek
+					// fails the attempt really held the request for header latency plus
+					// up to the whole first-byte budget, and the walk records no
+					// total_ms on anything but the last attempt, so reporting only the
+					// header latency leaves the timeline unreadable: production logged
+					// an attempt as 11.9s that actually held the request for about 42s.
+					peekWaitMs := int(time.Since(peekStarted).Milliseconds())
 					if peekErr == nil && !silent {
 						streamErrFrame, streamErrorFrameFound = firstFrameStreamError(first)
 					}
@@ -1028,7 +1036,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						result = &relay.Result{
 							StatusCode: result.StatusCode,
 							Header:     result.Header,
-							LatencyMs:  result.LatencyMs,
+							LatencyMs:  result.LatencyMs + peekWaitMs,
 							Err:        fmt.Errorf("proxy: stream closed before first byte: %w", peekErr),
 						}
 						streamInterrupted = true
@@ -1041,7 +1049,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						result = &relay.Result{
 							StatusCode: result.StatusCode,
 							Header:     result.Header,
-							LatencyMs:  result.LatencyMs,
+							LatencyMs:  result.LatencyMs + peekWaitMs,
 							Err:        fmt.Errorf("proxy: stream ended silently before any content: %w", ErrEmptyCompletion),
 						}
 						streamInterrupted = true
@@ -1064,7 +1072,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						result = &relay.Result{
 							StatusCode: status,
 							Header:     result.Header,
-							LatencyMs:  result.LatencyMs,
+							LatencyMs:  result.LatencyMs + peekWaitMs,
 							Err:        fmt.Errorf("proxy: stream opened with an error frame: %s", msg),
 						}
 					default:
