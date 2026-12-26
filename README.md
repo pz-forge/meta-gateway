@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 321 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 322 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.52 | **响应缓存写入不再每次全表扫描**：`put` 在每一条可缓存的成功响应上都会执行，却每次都从 LRU 尾部把整张表走一遍找过期项（内存里 `entries` 上限默认 256，但可配到很大），走的还是 `get` 要抢的同一把锁。等于每次缓存写入 O(n)。本轮把清理改成**两条路径**：①按时间摊销——最多每 30s 做一次全量清扫（`responseCacheSweepInterval`，配 `sweepVisits` 计数可观测）；②缓存已满时再做一次**有界**清扫（`responseCacheSweepBudget = 64` 条），剩下的靠 LRU 淘汰。过期条目本来就被 `get` 顺手丢弃，延后清扫只影响内存回收时机，不影响命中；`snapshot()` 在管理接口里做一次全量清扫，保证 `entries` 报的是活条目数。新增 `internal/httpapi/response_cache_sweep_budget_test.go`（4 例：未满且未到间隔时 50 次 put 扫描 0 条、满表 put 扫描不超预算且新键不被自己挤掉、跨间隔确实回收 40 条、snapshot 只报活条目）。 |
 | v4.193.51 | **粘性会话的热路径不再每次请求全表扫描**：`StickyStore.Bind` 跑在「一次转发成功」之后，却每次都调 `pruneLocked` 把整张表（上限 10000 条）扫一遍，容量满时再全表扫一遍找最早过期项，而且全程持有 `s.mu`——所有 `Lookup`/`Refresh` 都要抢这把锁。等于每个成功请求都在锁里付 O(n)，表越满越慢。本轮把清理改成**摊销**（新增 `nextPrune`，间隔取 `ttl/4`，下限 1s、上限 30s，配合 `prunes` 计数可观测），把「满容量淘汰」改成**有界采样**（`stickyEvictionSample = 16` 个候选里挑最早过期的；`Bind` 会续期，所以最早过期就是最久未用，语义不变）。过期绑定不会被复活：`Lookup`/`Refresh` 自己校验过期时间，延后清扫只影响内存回收时机；`Stats`/`Snapshot` 仍每次全量清理，管理页数字不受影响。新增 `internal/routing/sticky_prune_budget_test.go`（3 例：单时刻 200 次 Bind 最多清理 1 次、满容量仍精确等于上限且新键不被自己挤掉、延后清扫下过期键仍不可用）。 |
 | v4.193.50 | **上游返回 gzip 压缩体时，网关自己解析的那几条路径不再读到压缩字节**：net/http 只在「请求没显式写 Accept-Encoding」时替我们解压；渠道 `header_override` 里写一句 `{"Accept-Encoding": "gzip"}`（该名字不在 `forbiddenOverrideHeaders` 里，很自然的一个省带宽配置）就会让它跳过解压，于是压缩后的字节直达网关。后果分两种：用量统计按 JSON 解析拿不到 token（静默少计），强制流聚合按行扫描 `data:` 一行也读不到，**上游明明已经完整回完的请求被网关判成失败**；被截断的 gzip 还会以干净 EOF 结束，正好骗过第 194 轮的截断检测。本轮在唯一构造 `relay.Result` 的地方（`ForwardWithHeaders`）统一处理：`Content-Encoding: gzip` 且 body 真以 gzip 魔数开头时才解压，并删掉随之失效的 `Content-Encoding` / `Content-Length`；魔数不符则原样放行（用 `bufio.Peek`，不会吃掉字节）；`br`/`zstd` 等不支持的直接不动。`Models()` 同步走这条路径。新增 `internal/relay/decompress_test.go`（6 个用例：JSON、SSE、说谎的头、br 放行、截断、模型列表）；**回滚后立刻红**（`body = "\x1f\x8b..."`、截断体读到干净 EOF）。 |
 | v4.193.49 | **流式「首字节超时」尝试的耗时不再漏记**：`peekStreamStartWithTimeout` 失败时重建 `relay.Result` 只带了上游响应头延迟（`LatencyMs: result.LatencyMs`），等待首字节的那段时间（最长一整个 `FirstByte` 预算）完全丢失；而除最后一次尝试外，`total_ms` 恒为 0，于是这条尝试的真实耗时无处可查。生产实证：某次请求日志里第 1 次尝试记为 **11.9s**，实际它把请求卡了约 **42s**（该请求总共 106s），排障时完全对不上号。本轮把 peek 等待折叠进该尝试的 `LatencyMs`（首字节失败 / 静默空流 / 开流即 error 帧三条分支），成功路径不变（成功流的首字节由投递层单独测，避免重复计时）。新增测试 `TestPeekFailureRecordsTheFirstByteWait`：让上游 200 后延迟 220ms 才断，断言失败尝试的 `latency_ms ≥ 220`；**回滚改动后立刻红**（`latency_ms = 0`）。 |

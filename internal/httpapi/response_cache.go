@@ -92,6 +92,11 @@ type responseCache struct {
 	evictedExpired  uint64
 	evictedCapacity uint64
 	cleared         uint64
+	// nextSweep bounds how often put may walk the whole LRU list to reclaim
+	// expired entries; sweepVisits counts the entries that walk actually touched
+	// so the hot-path budget stays observable.
+	nextSweep   time.Time
+	sweepVisits uint64
 	// bytes is the body payload currently held by live entries (sum of
 	// len(entry.body)). With maxEntries × maxBody as the hard ceiling, this is
 	// the number an operator needs to tell how close the cache is to its
@@ -361,6 +366,18 @@ func (c *responseCache) get(key string) (*responseCacheEntry, bool) {
 	return entry, true
 }
 
+// responseCacheSweepInterval bounds how often a put may sweep the whole LRU list.
+// put runs on every cacheable successful response, so a full sweep per store would
+// make a cache write O(entries) while holding the same mutex every get needs. A
+// stale entry is invisible to get regardless (it checks expiresAt), so deferring
+// the sweep only delays reclaiming its memory.
+const responseCacheSweepInterval = 30 * time.Second
+
+// responseCacheSweepBudget caps the extra sweep a put does when the cache is full
+// and it needs room. Bundled with LRU eviction this reclaims dead entries without
+// walking the list, so a full cache still costs a bounded amount per write.
+const responseCacheSweepBudget = 64
+
 // put stores a response body for ttl, evicting expired entries first and then
 // the least-recently-used entry if the cache is at capacity. header supplies the
 // diagnostic echo headers, which are replayed with the body.
@@ -375,14 +392,13 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 		c.removeLocked(el)
 		c.replaced++
 	}
-	for el := c.order.Back(); el != nil; {
-		prev := el.Prev()
-		entry := el.Value.(*responseCacheEntry)
-		if !entry.expiresAt.After(now) {
-			c.removeLocked(el)
-			c.evictedExpired++
-		}
-		el = prev
+	if !now.Before(c.nextSweep) {
+		c.sweepExpiredLocked(now, 0)
+		c.nextSweep = now.Add(responseCacheSweepInterval)
+	} else if c.order.Len() >= c.maxEntries {
+		// Full and no cheap sweep due yet: reclaim at most a handful of dead
+		// entries, then fall through to LRU eviction for the rest.
+		c.sweepExpiredLocked(now, responseCacheSweepBudget)
 	}
 	for c.order.Len() >= c.maxEntries {
 		back := c.order.Back()
@@ -405,6 +421,28 @@ func (c *responseCache) put(key string, status int, contentType string, body []b
 	c.entries[key] = c.order.PushFront(entry)
 	c.stored++
 	c.bytes += int64(len(entry.body))
+}
+
+// sweepExpiredLocked drops entries whose TTL has passed, walking from the least
+// recently used end. budget 0 means "walk the whole list"; a positive budget stops
+// after that many entries, which is what put uses when the cache is full but the
+// next scheduled sweep is not due yet.
+func (c *responseCache) sweepExpiredLocked(now time.Time, budget int) {
+	visited := 0
+	for el := c.order.Back(); el != nil; {
+		prev := el.Prev()
+		entry := el.Value.(*responseCacheEntry)
+		visited++
+		if !entry.expiresAt.After(now) {
+			c.removeLocked(el)
+			c.evictedExpired++
+		}
+		if budget > 0 && visited >= budget {
+			break
+		}
+		el = prev
+	}
+	c.sweepVisits += uint64(visited)
 }
 
 func (c *responseCache) removeLocked(el *list.Element) {
@@ -581,6 +619,10 @@ type responseCacheStats struct {
 func (c *responseCache) snapshot() responseCacheStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// put only sweeps on an interval now, so drop dead entries here to keep the
+	// reported entry count live rather than "live plus not yet reclaimed". This
+	// runs on an admin request, where a full walk is affordable.
+	c.sweepExpiredLocked(c.now(), 0)
 	var hitRate float64
 	if total := c.hits + c.misses; total > 0 {
 		hitRate = float64(c.hits) / float64(total)
