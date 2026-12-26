@@ -413,6 +413,24 @@ const accountErrorMaxCooldown = 24 * time.Hour
 // "banned" from one channel over 7h, each one in a fresh process — the
 // documented escalation never happened. Probes and diagnostics pass
 // persist=false: they must not arm a longer window for real traffic.
+// applyAccountErrorWindow returns the cool-down to apply for an account-level
+// failure: the escalating account window when the failure comes from real
+// traffic, or the penalty already computed when it comes from a probe or a
+// diagnostic.
+//
+// Probes and diagnostics only reached accountErrorPenalty for its return value,
+// but calling it also advanced the in-memory streak. Every cooling writer already
+// ignores probe traffic, so that side effect was pure pollution: two probe
+// failures in one process left the streak at 2, and the next real failure was
+// computed as 3 and parked the channel for 2h instead of the 30m base the probe
+// was documented not to arm. They now skip the escalation entirely.
+func (s *Service) applyAccountErrorWindow(channelID int64, escalate bool, current time.Duration) time.Duration {
+	if !escalate {
+		return current
+	}
+	return s.accountErrorPenalty(channelID, true)
+}
+
 func (s *Service) accountErrorPenalty(channelID int64, persist bool) time.Duration {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()

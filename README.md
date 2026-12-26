@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 336 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 337 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.68 | **探活/诊断的失败会把真实流量的冷却越抬越高**：`accountErrorPenalty` 的注释明确写着「probes and diagnostics pass persist=false: they must not arm a longer window for real traffic」，而真实实现只守住了数据库（persist=false 不写渠道行），**没守住内存里的 streak**：探活每失败一次，`accountFails[channel]` 照样 +1。同一进程里探活失败两次后，下一次真实失败按 streak=3 计算，直接把渠道停 **2 小时**（30m 的 4 倍），而这正是那句注释承诺不会发生的事。老的回归测试之所以没抓到，是因为它用**全新 Service** 验证「探活后再真实失败」——生产里探活与下一次真实请求之间没有重启，内存永远是热的。本轮在失败的决策点新增 `applyAccountErrorWindow(channelID, escalate, current)`：探活/诊断直接保留当前 penalty，完全不碰 streak；真实流量才走升级。新增 2 条测试；**红检：去掉 escalate 分支后，探活立刻返回 30m、把 1m30s 的 Retry-After 覆盖掉，两条用例 FAIL**。 |
 | v4.193.67 | **短冷却会把长冷却顶掉——账户级封禁的「停车」被一次小故障提前解除**：`RecordFailure` 和 `CoolByChannel` 都是直接 `cooldown_until = 新值`，谁后写谁算。一个账户级故障（余额为负、被封禁）会把整条渠道的成员停 30m→1h→2h→24h，但只要同一条成员上再发生一次**代价更低**的失败——连接重置这类 60 秒档、5xx 这类 5 分钟档——窗口就被原地改写成 60 秒，成员几分钟后回到选路里，再次撞上同一个死账户、再停一次；而此时 `fail_count` 还理直气壮地记着「连续第 4 次」，窗口却只剩 60 秒。本轮把「失败绝不缩短已有更长的冷却」写成显式规则：`RecordFailure` 在 Go 侧取 `max(新窗口, 已有窗口)`，`CoolByChannel` 在 SQL 里用 `CASE WHEN cooldown_until > 新值 THEN cooldown_until ELSE 新值 END`；`fail_count` 的递进逻辑一字未动，真正的「更长惩罚」照旧覆盖（有测试盯着）。新增 2 条测试；**红检：退回旧实现后，4h→1m、8h→30m 的缩短立刻 FAIL**。 |
 | v4.193.66 | **受限管理员的作用域判定不再依赖「别人先把路径洗干净」**：`role=admin` 的受限管理员只允许走团队管理 API 和 `GET /admin/mode`，其余一律 owner-only；这条判定原先写成 `strings.HasPrefix(r.URL.Path, "/admin/team/")`。字符串前缀在路径被规范化之前是**放行**的——`/admin/team/../sites`、`/admin//team/members`、`/admin/team/x/../../sites` 全都满足前缀。今天它不构成越权，因为路由层用的就是同一个 `r.URL.Path`（脏路径匹配不到 `/admin/sites`，只会 404）；但这意味着**这条授权边界实际是由另一处的路径规范化兜住的**，一旦中间件顺序变化、或换用 `UseEncodedPath`/`CleanPath` 之后再走到这里，前缀判定就会直接把受限管理员放进 owner-only 接口（自我更新、runtime 设置、渠道凭据）。本轮把它改成按路径段判定：必须以 `admin/team/<非空段>` 开头，含空段、`.`、`..` 一律拒绝，`/admin/team` 与 `/admin/team/` 同样拒绝（与旧行为一致）。**合法路径行为零变化**，新增 20 条表驱动用例；**红检：把实现换回字符串前缀后，`/admin/team/../sites` 等 4 条用例立刻 FAIL**。 |
 | v4.193.65 | **上游自报的 token 账目自相矛盾，而且此前完全不可见**：同一条 usage 里 `total_tokens` 与它自己的 `prompt_tokens`/`completion_tokens` 可以对不上——生产实证渠道 32/33 的 10 条记录全是 `prompt + completion` 比 `total_tokens` 多 **恒定 7 个 token**（如 34373+46 对 34412、24891+40 对 24924）。网关沿用上一轮定下的原则：不替上游编数字，三个数按原样落库；但这些矛盾行谁也没法发现，对账时只能手工重算。本轮新增 `Tokens.TotalDrift()`：仅在三个数俱全、且没有 cache 读写/推理明细（这类协议里 total 本来就该更大）时算出差值，并把它写进计费证据 JSON 的 `total_drift_tokens`，于是「哪家上游在谎报」可以直接从账目里查出来。**不动计费、不动落库计数**，既有「不臆测上游数字」的测试照旧通过；新增 5 条测试（差值上报 / 一致时静默 / cache 与推理不误报 / 单边缺失不报 / Normalize 后计数不被改写），**红检：把 `TotalDrift` 改成 `return 0` 后报「drift = 0, want 7」**。 |

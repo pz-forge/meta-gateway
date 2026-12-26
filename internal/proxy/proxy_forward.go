@@ -1492,7 +1492,12 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					// 2h -> ... -> 24h) instead of re-hitting it every half
 					// hour; a successful relay or a cleared health resets the
 					// streak. A longer Retry-After still wins.
-					if p := s.accountErrorPenalty(candidate.Channel.ID, !req.Probe && !req.Diagnostic); p > penalty {
+					// Probes and diagnostics are excluded on purpose: every writer
+					// below already ignores them, so calling the escalation here
+					// only advanced the in-memory streak (persist=false never
+					// touches the database) and two probe failures were enough to
+					// make the next real failure jump straight to a 4x window.
+					if p := s.applyAccountErrorWindow(candidate.Channel.ID, !req.Probe && !req.Diagnostic, penalty); p > penalty {
 						penalty = p
 					}
 					s.observeAccountError(result.StatusCode)
