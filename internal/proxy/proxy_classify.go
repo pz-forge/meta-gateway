@@ -191,6 +191,26 @@ func isAccountLevelError(status int, text string) bool {
 			strings.Contains(lower, "funds") || strings.Contains(lower, "quota")) {
 		return true
 	}
+	// Banned relay accounts. A new-api style upstream answers 403 with
+	// {"error":{"code":"user_relay_banned","message":"您已被封禁，请联系管理员。"}}
+	// when the account our channel authenticates with has been banned upstream.
+	// That is the channel's credential, not the caller's request, so it has to
+	// fail over and cool the channel instead of being passed through as a
+	// client error — production was handing users "您已被封禁" for a ban they
+	// had nothing to do with, and kept routing to the dead account.
+	if strings.Contains(lower, "relay_banned") {
+		return true
+	}
+	if strings.Contains(lower, "banned") &&
+		(strings.Contains(lower, "account") || strings.Contains(lower, "user") ||
+			strings.Contains(lower, "relay") || strings.Contains(lower, "key")) {
+		return true
+	}
+	if strings.Contains(lower, "封禁") &&
+		(strings.Contains(lower, "您") || strings.Contains(lower, "账号") ||
+			strings.Contains(lower, "帐号") || strings.Contains(lower, "用户")) {
+		return true
+	}
 	return false
 }
 
