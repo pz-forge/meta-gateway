@@ -253,12 +253,6 @@ type LatencyHistogram struct {
 	SampleSize int `json:"sample_size"`
 }
 
-// canceledOutcomePredicate excludes client-canceled requests (and requests still
-// delivering) from failure statistics: a user closing their terminal or agent
-// aborting a stream is not a channel failure and must not trip alerts or
-// degrade routing. Both proxy_logs and the delivery path set
-// completion_outcome='canceled' for those rows.
-//
 // deliveredElsewhereOutcome is set by the proxy_log_delivery_recoveries GC job
 // on a promoted failover row: deleting a channel erases the attempt that
 // actually answered, so the merge repair re-promotes the last attempt left over
@@ -266,9 +260,18 @@ type LatencyHistogram struct {
 // stands for was delivered, and reporting it as an outage blames a healthy
 // channel for an error it did not cause. The ledger (usage_records) survives the
 // deletion, which is how the GC job knows the difference.
+//
+// A row carrying it is a delivered request, so it counts in the request totals
+// (a request happened) but never in the failed counts: failedDeliveryPredicate
+// and the channel diagnostics both skip it.
 const deliveredElsewhereOutcome = "delivered_elsewhere"
 
-const canceledOutcomePredicate = `COALESCE(completion_outcome, '') NOT IN ('canceled', 'pending', '` + deliveredElsewhereOutcome + `')`
+// canceledOutcomePredicate excludes client-canceled requests (and requests still
+// delivering) from failure statistics: a user closing their terminal or agent
+// aborting a stream is not a channel failure and must not trip alerts or
+// degrade routing. Both proxy_logs and the delivery path set
+// completion_outcome='canceled' for those rows.
+const canceledOutcomePredicate = `COALESCE(completion_outcome, '') NOT IN ('canceled', 'pending')`
 
 // clientErrorPredicate excludes upstream 400/422 responses from failure
 // statistics: those are malformed client requests (unknown model name, invalid
@@ -287,7 +290,8 @@ const clientErrorPredicate = `NOT (status IN (400, 422))`
 // and canceledOutcomePredicate as needed. prefix is a table alias plus dot
 // ("" or "l." or "pl.").
 func failedDeliveryPredicate(prefix string) string {
-	return "(" + prefix + "status >= 400 OR COALESCE(" + prefix + "completion_outcome, '') = 'failed')"
+	return "(" + prefix + "status >= 400 OR COALESCE(" + prefix + "completion_outcome, '') = 'failed')" +
+		" AND COALESCE(" + prefix + "completion_outcome, '') <> '" + deliveredElsewhereOutcome + "'"
 }
 
 // FailRate returns (total, failed) relay requests since the given time.

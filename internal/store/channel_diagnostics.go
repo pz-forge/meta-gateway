@@ -146,6 +146,14 @@ func diagnosticCountsAsError(status int, outcome string) bool {
 	if outcome == "canceled" || outcome == "pending" {
 		return false
 	}
+	// A promoted failover row whose real delivery happened on a channel that has
+	// since been deleted keeps the failed attempt's status (see
+	// deliveredElsewhereOutcome). The request was delivered, so it must not show
+	// up as an error on this channel: the fail-rate screen already skips it via
+	// failedDeliveryPredicate, and the two views have to agree.
+	if outcome == deliveredElsewhereOutcome {
+		return false
+	}
 	if status == 400 || status == 422 {
 		return false
 	}

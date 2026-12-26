@@ -31,6 +31,9 @@ func TestChannelDiagnosticsIgnoresClientNoise(t *testing.T) {
 	seed("r-400", 400, "failed", "invalid_request", "")
 	seed("r-502", 502, "failed", "upstream_status_502", "")
 	seed("r-ok", 200, "ok", "", "")
+	// Promoted failover row from a deleted channel: the request was delivered,
+	// so it counts as a request but never as an error on this channel.
+	seed("r-delivered-elsewhere", 429, deliveredElsewhereOutcome, "upstream_status_429", "")
 
 	items, err := db.ChannelModelDiagnostics(77, 7)
 	if err != nil {
@@ -40,8 +43,8 @@ func TestChannelDiagnosticsIgnoresClientNoise(t *testing.T) {
 		t.Fatalf("got %d model rows, want 1", len(items))
 	}
 	it := items[0]
-	if it.Requests != 5 {
-		t.Fatalf("requests = %d, want 5", it.Requests)
+	if it.Requests != 6 {
+		t.Fatalf("requests = %d, want 6", it.Requests)
 	}
 	if it.StreamInterruptions != 0 {
 		t.Fatalf("stream_interruptions = %d, want 0 (client canceled is not an upstream interrupt)", it.StreamInterruptions)

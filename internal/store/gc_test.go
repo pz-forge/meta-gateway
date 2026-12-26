@@ -325,11 +325,11 @@ func TestGCMarksPromotedFailoverRowDeliveredElsewhere(t *testing.T) {
 		t.Fatalf("failed request was relabelled %q", outcome)
 	}
 
-	// The delivered request must no longer be reported as an outage; the real
-	// failure must still be.
+	// The delivered request still counts as a request but must never be reported
+	// as an outage; the real failure must still be.
 	total, failed := db.ProxyLog.FailRate(time.Now().Add(-time.Hour))
-	if total != 1 || failed != 1 {
-		t.Fatalf("fail rate = %d/%d, want 1/1 (delivered request excluded, real failure kept)", failed, total)
+	if total != 2 || failed != 1 {
+		t.Fatalf("fail rate = %d failed / %d total, want 1 failed / 2 total (delivered request counted, not failed; real failure kept)", failed, total)
 	}
 
 	// Idempotent: a second pass has nothing left to relabel.

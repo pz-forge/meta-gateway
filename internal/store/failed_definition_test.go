@@ -31,13 +31,18 @@ func TestFailedDefinitionSharedByAlertsAndSessions(t *testing.T) {
 	seed("client-422", 77, 422, "failed", "")
 	seed("canceled-499", 77, 499, "canceled", "")
 	seed("canceled-200", 78, 200, "canceled", "")
+	// A promoted failover row left behind by a channel deletion: the attempt
+	// failed, but the request was delivered by the channel that no longer
+	// exists. It counts as a request and must not appear as a failure anywhere.
+	seed("delivered-elsewhere", 77, 429, deliveredElsewhereOutcome, "")
 
 	since := time.Now().UTC().Add(-time.Hour)
 	total, failed := db.ProxyLog.FailRate(since)
-	// total drops canceled rows (499/200-canceled) => 6 rows; failed counts the
-	// empty-brief 200, the error frame and the 502, but not 400/422.
-	if total != 6 || failed != 3 {
-		t.Fatalf("FailRate = %d total / %d failed, want 6/3", total, failed)
+	// total drops canceled rows (499/200-canceled) and keeps the delivered row
+	// => 7 rows; failed counts the empty-brief 200, the error frame and the 502,
+	// but not 400/422 and not the delivered-elsewhere 429.
+	if total != 7 || failed != 3 {
+		t.Fatalf("FailRate = %d total / %d failed, want 7/3", total, failed)
 	}
 
 	channels, err := db.ProxyLog.TopFailingChannels(since, 5)
