@@ -25,6 +25,8 @@ func (db *DB) TokenDriftByChannel(days, limit int) ([]TokenDriftRow, error) {
 		       COALESCE(SUM(ABS(COALESCE(total_tokens, 0) - COALESCE(prompt_tokens, 0) - COALESCE(completion_tokens, 0))), 0)
 		FROM usage_records
 		WHERE created_at >= datetime('now', ?)
+		  AND COALESCE(cache_read_tokens, 0) = 0
+		  AND COALESCE(cache_creation_tokens, 0) = 0
 		  AND COALESCE(total_tokens, 0) <> COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)
 		GROUP BY 1
 		ORDER BY 3 DESC, 2 DESC

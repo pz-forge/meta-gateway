@@ -268,6 +268,12 @@ type UsageBillingSummaryRow struct {
 	// cost derived from it disagree with what was actually metered. These two
 	// columns surface that instead of leaving it buried in billing_evidence,
 	// where the only way to see it was to open the database.
+	//
+	// Rows carrying cache detail are excluded, matching usage.Tokens.TotalDrift:
+	// when an upstream bills cache reads or cache creation separately, a total
+	// larger than prompt+completion is legitimate, not a misreport. Counting
+	// them here reported 1,549 tokens of drift where the comparable figure was
+	// 421 — 72% of the alarm was an accounting convention.
 	DriftRecords int64 `json:"drift_records"`
 	DriftTokens  int64 `json:"drift_tokens"`
 }
@@ -285,8 +291,8 @@ func (db *DB) UsageBillingSummary(days int) ([]UsageBillingSummaryRow, error) {
 	rows, err := db.Query(`SELECT COALESCE(NULLIF(billing_status, ''), 'unpriced'),
 			COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
 			COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cost), 0),
-			COALESCE(SUM(CASE WHEN COALESCE(total_tokens, 0) <> COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(ABS(COALESCE(total_tokens, 0) - COALESCE(prompt_tokens, 0) - COALESCE(completion_tokens, 0))), 0)
+			COALESCE(SUM(CASE WHEN COALESCE(cache_read_tokens, 0) = 0 AND COALESCE(cache_creation_tokens, 0) = 0 AND COALESCE(total_tokens, 0) <> COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN COALESCE(cache_read_tokens, 0) = 0 AND COALESCE(cache_creation_tokens, 0) = 0 THEN ABS(COALESCE(total_tokens, 0) - COALESCE(prompt_tokens, 0) - COALESCE(completion_tokens, 0)) ELSE 0 END), 0)
 		FROM usage_records
 		WHERE created_at >= datetime('now', ?)
 		GROUP BY 1 ORDER BY 2 DESC`, fmt.Sprintf("-%d days", days))
