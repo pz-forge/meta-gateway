@@ -46,3 +46,11 @@ func redactSecrets(text string) string {
 	}
 	return text
 }
+
+// RedactSecrets runs the same masking over error text that is assembled outside
+// this package. proxy_logs.error_detail is served to members, so the delivery
+// completion path has to mask anything it copies out of an upstream error
+// before it stores it.
+func RedactSecrets(text string) string {
+	return redactSecrets(text)
+}

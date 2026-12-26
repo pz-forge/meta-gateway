@@ -56,6 +56,12 @@ type Result struct {
 	// upstream that strips usage would otherwise meter zero tokens, and the call
 	// would ride free.
 	PromptEstimate int
+	// StreamErr is the error that stopped the client-facing body copy after
+	// bytes had already gone out: a reset upstream connection, a short read, a
+	// broken downstream write. Err covers failures before delivery, so a
+	// mid-stream break used to leave no trace at all on the attempt row and the
+	// operator could only see the generic "stream interrupted" label.
+	StreamErr error
 	// StreamAnomaly reports that a streaming body was deliberately truncated
 	// by the proxy's duplicate-reasoning guard: an upstream answered with its
 	// reasoning copied into content and no tool calls, so the stream ends with

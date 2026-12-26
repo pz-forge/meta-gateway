@@ -1296,6 +1296,11 @@ func writeUpstreamResult(w http.ResponseWriter, requestCtx context.Context, requ
 	bytesWritten, copyErr := copyUpstreamBody(w, tee, stream, onProgress)
 	if copyErr != nil {
 		log.Printf("relay: copy upstream response request_id=%s: %v", requestID, copyErr)
+		// Keep the cause on the result: the completion pass writes it into
+		// error_detail, so a 200 that broke mid-body says whether the upstream
+		// reset, the read came up short, or the downstream write failed instead of
+		// only "stream interrupted".
+		result.StreamErr = copyErr
 		if stream && onStreamError != nil {
 			onStreamError()
 		}

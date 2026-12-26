@@ -18,6 +18,22 @@ import (
 	"github.com/lan/meta-gateway/internal/usage"
 )
 
+// detailSuffix renders an error for proxy_logs.error_detail: masked (the column
+// is served to members and the text may quote an upstream URL or API key) and
+// clipped, so one pathological error cannot balloon the row. Returns "" when
+// there is nothing to say.
+func detailSuffix(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := proxy.RedactSecrets(err.Error())
+	cut, clipped := textclip.Bytes(text, 300)
+	if clipped {
+		return ": " + cut + "…"
+	}
+	return ": " + cut
+}
+
 // observedWriter tracks the status and first write error so a broken stream
 // is not mistaken for success. For SSE responses it also sniffs the byte
 // stream for a protocol-level terminal signal (finish_reason / stop_reason /
@@ -477,16 +493,19 @@ func (h *RelayHandler) writeObservedUpstreamResult(w http.ResponseWriter, ctx co
 			switch streamFailureBrief {
 			case "stream_interrupted":
 				streamFailureDetail = "upstream stream ended without a terminal signal; the client received a stream_interrupted frame"
+				// The copy loop knows why the body stopped (reset by peer, short
+				// read, downstream write failure). Without it every mid-stream break
+				// reads the same, and "was it the channel or the client?" cannot be
+				// answered from the log after the fact.
+				if result != nil {
+					streamFailureDetail += detailSuffix(result.StreamErr)
+				}
 			case "stream_error_frame":
 				streamFailureDetail = "upstream sent a protocol error frame after partial stream output"
 			case "stream_delivery_error":
 				streamFailureDetail = "stream reached its terminal event but the attempt carried an error after delivery"
-				if result != nil && result.Err != nil {
-					if cut, clipped := textclip.Bytes(result.Err.Error(), 300); clipped {
-						streamFailureDetail += ": " + cut + "…"
-					} else {
-						streamFailureDetail += ": " + cut
-					}
+				if result != nil {
+					streamFailureDetail += detailSuffix(result.Err)
 				}
 			}
 			_, err := h.db.Exec(`UPDATE proxy_logs

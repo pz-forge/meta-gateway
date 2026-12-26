@@ -135,11 +135,23 @@ func TestObservedDeliveryLabelsPostFirstByteStreamFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, sse, wantOutcome, wantBrief string
 		canceled                          bool
+		bodyErr                           error
+		mustDetail, notDetail             string
 	}{
-		{"truncated", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "failed", "stream_interrupted", false},
-		{"error-frame", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}\n\n", "failed", "stream_error_frame", false},
-		{"client-cancel", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "canceled", "", true},
-		{"completed", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n", "ok", "", false},
+		{"truncated", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "failed", "stream_interrupted", false, nil, "", ""},
+		{"error-frame", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}\n\n", "failed", "stream_error_frame", false, nil, "", ""},
+		{"client-cancel", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n", "canceled", "", true, nil, "", ""},
+		{"completed", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n", "ok", "", false, nil, "", ""},
+		{
+			// A reset upstream connection is the difference between "the channel is
+			// flaky" and "the client walked away". error_detail has to carry that,
+			// and it must never copy an API key out of the error text.
+			"reset-with-key",
+			"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+			"failed", "stream_interrupted", false,
+			errors.New("read tcp 10.1.2.3:443->10.9.9.9:51000: connection reset by peer (upstream key=sk-abcdefghijklmnopqrstuvwxyz)"),
+			"connection reset by peer", "sk-abcdefghijklmnopqrstuvwxyz",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -152,9 +164,13 @@ func TestObservedDeliveryLabelsPostFirstByteStreamFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := httptest.NewRecorder()
+			var body io.Reader = strings.NewReader(tc.sse)
+			if tc.bodyErr != nil {
+				body = &readerThenError{r: body, err: tc.bodyErr}
+			}
 			handler.writeObservedUpstreamResult(rec, ctx, proxy.Request{RequestID: tc.name, Model: "alias", OpenAIPath: "chat/completions"},
 				&proxy.AttemptMeta{RouteID: routeID, MemberID: 9, ChannelID: 8, UpstreamModel: "real", AttemptLogID: logID, RouteGroup: "default"},
-				&relay.Result{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.sse))}, true, nil, nil, nil)
+				&relay.Result{StatusCode: 200, Body: io.NopCloser(body)}, true, nil, nil, nil)
 			var outcome, brief, detail string
 			if err := db.QueryRow(`SELECT completion_outcome, COALESCE(error_brief,''), COALESCE(error_detail,'') FROM proxy_logs WHERE request_id=?`, tc.name).Scan(&outcome, &brief, &detail); err != nil {
 				t.Fatal(err)
@@ -172,6 +188,12 @@ func TestObservedDeliveryLabelsPostFirstByteStreamFailures(t *testing.T) {
 			}
 			if tc.wantBrief == "stream_interrupted" && !strings.Contains(rec.Body.String(), "stream_interrupted") {
 				t.Fatalf("client should be told the stream was interrupted, body=%q", rec.Body.String())
+			}
+			if tc.mustDetail != "" && !strings.Contains(detail, tc.mustDetail) {
+				t.Fatalf("error_detail %q must mention %q", detail, tc.mustDetail)
+			}
+			if tc.notDetail != "" && strings.Contains(detail, tc.notDetail) {
+				t.Fatalf("error_detail leaked a credential: %q", detail)
 			}
 		})
 	}
@@ -493,4 +515,20 @@ func TestObservedDeliveryTotalMsIncludesFailoverWait(t *testing.T) {
 			}
 		})
 	}
+}
+
+// readerThenError makes a clean EOF look like a reset connection: the bytes are
+// delivered first, then the read fails, which is exactly the mid-body break that
+// used to leave the attempt row without any cause.
+type readerThenError struct {
+	r   io.Reader
+	err error
+}
+
+func (s *readerThenError) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err == io.EOF {
+		return n, s.err
+	}
+	return n, err
 }
