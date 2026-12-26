@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 319 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 320 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.50 | **上游返回 gzip 压缩体时，网关自己解析的那几条路径不再读到压缩字节**：net/http 只在「请求没显式写 Accept-Encoding」时替我们解压；渠道 `header_override` 里写一句 `{"Accept-Encoding": "gzip"}`（该名字不在 `forbiddenOverrideHeaders` 里，很自然的一个省带宽配置）就会让它跳过解压，于是压缩后的字节直达网关。后果分两种：用量统计按 JSON 解析拿不到 token（静默少计），强制流聚合按行扫描 `data:` 一行也读不到，**上游明明已经完整回完的请求被网关判成失败**；被截断的 gzip 还会以干净 EOF 结束，正好骗过第 194 轮的截断检测。本轮在唯一构造 `relay.Result` 的地方（`ForwardWithHeaders`）统一处理：`Content-Encoding: gzip` 且 body 真以 gzip 魔数开头时才解压，并删掉随之失效的 `Content-Encoding` / `Content-Length`；魔数不符则原样放行（用 `bufio.Peek`，不会吃掉字节）；`br`/`zstd` 等不支持的直接不动。`Models()` 同步走这条路径。新增 `internal/relay/decompress_test.go`（6 个用例：JSON、SSE、说谎的头、br 放行、截断、模型列表）；**回滚后立刻红**（`body = "\x1f\x8b..."`、截断体读到干净 EOF）。 |
 | v4.193.49 | **流式「首字节超时」尝试的耗时不再漏记**：`peekStreamStartWithTimeout` 失败时重建 `relay.Result` 只带了上游响应头延迟（`LatencyMs: result.LatencyMs`），等待首字节的那段时间（最长一整个 `FirstByte` 预算）完全丢失；而除最后一次尝试外，`total_ms` 恒为 0，于是这条尝试的真实耗时无处可查。生产实证：某次请求日志里第 1 次尝试记为 **11.9s**，实际它把请求卡了约 **42s**（该请求总共 106s），排障时完全对不上号。本轮把 peek 等待折叠进该尝试的 `LatencyMs`（首字节失败 / 静默空流 / 开流即 error 帧三条分支），成功路径不变（成功流的首字节由投递层单独测，避免重复计时）。新增测试 `TestPeekFailureRecordsTheFirstByteWait`：让上游 200 后延迟 220ms 才断，断言失败尝试的 `latency_ms ≥ 220`；**回滚改动后立刻红**（`latency_ms = 0`）。 |
 | v4.193.48 | **上游「账号被封禁」不再当成客户端错误透传**：new-api 系上游在渠道凭据被封时回 403 `{"code":"user_relay_banned","message":"您已被封禁，请联系管理员。"}`，但 `isAccountLevelError` 的词表里没有封禁类说法，于是被归为 `upstream_status_403`（不可重试）——客户端收到一句「您已被封禁」（跟它毫无关系），渠道也不会降温，还被继续反复选中。生产 24 小时内这条渠道出现 11 次。本轮补上账号级判定：`relay_banned`、`banned`+account/user/relay/key、`封禁`+您/账号/帐号/用户，命中即 `account_error`（可重试 + 渠道降温 + 故障转移）。同时加了反向守卫测试：`content banned by safety policy`、`该内容因违规被封禁` 这类**请求级**违规仍判为客户端错误，避免误冷却健康渠道。红测：旧代码返回 `(upstream_status_403, false)`。 |
 | v4.193.47 | **流式热路径不再逐块分配缓冲区**：`idleTimeoutBody.Read` 为了避免「超时后仍在下沉的 goroutine 写进调用方缓冲区」，每读一块都 `make([]byte, len(p))` 新建一份——一次 40 块的回答就是 40 个同样大小的短命缓冲，全部进 GC；而空闲超时守卫几乎覆盖所有流式请求，属于最热路径。本轮改成 body 自带一块自有缓冲，按需增长一次后跨块复用，只有在读取被超时抢占时才把缓冲丢掉（`b.buf = nil`，把旧缓冲留给那个可能还在下沉的 goroutine，语义不变、竞态不变）。新增测试：连续两次读取断言底层数组指针未变（复用成立），以及超时后缓冲被丢弃且 body 被关闭；`-race` 通过，原有 stall/stream 测试无回归。注意：这是性能与 GC 开销改进，不改任何响应语义。 |

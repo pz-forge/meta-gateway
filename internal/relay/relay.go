@@ -116,10 +116,12 @@ func (r *Relay) ForwardWithHeaders(ctx context.Context, method, upstreamURL stri
 		return &Result{LatencyMs: latency, Err: fmt.Errorf("relay: do: %w", err)}
 	}
 
+	header := resp.Header.Clone()
+	body, _ := decodeUpstreamBody(resp, header)
 	return &Result{
 		StatusCode: resp.StatusCode,
-		Body:       resp.Body,
-		Header:     resp.Header.Clone(),
+		Body:       body,
+		Header:     header,
 		LatencyMs:  latency,
 	}
 }
@@ -140,13 +142,15 @@ func (r *Relay) Models(upstreamURL string, apiKey string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("relay: models do: %w", err)
 	}
-	defer resp.Body.Close()
+	header := resp.Header.Clone()
+	body, _ := decodeUpstreamBody(resp, header)
+	defer body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsBodyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(body, maxModelsBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("relay: read models: %w", err)
 	}
-	if len(body) > maxModelsBodyBytes {
+	if len(raw) > maxModelsBodyBytes {
 		return nil, errors.New("relay: models response too large")
 	}
 
@@ -154,5 +158,5 @@ func (r *Relay) Models(upstreamURL string, apiKey string) ([]byte, error) {
 		return nil, fmt.Errorf("relay: models status %d", resp.StatusCode)
 	}
 
-	return body, nil
+	return raw, nil
 }
