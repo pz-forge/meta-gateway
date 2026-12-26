@@ -669,7 +669,10 @@ func (s *Service) recordAttempt(req Request, candidate domain.RoutingCandidate, 
 // returned for a failed attempt — the error body text for HTTP failures, or
 // the transport error string when nothing arrived. Successes and live stream
 // bodies are left untouched (only non-2xx bodies are buffered, so reading
-// them is safe).
+// them is safe). Credential-looking fragments are masked before the excerpt is
+// kept: transport errors quote the full request URL (a channel may carry its key
+// in the query string) and relays echo the offending key back in the body, and
+// this text is stored in proxy_logs where members can read it.
 func attemptErrorDetail(result *relay.Result) string {
 	if result == nil {
 		return ""
@@ -683,7 +686,7 @@ func attemptErrorDetail(result *relay.Result) string {
 	default:
 		return ""
 	}
-	text = strings.TrimSpace(text)
+	text = redactSecrets(strings.TrimSpace(text))
 	if len(text) > 600 {
 		text = text[:600]
 		for len(text) > 0 && !utf8.ValidString(text) {
