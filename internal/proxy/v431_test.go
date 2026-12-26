@@ -35,13 +35,15 @@ func TestAccountErrorPenaltySequence(t *testing.T) {
 }
 
 // TestRepeatedAccountErrorEscalatesCooldown reproduces the production pattern:
-// an upstream account that ran out of quota is retried the moment its 30m
-// cooldown expires and fails again. Each repeat must double the window
+// an upstream account that is dead (banned / drained) is retried the moment its
+// 30m cooldown expires and fails again. Each repeat must double the window
 // (30m -> 1h -> 2h ...) instead of re-hitting the dead account every half
 // hour. Clearing the member's health (the operator's manual reset) makes the
 // member eligible again without resetting the in-memory streak.
 func TestRepeatedAccountErrorEscalatesCooldown(t *testing.T) {
-	quota := `{"error":{"code":"insufficient_user_quota","message":"预扣费额度失败, 用户剩余额度: $0.009"}}`
+	// A permanent account verdict, not a balance shortfall: a shortfall only
+	// condemns the priced request (see TestQuotaShortfallRetiresOnlyTheFailingMember).
+	quota := `{"error":{"code":"user_relay_banned","message":"您已被封禁"}}`
 	upstream := &queuedRelay{results: []*relay.Result{
 		response(http.StatusForbidden, quota),
 		response(http.StatusOK, `{"ok":true}`),

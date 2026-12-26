@@ -18,7 +18,9 @@ import (
 // got a short cooldown, so the next candidate inside the same request (and
 // later requests) kept hitting the dead account.
 func TestStreamErrorFrameAccountErrorCoolsWholeChannel(t *testing.T) {
-	errFrame := "data: " + `{"error":{"message":"upstream HTTP 429: {\"error\":{\"message\":\"quota exceeded\",\"type\":\"quota_exceeded\",\"code\":\"insufficient_user_quota\"}}","type":"upstream_error","code":429,"status":429}}` + "\n\n"
+	// A permanent verdict, not a balance shortfall: a shortfall only condemns
+	// the priced row (see TestQuotaShortfallRetiresOnlyTheFailingMember).
+	errFrame := "data: " + `{"error":{"message":"upstream HTTP 403: {\"error\":{\"message\":\"您已被封禁\",\"code\":\"user_relay_banned\"}}","type":"upstream_error","code":403,"status":403}}` + "\n\n"
 	okStream := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
 	upstream := &queuedRelay{results: []*relay.Result{
 		response(http.StatusOK, errFrame),

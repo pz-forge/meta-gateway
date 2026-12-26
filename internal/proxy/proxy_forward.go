@@ -1442,6 +1442,16 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 			// eating full timeouts on every request. ignore_monitor rules
 			// skip bookkeeping entirely.
 			modelScoped := false
+			// A balance shortfall is priced per request, so it only condemns
+			// the variant that could not afford it; a ban, a suspension or a
+			// drained balance condemns the whole account. Decided here because
+			// both the bookkeeping branch and the fallback-scope switch below
+			// need the same answer.
+			accountText := modelNotFoundText(result)
+			if streamErrorFrameFound {
+				accountText = streamErrorFrameMessage
+			}
+			accountChannelWide := accountErrorCoolsChannel(result.StatusCode, accountText)
 			if !monitorSkipped && !req.Probe && !req.Diagnostic && category != "upstream_probe_blocked" {
 				penalty := retryAfterCooldown(result.Header, s.now(), cooldown)
 				// Some upstreams omit Retry-After and put the wait in the
@@ -1473,7 +1483,7 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 						rateLimitedChannel = true
 					}
 				}
-				if category == "account_error" {
+				if category == "account_error" && accountChannelWide {
 					// The upstream account itself is dead for now (out of
 					// quota/balance, not linked, suspended): the next request
 					// will fail the same way, so cool the whole channel down.
@@ -1542,6 +1552,27 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 					penalty = s.modelScopedPenalty(candidate.Member.ID, req.UpstreamModel, base)
 					s.recordModelCooldown(candidate.Member.ID, req.UpstreamModel, penalty)
 					log.Printf("proxy: model-scoped failure, cooling member=%d model=%s for %s (request_id=%s)", candidate.Member.ID, req.UpstreamModel, penalty, req.RequestID)
+				} else if category == "account_error" && !accountChannelWide {
+					// Balance shortfall with credit still left (production:
+					// channel 12 held $0.010318 and refused a $0.113270 request).
+					// Cooling the whole channel hid its cheap deepseek/claude
+					// variants for 30m on every such probe even though they cost
+					// less than the balance. Only this (channel, model) row is
+					// out of reach, so retire the member: the walk keeps the
+					// site's other models, and the usual member cooldown below
+					// stamps it in the database where "clear health" can undo it.
+					// Cool the member itself with the account base window, not the
+					// 30s retry default: a shortfall does not clear in seconds. The
+					// channel tally is skipped so a drained-then-topped-up account
+					// never auto-disables the site.
+					modelScoped = true
+					base := accountErrorCooldown
+					if penalty > base {
+						base = penalty
+					}
+					s.recordMemberFailure(req, candidate.Member.ID, candidate.Channel.ID, req.UpstreamModel, base, category, false)
+					s.observeAccountError(result.StatusCode)
+					log.Printf("proxy: quota shortfall on channel %d model %s — cooling the member only for %s (request_id=%s)", candidate.Channel.ID, req.UpstreamModel, base, req.RequestID)
 				} else if category == "account_error" {
 					// An account-level failure is shared by every route member on
 					// the channel: cool the whole channel (all routes), not just
@@ -1583,11 +1614,15 @@ func (s *Service) ForwardWithMeta(ctx context.Context, req Request) (finalResult
 				// every model on this channel would be blocked the same way.
 				// Try the next channel; no cooldown or failure tally is recorded.
 				memberScopedFailure = false
-			case category == "account_error":
-				// Account-level failure (quota/balance/link/suspension) is
-				// channel-wide: every model served by this channel shares the
-				// account, so exclude the whole channel, not just this member.
+			case category == "account_error" && accountChannelWide:
+				// Account-level failure (ban/suspension/link/drained balance)
+				// is channel-wide: every model served by this channel shares
+				// the account, so exclude the whole channel.
 				memberScopedFailure = false
+			case category == "account_error":
+				// Price-dependent shortfall: only the variant whose request
+				// cost more than the remaining balance is out of reach.
+				memberScopedFailure = true
 			case rateLimitedChannel && !modelScoped:
 				// The 429 named the upstream's own rate-limit window: the shared
 				// key/account is throttled, so the channel's sibling variants

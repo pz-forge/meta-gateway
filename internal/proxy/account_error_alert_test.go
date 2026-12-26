@@ -46,7 +46,9 @@ func (a *alertRecorder) all() []map[string]any {
 // outside proxy_logs. Only the first failure of a streak alerts; a success
 // resets the streak so the next fresh outage alerts again.
 func TestAccountErrorAlertsOncePerStreak(t *testing.T) {
-	quota := `{"error":{"code":"insufficient_user_quota","message":"预扣费额度失败, 用户剩余额度: $0.009"}}`
+	// A permanent verdict: alerts belong to the channel-wide path, a priced
+	// shortfall only retires the member (see TestQuotaShortfallRetiresOnlyTheFailingMember).
+	quota := `{"error":{"code":"user_relay_banned","message":"您已被封禁"}}`
 
 	rec := &alertRecorder{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

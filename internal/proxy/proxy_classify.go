@@ -230,6 +230,143 @@ func isAccountLevelError(status int, text string) bool {
 	return false
 }
 
+// isQuotaShortfallError reports whether an account-level 4xx is a balance
+// shortfall (the account has some credit left, just not enough for this
+// request) rather than a permanent verdict on the account.
+//
+// The distinction matters for the cooldown scope. A ban/suspension makes every
+// model on the channel fail, so cooling the whole channel is right. A
+// shortfall is priced per request: production channel 12 held $0.010318 and
+// refused a $0.113270 request, while its deepseek/claude variants cost far
+// less than the remaining balance. Cooling the whole channel for 30m dropped
+// those usable models every time a single expensive probe failed.
+func isQuotaShortfallError(status int, text string) bool {
+	if status < 400 || status > 499 {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" || isThrottleText(lower) {
+		return false
+	}
+	for _, marker := range []string{
+		"insufficient_quota", "insufficient quota", "insufficient_user_quota",
+		"insufficient balance", "insufficient account balance",
+		"insufficient credit", "insufficient funds", "out of credits",
+		"credit limit", "credit balance is too low",
+		"quota exceeded", "quota_exceeded", "exceeded your current quota",
+		"billing hard limit",
+		"余额不足", "额度不足", "额度已用尽", "预扣费额度失败",
+		"点数不足", "积分不足", "点数已用完", "点数已用尽",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "insufficient") &&
+		(strings.Contains(lower, "balance") || strings.Contains(lower, "credit") ||
+			strings.Contains(lower, "funds") || strings.Contains(lower, "quota")) {
+		return true
+	}
+	return false
+}
+
+// hasNegativeBalance reports whether the upstream spelled out a balance at or
+// below zero ("remaining quota: ＄-0.000496"). Then nothing on the channel can
+// be afforded, so the shortfall really is channel-wide no matter how cheap the
+// model is; only a positive remainder leaves room for the cheaper variants.
+func hasNegativeBalance(text string) bool {
+	normalized := strings.NewReplacer("＄", "$", "−", "-", "－", "-").Replace(text)
+	lower := strings.ToLower(normalized)
+	for _, marker := range []string{
+		"$-", "$ -",
+		"余额: -", "余额:-", "额度: -", "额度:-",
+		"balance: -", "balance:-", "quota: -", "quota:-",
+		"remaining: -", "remaining:-",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	// "剩余额度: ＄-0.000496" normalises to "$-0.000496"; the marker list above
+	// covers the "$-" prefix, so a bare negative number after a balance noun is
+	// also checked here to catch spacers.
+	for _, noun := range []string{"余额", "额度", "balance", "quota", "credit"} {
+		idx := 0
+		for {
+			pos := strings.Index(lower[idx:], noun)
+			if pos < 0 {
+				break
+			}
+			tail := lower[idx+pos+len(noun):]
+			if len(tail) > 16 {
+				tail = tail[:16]
+			}
+			if strings.Contains(tail, "-") && strings.ContainsAny(tail, "0123456789") {
+				return true
+			}
+			idx += pos + len(noun)
+		}
+	}
+	return false
+}
+
+// hasPositiveBalance reports whether the upstream spelled out a remaining
+// amount above zero ("用户剩余额度: ＄0.010318", "remaining: $0.0042"). It has to
+// be explicit: a bare "Insufficient account balance" says the account is out of
+// money, not that this particular request was merely too expensive.
+func hasPositiveBalance(text string) bool {
+	normalized := strings.NewReplacer("＄", "$", "−", "-", "－", "-").Replace(text)
+	lower := strings.ToLower(normalized)
+	for _, noun := range []string{"余额", "额度", "balance", "quota", "credit", "remaining"} {
+		idx := 0
+		for {
+			pos := strings.Index(lower[idx:], noun)
+			if pos < 0 {
+				break
+			}
+			tail := lower[idx+pos+len(noun):]
+			if len(tail) > 24 {
+				tail = tail[:24]
+			}
+			if dollar := strings.Index(tail, "$"); dollar >= 0 && dollar+1 < len(tail) {
+				rest := tail[dollar+1:]
+				digits := 0
+				for _, r := range rest {
+					if r >= '0' && r <= '9' {
+						digits++
+						continue
+					}
+					if r == '.' && digits > 0 {
+						continue
+					}
+					break
+				}
+				if digits > 0 && !strings.HasPrefix(strings.TrimLeft(rest, " "), "-") {
+					return true
+				}
+			}
+			idx += pos + len(noun)
+		}
+	}
+	return false
+}
+
+// accountErrorCoolsChannel reports whether an account-level failure must cool
+// the whole channel or only the (member, model) pair that hit it. Permanent
+// verdicts (banned, suspended, not linked) and a drained balance belong to the
+// whole account; only a shortfall that spells out a remaining balance above
+// zero is priced per request, and only then do the channel's cheaper models
+// stay out of reach of the freeze.
+func accountErrorCoolsChannel(status int, text string) bool {
+	if !isQuotaShortfallError(status, text) {
+		return true
+	}
+	if hasNegativeBalance(text) || !hasPositiveBalance(text) {
+		return true
+	}
+	return false
+}
+
 // isThrottleText reports per-request speed-limit wording. Those belong to a single
 // request and are answered with a short retry-after, so they must never be read as
 // an account-level verdict even when the upstream phrases them as a quota window.

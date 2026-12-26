@@ -11,14 +11,14 @@ import (
 )
 
 // TestAccountErrorCoolsWholeChannelAcrossRoutes reproduces the production
-// pattern where one upstream account (channel) ran out of quota: an
-// account_error belongs to the channel's account, so every route member of
+// pattern where one upstream account (channel) was banned upstream: a
+// permanent account verdict belongs to the channel's account, so every route member of
 // that channel — sibling members on the same route and members of the channel
 // on other routes — must be cooled down together. Previously only the hit row
 // was cooled, the next request picked a sibling member and failed with 403
 // again.
 func TestAccountErrorCoolsWholeChannelAcrossRoutes(t *testing.T) {
-	quota := `{"error":{"code":"insufficient_user_quota","message":"预扣费额度失败, 用户剩余额度: $0.009"}}`
+	quota := `{"error":{"code":"user_relay_banned","message":"您已被封禁"}}`
 	upstream := &queuedRelay{results: []*relay.Result{
 		response(http.StatusForbidden, quota),
 		response(http.StatusOK, `{"ok":true}`),
@@ -101,7 +101,7 @@ func TestAccountErrorCoolsWholeChannelAcrossRoutes(t *testing.T) {
 // account_errors through the full relay path: the channel must stay enabled
 // instead of being auto-disabled by the 5-failure threshold.
 func TestAccountErrorDoesNotAutoDisableChannel(t *testing.T) {
-	quota := `{"error":{"code":"insufficient_user_quota","message":"预扣费额度失败, 用户剩余额度: $0.009"}}`
+	quota := `{"error":{"code":"user_relay_banned","message":"您已被封禁"}}`
 	results := make([]*relay.Result, 0, 10)
 	for i := 0; i < 5; i++ {
 		results = append(results, response(http.StatusForbidden, quota), response(http.StatusForbidden, quota))
