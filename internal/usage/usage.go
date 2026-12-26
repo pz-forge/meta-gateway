@@ -149,6 +149,13 @@ type usagePayload struct {
 	InputTokensDetails *struct {
 		CachedTokens tokenCount `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+	// DeepSeek's native cache accounting. prompt_cache_hit_tokens is a subset
+	// of prompt_tokens, the same convention as OpenAI's cached_tokens, and
+	// many OpenAI-compatible relays forward only these two fields while
+	// dropping prompt_tokens_details. Pointers keep "reported as 0" (a real
+	// cache miss) distinguishable from "not reported at all".
+	PromptCacheHitTokens  *tokenCount `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens *tokenCount `json:"prompt_cache_miss_tokens"`
 	// OpenAI reasoning detail, reported outside completion_tokens by some
 	// compatible providers (Chat Completions and Responses shapes).
 	CompletionTokensDetails *struct {
@@ -211,6 +218,17 @@ func ExtractFromJSONBody(body []byte) Tokens {
 				tokens.CacheReadTokens = int(rawUsage.InputTokensDetails.CachedTokens)
 			}
 		}
+		// DeepSeek native cache fields. The OpenAI-style detail above stays
+		// authoritative when present; this is the fallback for the relays that
+		// forward only prompt_cache_hit_tokens/prompt_cache_miss_tokens.
+		// Without it every DeepSeek cache hit would be billed as ordinary
+		// input at the full input rate instead of the cache rate.
+		if rawUsage.PromptCacheHitTokens != nil {
+			tokens.PromptIncludesCacheRead = true
+			if tokens.CacheReadTokens == 0 && *rawUsage.PromptCacheHitTokens > 0 {
+				tokens.CacheReadTokens = int(*rawUsage.PromptCacheHitTokens)
+			}
+		}
 		// Anthropic cache accounting.
 		if tokens.CacheReadTokens == 0 {
 			tokens.CacheReadTokens = int(rawUsage.CacheReadInputTokens)
@@ -221,6 +239,11 @@ func ExtractFromJSONBody(body []byte) Tokens {
 		// Responses / Anthropic-shaped aliases.
 		if tokens.PromptTokens == 0 && rawUsage.InputTokens > 0 {
 			tokens.PromptTokens = int(rawUsage.InputTokens)
+		}
+		// A relay that reports only DeepSeek's cache split still tells us the
+		// whole prompt: hits plus misses.
+		if tokens.PromptTokens == 0 && rawUsage.PromptCacheHitTokens != nil && rawUsage.PromptCacheMissTokens != nil {
+			tokens.PromptTokens = int(*rawUsage.PromptCacheHitTokens) + int(*rawUsage.PromptCacheMissTokens)
 		}
 		if tokens.CompletionTokens == 0 && rawUsage.OutputTokens > 0 {
 			tokens.CompletionTokens = int(rawUsage.OutputTokens)

@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 326 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 327 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.57 | **DeepSeek 原生缓存命中字段没人读，缓存命中一直被按普通输入计费**：DeepSeek 的 usage 里缓存命中是 `prompt_cache_hit_tokens`（是 `prompt_tokens` 的子集），很多 OpenAI 兼容中转只透传这两个字段、把 `prompt_tokens_details` 整个丢掉。`internal/usage` 只认 OpenAI 的 `prompt_tokens_details.cached_tokens`，于是命中量恒为 0，`BillingInputTokens()` 把整段 prompt 当普通输入，计价走的是普通输入单价而不是缓存单价。生产实证：deepseek-v4.1-flash 单条 109418 输入的请求，`cache_read_tokens` 也是 0。本轮在 `usagePayload` 增加 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（指针，用来区分「报了 0」和「没报」），OpenAI 明细字段仍优先，DeepSeek 字段作为回退；`prompt_tokens` 缺失时用 hits+misses 还原整段 prompt。新增 5 条测试（命中、纯 miss、明细优先、只有拆分、流式末帧），**红检：回退 `usage.go` 后 4 条立刻 FAIL**。 |
 | v4.193.56 | **首包流的失败路径补上「body 归属」回归测试**：`peekStreamStartWithTimeout` 在超时时必须自己关掉上游 body（否则阻塞在 `Read` 里的协程和那条上游连接都不会释放——每个静默上游、每个请求漏一条），成功时又必须把 body 交还给调用方继续流式读。这两条都是候选循环的隐式契约，此前没有任何测试锁住：删掉超时分支里的 `body.Close()`，全量 `go test ./...` 依然全绿。本轮补齐 `internal/proxy/first_byte_timeout_test.go`：新增 `blockingBody`（Read 阻塞到 Close，模拟对端消失的半开连接）与 `closeRecorder`（记录是否被关），覆盖①超时返回 `first byte timeout after ...` 且在时限内返回、②超时路径确实关闭 body、③成功路径不得关闭 body、④role 首帧不误判为空、内容到达即提交。`-race` 通过；**红检：抹掉超时分支的 `body.Close()` 后 `TestPeekStreamStartClosesBodyOnTimeout` 立刻 FAIL**。另注：本轮曾评估把 `time.After` 换成可停止定时器，实测 Go 1.23+ 起未被引用的定时器已可被 GC 回收（20 万次快路径堆增量约 0），无可验证收益，故未采用。 |
 | v4.193.55 | **总览页摘掉「长输出验收」面板**（承接 v4.193.54 取消验收探测）：`Dashboard.tsx` 移除 `OutputAcceptancePanel` 的 import 与渲染行，同时删掉该组件与其测试。原因是验收 sweep 默认关闭后，这块面板只会一直显示「还有 N 个成员排队等长输出验收」，而 N 不会再变；留着一个永远不动的待办数字比没有更误导。保留「输出上限学习」面板（另一个面板）与验收接口、已学到的 `member_output_acceptance` / `channel_output_caps` 数据，输出上限闸门不受影响。前端校验：`tsc -b` 通过、vitest 104 个文件 / 657 用例通过、`audit:entrypoints` 247 个生产文件通过、eslint 通过。 |
 | v4.193.54 | **取消长输出验收（新成员自动验收探测）**：`probe.NewAcceptanceService` 原先在 `router.go` 里无条件起协程、每 30s 扫一遍新加的路由成员，给每个成员发一次「长输出」生成请求，用来提前探出上游隐藏的输出上限。问题在于它不跟随真实流量，而是按网关自己的节奏花一次长生成，对上游来说很像非正常用量——既是被封号的风险点，也是实打实的成本。本轮加 `OUTPUT_ACCEPTANCE_ENABLED`（默认 **false**）开关，只有显式打开才起这个 sweep；关闭时一切照旧：成员随真实流量被动验收，`member_output_acceptance` 与 `channel_output_caps` 里已学到的结论继续喂给输出上限闸门，管理端手动触发接口也保持可用。顺带把上一轮（v4.193.53）漏提交的测试文件 `internal/proxy/quota_points_classify_test.go` 补进仓库。新增 `internal/config/output_acceptance_test.go`（默认关、显式开、非法值报错）；`docker-compose.yml` 与 `docs/reference/env-vars.md` 同步（env-vars 由 `go run ./tools/docsgen` 重生成，共 126 个变量）。 |
