@@ -31,8 +31,11 @@ func TestChannelDiagnosticsIgnoresClientNoise(t *testing.T) {
 	seed("r-400", 400, "failed", "invalid_request", "")
 	seed("r-502", 502, "failed", "upstream_status_502", "")
 	seed("r-ok", 200, "ok", "", "")
-	// Promoted failover row from a deleted channel: the request was delivered,
-	// so it counts as a request but never as an error on this channel.
+	// Promoted failover row from a deleted channel. The request itself was
+	// delivered elsewhere, so it is one request here — but the attempt on this
+	// channel really did get a 429. Channel-level views (this card, the fail-rate
+	// column, the availability ratio) must all count it; only request-level
+	// screens skip it. Exempting it here made one page disagree with itself.
 	seed("r-delivered-elsewhere", 429, deliveredElsewhereOutcome, "upstream_status_429", "")
 
 	items, err := db.ChannelModelDiagnostics(77, 7)
@@ -49,11 +52,14 @@ func TestChannelDiagnosticsIgnoresClientNoise(t *testing.T) {
 	if it.StreamInterruptions != 0 {
 		t.Fatalf("stream_interruptions = %d, want 0 (client canceled is not an upstream interrupt)", it.StreamInterruptions)
 	}
-	if it.Errors != 1 {
-		t.Fatalf("errors = %d, want 1 (only the 502)", it.Errors)
+	if it.Errors != 2 {
+		t.Fatalf("errors = %d, want 2 (the 502 and the failover attempt's 429)", it.Errors)
 	}
-	if it.LastErrorBrief != "upstream_status_502" {
-		t.Fatalf("last_error_brief = %q, want upstream_status_502", it.LastErrorBrief)
+	if it.RateLimited != 1 {
+		t.Fatalf("rate_limited = %d, want 1 (the failover attempt's 429 is throttling, not a hard error)", it.RateLimited)
+	}
+	if it.LastErrorBrief != "upstream_status_429" {
+		t.Fatalf("last_error_brief = %q, want upstream_status_429 (newest real error on this channel)", it.LastErrorBrief)
 	}
 }
 

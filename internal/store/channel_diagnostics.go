@@ -146,17 +146,17 @@ func diagnosticCountsAsError(status int, outcome string) bool {
 	if outcome == "canceled" || outcome == "pending" {
 		return false
 	}
-	// A promoted failover row whose real delivery happened on a channel that has
-	// since been deleted keeps the failed attempt's status (see
-	// deliveredElsewhereOutcome). The request was delivered, so it must not show
-	// up as an error on this channel: the fail-rate screen already skips it via
-	// failedDeliveryPredicate, and the two views have to agree.
-	if outcome == deliveredElsewhereOutcome {
-		return false
-	}
 	if status == 400 || status == 422 {
 		return false
 	}
+	// A promoted failover row (see deliveredElsewhereOutcome) keeps the status of
+	// the attempt this channel actually produced. This card answers "how is this
+	// channel doing", and the attempt here really did fail with that status, so it
+	// counts — same as the channel fail-rate screen (failedDeliveryPredicate) and
+	// the availability ratio. Only request-level screens skip it, because there
+	// the delivery counted once, elsewhere. Exempting it here made the two cards on
+	// one page disagree: a channel with seven 429 attempts showed zero errors on
+	// diagnostics while the fail-rate column showed 0% available.
 	return status >= 400 || outcome == "failed"
 }
 
