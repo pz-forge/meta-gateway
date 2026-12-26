@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 328 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 329 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.59 | **渠道自动恢复会把手动禁用的成员偷偷启用回来**：`CoolByChannel` 给整个渠道的成员盖健康标记时没有排除 `enabled = 1` 之外的行，于是「手动禁用的成员不带健康标记」这条约定被打破；而 `ChannelStore.RecoverAutoDisabled` 恢复渠道时是用 `enabled = CASE WHEN fail_count > 0 THEN 1 ...` 判断要不要把成员放回轮转的，于是只要那个被手动禁用的成员身上还留着旧的 `fail_count > 0`，渠道一恢复它就被启用了。生产实证：30 个手动禁用成员里有 2 个带着 `fail_count > 0` 且 `last_error='account_error'`。顺带修掉同一句 SQL 的第二个问题：恢复时把 `enabled` 置 1 却没有把 `auto_disabled` 清零，过闸后 `CountAutoDisabled` / `AutoRecoverByPair` 会把一个正在服务的成员当成仍被探测停车。本轮：`CoolByChannel` 加 `AND enabled = 1`；`RecoverAutoDisabled` 改为只按 `auto_disabled = 1` 放行并同时清零该标记。新增 2 条测试，**红检：还原旧代码后分别报「cooled 3 members, want 1」与「channel recovery resurrected a hand-disabled member」**。 |
 | v4.193.58 | **客户端已断开，首包探针还死等满整个首包预算**：`peekStreamStartWithTimeout` 只等「有数据」或「首包超时」，不看请求上下文。上游回了 200 却不吐字（半开连接、推理模型长思考）时，如果客户端已经走人，网关仍会把这条上游连接和那个阻塞在 `Read` 里的协程按满额预算挂住（默认 30s，推理请求还会按倍数放宽），直到预算耗尽才回头发现请求早没了——白白占着上游并发额度，也让 499 的记账晚到最多一个预算周期。本轮给它加上 `ctx` 分支：取消即关闭上游 body、立刻返回 `context.Canceled`，由候选循环按客户端中止处理（`proxy_forward.go` 原有的 `ctx.Err()` / `errors.Is(err, context.Canceled)` 三处判断本就接得住，无需改判定）。新增 `TestPeekStreamStartStopsOnClientCancel`，**红检：去掉 ctx 分支后该测试整整等满 30s 并报 `first byte timeout after 30s`**。同时按事实收紧 v4.193.57 行的措辞。 |
 | v4.193.57 | **DeepSeek 原生缓存命中字段没人读，中转丢掉 `prompt_tokens_details` 时命中会被按普通输入计费**：DeepSeek 的 usage 里缓存命中是 `prompt_cache_hit_tokens`（是 `prompt_tokens` 的子集），很多 OpenAI 兼容中转只透传这两个字段、把 `prompt_tokens_details` 整个丢掉。`internal/usage` 只认 OpenAI 的 `prompt_tokens_details.cached_tokens`，于是命中量恒为 0，`BillingInputTokens()` 把整段 prompt 当普通输入，计价走的是普通输入单价而不是缓存单价。（口径更正：初查只看了少数几行 `cache_read_tokens=0` 就下了"命中恒为 0"的结论，30 小时全量统计是 4170 条里 3941 条本就有命中、229 条为 0（5.5%），所以这里修的是"结构上缺字段 + 中转丢 details 时的兜底"，不是"全站都算错"。）本轮在 `usagePayload` 增加 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（指针，用来区分「报了 0」和「没报」），OpenAI 明细字段仍优先，DeepSeek 字段作为回退；`prompt_tokens` 缺失时用 hits+misses 还原整段 prompt。新增 5 条测试（命中、纯 miss、明细优先、只有拆分、流式末帧），**红检：回退 `usage.go` 后 4 条立刻 FAIL**。 |
 | v4.193.56 | **首包流的失败路径补上「body 归属」回归测试**：`peekStreamStartWithTimeout` 在超时时必须自己关掉上游 body（否则阻塞在 `Read` 里的协程和那条上游连接都不会释放——每个静默上游、每个请求漏一条），成功时又必须把 body 交还给调用方继续流式读。这两条都是候选循环的隐式契约，此前没有任何测试锁住：删掉超时分支里的 `body.Close()`，全量 `go test ./...` 依然全绿。本轮补齐 `internal/proxy/first_byte_timeout_test.go`：新增 `blockingBody`（Read 阻塞到 Close，模拟对端消失的半开连接）与 `closeRecorder`（记录是否被关），覆盖①超时返回 `first byte timeout after ...` 且在时限内返回、②超时路径确实关闭 body、③成功路径不得关闭 body、④role 首帧不误判为空、内容到达即提交。`-race` 通过；**红检：抹掉超时分支的 `body.Close()` 后 `TestPeekStreamStartClosesBodyOnTimeout` 立刻 FAIL**。另注：本轮曾评估把 `time.After` 换成可停止定时器，实测 Go 1.23+ 起未被引用的定时器已可被 GC 回收（20 万次快路径堆增量约 0），无可验证收益，故未采用。 |

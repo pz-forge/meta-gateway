@@ -658,6 +658,11 @@ func (s *RouteMemberStore) RecordFailure(id int64, now time.Time, cooldown time.
 // so the next request picks the same dead account and fails again. Each row
 // follows RecordFailure's escalation rule: a repeat inside an active cooldown
 // increments fail_count, an expired window starts a fresh cycle.
+//
+// Parked rows (enabled = 0) are skipped: a member an operator turned off by
+// hand must carry no health mark, or channel recovery — which used to key on
+// fail_count — resurrects it against their decision. Auto-disabled members are
+// already out of rotation, so stamping them buys nothing either.
 func (s *RouteMemberStore) CoolByChannel(channelID int64, now time.Time, cooldown time.Duration, category string) (int64, error) {
 	if channelID <= 0 || cooldown <= 0 {
 		return 0, nil
@@ -666,7 +671,7 @@ func (s *RouteMemberStore) CoolByChannel(channelID int64, now time.Time, cooldow
 	res, err := s.db.Exec(`UPDATE route_members SET
 		fail_count = CASE WHEN cooldown_until IS NOT NULL AND julianday(cooldown_until) > julianday(?) THEN fail_count + 1 ELSE 1 END,
 		cooldown_until = ?, last_error = ?, updated_at = datetime('now')
-		WHERE channel_id = ?`,
+		WHERE channel_id = ? AND enabled = 1`,
 		now.UTC().Format(time.RFC3339Nano), until, category, channelID)
 	if err != nil {
 		return 0, fmt.Errorf("route member cool channel: %w", err)

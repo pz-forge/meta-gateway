@@ -667,7 +667,17 @@ func (s *ChannelStore) RecoverAutoDisabled(channelID int64) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		if _, err := s.db.Exec(`UPDATE route_members SET enabled = CASE WHEN fail_count > 0 THEN 1 ELSE enabled END, fail_count = 0, cooldown_until = NULL, last_error = '' WHERE channel_id = ?`, channelID); err != nil {
+		// Only rows the probe parked (auto_disabled) come back: a member turned
+		// off by hand stays off even if a stale fail_count survives somewhere,
+		// and the probe marker must be cleared alongside enabled or the next
+		// AutoRecoverByPair / CountAutoDisabled would read a serving member as
+		// parked. SQLite evaluates every SET expression against the old row, so
+		// the enabled CASE still sees the original auto_disabled.
+		if _, err := s.db.Exec(`UPDATE route_members SET
+			enabled = CASE WHEN auto_disabled = 1 THEN 1 ELSE enabled END,
+			auto_disabled = CASE WHEN auto_disabled = 1 THEN 0 ELSE auto_disabled END,
+			fail_count = 0, cooldown_until = NULL, last_error = ''
+			WHERE channel_id = ?`, channelID); err != nil {
 			return false, fmt.Errorf("channel recover clear health: %w", err)
 		}
 	}
