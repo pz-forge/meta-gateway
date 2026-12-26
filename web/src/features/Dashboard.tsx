@@ -42,7 +42,6 @@ import { MemberHome } from "../member/MemberHome";
 import { SiteNewsPanel } from "./SiteNewsPanel";
 import { ResponseCachePanel } from "./ResponseCachePanel";
 import { CatalogUnmatchedPanel } from "./CatalogUnmatchedPanel";
-import { OutputAcceptancePanel } from "./OutputAcceptancePanel";
 import { OutputCapsPanel } from "./OutputCapsPanel";
 import { UsageBillingPanel } from "./UsageBillingPanel";
 
@@ -555,7 +554,6 @@ export function DashboardView({
 
         {caps.consoleLinks ? <ResponseCachePanel /> : null}
         {caps.consoleLinks ? <CatalogUnmatchedPanel /> : null}
-        {caps.consoleLinks ? <OutputAcceptancePanel /> : null}
         {caps.consoleLinks ? <OutputCapsPanel /> : null}
         {caps.consoleLinks ? <UsageBillingPanel /> : null}
 

@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 324 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 325 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.55 | **总览页摘掉「长输出验收」面板**（承接 v4.193.54 取消验收探测）：`Dashboard.tsx` 移除 `OutputAcceptancePanel` 的 import 与渲染行，同时删掉该组件与其测试。原因是验收 sweep 默认关闭后，这块面板只会一直显示「还有 N 个成员排队等长输出验收」，而 N 不会再变；留着一个永远不动的待办数字比没有更误导。保留「输出上限学习」面板（另一个面板）与验收接口、已学到的 `member_output_acceptance` / `channel_output_caps` 数据，输出上限闸门不受影响。前端校验：`tsc -b` 通过、vitest 104 个文件 / 657 用例通过、`audit:entrypoints` 247 个生产文件通过、eslint 通过。 |
 | v4.193.54 | **取消长输出验收（新成员自动验收探测）**：`probe.NewAcceptanceService` 原先在 `router.go` 里无条件起协程、每 30s 扫一遍新加的路由成员，给每个成员发一次「长输出」生成请求，用来提前探出上游隐藏的输出上限。问题在于它不跟随真实流量，而是按网关自己的节奏花一次长生成，对上游来说很像非正常用量——既是被封号的风险点，也是实打实的成本。本轮加 `OUTPUT_ACCEPTANCE_ENABLED`（默认 **false**）开关，只有显式打开才起这个 sweep；关闭时一切照旧：成员随真实流量被动验收，`member_output_acceptance` 与 `channel_output_caps` 里已学到的结论继续喂给输出上限闸门，管理端手动触发接口也保持可用。顺带把上一轮（v4.193.53）漏提交的测试文件 `internal/proxy/quota_points_classify_test.go` 补进仓库。新增 `internal/config/output_acceptance_test.go`（默认关、显式开、非法值报错）；`docker-compose.yml` 与 `docs/reference/env-vars.md` 同步（env-vars 由 `go run ./tools/docsgen` 重生成，共 126 个变量）。 |
 | v4.193.53 | **渠道级「点数/额度耗尽」判成账号级错误**：线上取证——单个请求里通道 33 两次 transport 失败后，**通道 31 被连续试了 3 次**，每次都是同一句 `403 7天免费点数不足以支持本次请求，请等待当前额度窗口结束`（0.8–1.2s/次），第 6 次才落到通道 7 成功。原因是 `isAccountLevelError` 的词表（含 `额度不足`/`insufficient_quota`）不覆盖「点数不足/点数不足以支持/积分不足」，于是这属于账号的问题被当成单请求失败：既没 `CoolByChannel` 冷却整条渠道，也没让请求立刻转投别处，同渠道剩余成员被逐个撞一遍。本轮补上 `点数不足`/`积分不足`/`点数已用完`/`点数已用尽` 四个标记，并加 `isThrottleText` 反例守卫（`请求过于频繁`/`频率限制`/`rate limit`/`too many requests`/`throttl` 一律不算账号级，避免把限流误判成渠道故障、白送 30 分钟冷却）。新增 `internal/proxy/quota_points_classify_test.go`（4 例：5 条正例、4 条限流反例、状态码与无关文案守卫、`classifyForChannel` 端到端）；**回退该分支立刻红**（旧行为 `upstream_status_403, false`）。 |
 | v4.193.52 | **响应缓存写入不再每次全表扫描**：`put` 在每一条可缓存的成功响应上都会执行，却每次都从 LRU 尾部把整张表走一遍找过期项（内存里 `entries` 上限默认 256，但可配到很大），走的还是 `get` 要抢的同一把锁。等于每次缓存写入 O(n)。本轮把清理改成**两条路径**：①按时间摊销——最多每 30s 做一次全量清扫（`responseCacheSweepInterval`，配 `sweepVisits` 计数可观测）；②缓存已满时再做一次**有界**清扫（`responseCacheSweepBudget = 64` 条），剩下的靠 LRU 淘汰。过期条目本来就被 `get` 顺手丢弃，延后清扫只影响内存回收时机，不影响命中；`snapshot()` 在管理接口里做一次全量清扫，保证 `entries` 报的是活条目数。新增 `internal/httpapi/response_cache_sweep_budget_test.go`（4 例：未满且未到间隔时 50 次 put 扫描 0 条、满表 put 扫描不超预算且新键不被自己挤掉、跨间隔确实回收 40 条、snapshot 只报活条目）。 |
