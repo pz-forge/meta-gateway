@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 335 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 336 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.67 | **短冷却会把长冷却顶掉——账户级封禁的「停车」被一次小故障提前解除**：`RecordFailure` 和 `CoolByChannel` 都是直接 `cooldown_until = 新值`，谁后写谁算。一个账户级故障（余额为负、被封禁）会把整条渠道的成员停 30m→1h→2h→24h，但只要同一条成员上再发生一次**代价更低**的失败——连接重置这类 60 秒档、5xx 这类 5 分钟档——窗口就被原地改写成 60 秒，成员几分钟后回到选路里，再次撞上同一个死账户、再停一次；而此时 `fail_count` 还理直气壮地记着「连续第 4 次」，窗口却只剩 60 秒。本轮把「失败绝不缩短已有更长的冷却」写成显式规则：`RecordFailure` 在 Go 侧取 `max(新窗口, 已有窗口)`，`CoolByChannel` 在 SQL 里用 `CASE WHEN cooldown_until > 新值 THEN cooldown_until ELSE 新值 END`；`fail_count` 的递进逻辑一字未动，真正的「更长惩罚」照旧覆盖（有测试盯着）。新增 2 条测试；**红检：退回旧实现后，4h→1m、8h→30m 的缩短立刻 FAIL**。 |
 | v4.193.66 | **受限管理员的作用域判定不再依赖「别人先把路径洗干净」**：`role=admin` 的受限管理员只允许走团队管理 API 和 `GET /admin/mode`，其余一律 owner-only；这条判定原先写成 `strings.HasPrefix(r.URL.Path, "/admin/team/")`。字符串前缀在路径被规范化之前是**放行**的——`/admin/team/../sites`、`/admin//team/members`、`/admin/team/x/../../sites` 全都满足前缀。今天它不构成越权，因为路由层用的就是同一个 `r.URL.Path`（脏路径匹配不到 `/admin/sites`，只会 404）；但这意味着**这条授权边界实际是由另一处的路径规范化兜住的**，一旦中间件顺序变化、或换用 `UseEncodedPath`/`CleanPath` 之后再走到这里，前缀判定就会直接把受限管理员放进 owner-only 接口（自我更新、runtime 设置、渠道凭据）。本轮把它改成按路径段判定：必须以 `admin/team/<非空段>` 开头，含空段、`.`、`..` 一律拒绝，`/admin/team` 与 `/admin/team/` 同样拒绝（与旧行为一致）。**合法路径行为零变化**，新增 20 条表驱动用例；**红检：把实现换回字符串前缀后，`/admin/team/../sites` 等 4 条用例立刻 FAIL**。 |
 | v4.193.65 | **上游自报的 token 账目自相矛盾，而且此前完全不可见**：同一条 usage 里 `total_tokens` 与它自己的 `prompt_tokens`/`completion_tokens` 可以对不上——生产实证渠道 32/33 的 10 条记录全是 `prompt + completion` 比 `total_tokens` 多 **恒定 7 个 token**（如 34373+46 对 34412、24891+40 对 24924）。网关沿用上一轮定下的原则：不替上游编数字，三个数按原样落库；但这些矛盾行谁也没法发现，对账时只能手工重算。本轮新增 `Tokens.TotalDrift()`：仅在三个数俱全、且没有 cache 读写/推理明细（这类协议里 total 本来就该更大）时算出差值，并把它写进计费证据 JSON 的 `total_drift_tokens`，于是「哪家上游在谎报」可以直接从账目里查出来。**不动计费、不动落库计数**，既有「不臆测上游数字」的测试照旧通过；新增 5 条测试（差值上报 / 一致时静默 / cache 与推理不误报 / 单边缺失不报 / Normalize 后计数不被改写），**红检：把 `TotalDrift` 改成 `return 0` 后报「drift = 0, want 7」**。 |
 | v4.193.64 | **「账号级错误」一刀切整渠道冷冻，把还有余额的渠道连带冻死**：`account_error` 一律走 `CoolByChannel`，把该渠道所有路由成员一起冷却 30 分钟。但额度不足是**按单价决定**的：生产实证渠道 12 剩余额度 ＄0.010318，因一单需要 ＄0.113270 而 403，同站的 deepseek/claude 等便宜模型本可照常服务，却被一起冻住；探活每约 30 分钟又探一次同一贵模型，冷却无缝续上，等于这个仍有余额的渠道长期被踢出选路。本轮新增 `accountErrorCoolsChannel(status, text)`：封禁/停用/未绑定，以及**余额已为负**或**没写明余额**的，维持整渠道冷却（原行为不变）；只有明确写出「剩余余额为正」的额度不足，才改判为只冷却本次失败的（渠道, 模型）成员，基数取账号级 30 分钟而非 30 秒重试默认值，且不计入渠道连败、不触发渠道级告警文案。既有 4 条测试改为用真封禁文案保留「整渠道升级/不自动禁用/流式帧/告警一次」的原意，新增 3 条测试覆盖分类判定与端到端作用域，**红检：旧写法报「sibling member was cooled ... by another model's shortfall」**。 |

@@ -638,7 +638,17 @@ func (s *RouteMemberStore) RecordFailure(id int64, now time.Time, cooldown time.
 	// but no active cooldown window — the member stays immediately eligible.
 	var until any
 	if cooldown > 0 {
-		until = now.Add(cooldown).UTC().Format(time.RFC3339Nano)
+		target := now.Add(cooldown)
+		// Never shorten a longer park. An account-wide failure (banned, negative
+		// balance) parks the row for hours; a later, cheaper category on the same
+		// row — a transport blip worth a minute, a 5xx worth five — used to
+		// overwrite cooldown_until outright, so the member returned to rotation
+		// minutes later, hit the same dead account, and was parked again while
+		// fail_count kept claiming a longer streak than the window enforced.
+		if cooldownUntil != nil && cooldownUntil.After(target) {
+			target = *cooldownUntil
+		}
+		until = target.UTC().Format(time.RFC3339Nano)
 	}
 	if _, err = tx.Exec(`UPDATE route_members SET fail_count=?, cooldown_until=?, last_error=?, updated_at=datetime('now') WHERE id=?`,
 		nextFailures, until, category, id); err != nil {
@@ -670,9 +680,10 @@ func (s *RouteMemberStore) CoolByChannel(channelID int64, now time.Time, cooldow
 	until := now.Add(cooldown).UTC().Format(time.RFC3339Nano)
 	res, err := s.db.Exec(`UPDATE route_members SET
 		fail_count = CASE WHEN cooldown_until IS NOT NULL AND julianday(cooldown_until) > julianday(?) THEN fail_count + 1 ELSE 1 END,
-		cooldown_until = ?, last_error = ?, updated_at = datetime('now')
+		cooldown_until = CASE WHEN cooldown_until IS NOT NULL AND julianday(cooldown_until) > julianday(?) THEN cooldown_until ELSE ? END,
+		last_error = ?, updated_at = datetime('now')
 		WHERE channel_id = ? AND enabled = 1`,
-		now.UTC().Format(time.RFC3339Nano), until, category, channelID)
+		now.UTC().Format(time.RFC3339Nano), until, until, category, channelID)
 	if err != nil {
 		return 0, fmt.Errorf("route member cool channel: %w", err)
 	}
