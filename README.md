@@ -1,7 +1,7 @@
 # Meta Gateway · 个人维护分支
 
 > 这是 [ZiChuanLan/meta-gateway](https://github.com/ZiChuanLan/meta-gateway) 的**个人 fork**，不是官方仓库。
-> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 329 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
+> 基线是上游 **v4.8.3**（`de0edcc`），在其之上叠了 330 个自用补丁。上游的文档、Issue 与 Release 仍然以官方仓库为准。
 
 上游是什么、怎么用、有哪些功能 —— 看[官方文档站](https://zichuanlan.github.io/meta-gateway/)。本文件只记录**这个 fork 和上游的差别**，以及部署与升级该怎么走。
 
@@ -33,6 +33,7 @@
 
 | 提交 | 内容 |
 | :--- | :--- |
+| v4.193.60 | **探测恢复成员后，它名义上回到轮转、实际还在冷却里被跳过**：`RouteMemberStore.AutoRecoverMember` 会清空 `last_error`（说明本意是把健康状态整个复位），却漏掉了 `fail_count` 和 `cooldown_until`。而探测停车（`AutoDisableMember`）只翻 `enabled`/`auto_disabled`、不碰冷却——所以一个成员完全可能在冷却窗口里被停车；等探测判定它健康、把它放回轮转时，那条旧的 `cooldown_until` 还在未来：选路按 `CooldownUntil.After(now)` 直接跳过它，于是 UI 和探测都说已启用，实际最长十分钟（升级冷却更久）不接一条请求；`fail_count` 也留着旧计数，让下一次失败从高位继续升级退避。同族的 `ChannelStore.RecoverAutoDisabled`（上一轮刚改）清的就是这一整套字段，本轮把两边对齐。新增 `TestAutoRecoverMemberClearsStaleCooldown`（先记一次 account_error 冷却 → 再探测停车 → 再探测恢复），**红检：旧代码报 kept a stale cooldown / kept fail_count=1**。注：生产此刻 `auto_disabled=1` 的行为 0，属潜伏路径加固，不是正在发生的故障。 |
 | v4.193.59 | **渠道自动恢复会把手动禁用的成员偷偷启用回来**：`CoolByChannel` 给整个渠道的成员盖健康标记时没有排除 `enabled = 1` 之外的行，于是「手动禁用的成员不带健康标记」这条约定被打破；而 `ChannelStore.RecoverAutoDisabled` 恢复渠道时是用 `enabled = CASE WHEN fail_count > 0 THEN 1 ...` 判断要不要把成员放回轮转的，于是只要那个被手动禁用的成员身上还留着旧的 `fail_count > 0`，渠道一恢复它就被启用了。生产实证：30 个手动禁用成员里有 2 个带着 `fail_count > 0` 且 `last_error='account_error'`。顺带修掉同一句 SQL 的第二个问题：恢复时把 `enabled` 置 1 却没有把 `auto_disabled` 清零，过闸后 `CountAutoDisabled` / `AutoRecoverByPair` 会把一个正在服务的成员当成仍被探测停车。本轮：`CoolByChannel` 加 `AND enabled = 1`；`RecoverAutoDisabled` 改为只按 `auto_disabled = 1` 放行并同时清零该标记。新增 2 条测试，**红检：还原旧代码后分别报「cooled 3 members, want 1」与「channel recovery resurrected a hand-disabled member」**。 |
 | v4.193.58 | **客户端已断开，首包探针还死等满整个首包预算**：`peekStreamStartWithTimeout` 只等「有数据」或「首包超时」，不看请求上下文。上游回了 200 却不吐字（半开连接、推理模型长思考）时，如果客户端已经走人，网关仍会把这条上游连接和那个阻塞在 `Read` 里的协程按满额预算挂住（默认 30s，推理请求还会按倍数放宽），直到预算耗尽才回头发现请求早没了——白白占着上游并发额度，也让 499 的记账晚到最多一个预算周期。本轮给它加上 `ctx` 分支：取消即关闭上游 body、立刻返回 `context.Canceled`，由候选循环按客户端中止处理（`proxy_forward.go` 原有的 `ctx.Err()` / `errors.Is(err, context.Canceled)` 三处判断本就接得住，无需改判定）。新增 `TestPeekStreamStartStopsOnClientCancel`，**红检：去掉 ctx 分支后该测试整整等满 30s 并报 `first byte timeout after 30s`**。同时按事实收紧 v4.193.57 行的措辞。 |
 | v4.193.57 | **DeepSeek 原生缓存命中字段没人读，中转丢掉 `prompt_tokens_details` 时命中会被按普通输入计费**：DeepSeek 的 usage 里缓存命中是 `prompt_cache_hit_tokens`（是 `prompt_tokens` 的子集），很多 OpenAI 兼容中转只透传这两个字段、把 `prompt_tokens_details` 整个丢掉。`internal/usage` 只认 OpenAI 的 `prompt_tokens_details.cached_tokens`，于是命中量恒为 0，`BillingInputTokens()` 把整段 prompt 当普通输入，计价走的是普通输入单价而不是缓存单价。（口径更正：初查只看了少数几行 `cache_read_tokens=0` 就下了"命中恒为 0"的结论，30 小时全量统计是 4170 条里 3941 条本就有命中、229 条为 0（5.5%），所以这里修的是"结构上缺字段 + 中转丢 details 时的兜底"，不是"全站都算错"。）本轮在 `usagePayload` 增加 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（指针，用来区分「报了 0」和「没报」），OpenAI 明细字段仍优先，DeepSeek 字段作为回退；`prompt_tokens` 缺失时用 hits+misses 还原整段 prompt。新增 5 条测试（命中、纯 miss、明细优先、只有拆分、流式末帧），**红检：回退 `usage.go` 后 4 条立刻 FAIL**。 |

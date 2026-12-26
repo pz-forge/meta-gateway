@@ -1263,8 +1263,17 @@ func (s *RouteMemberStore) AutoDisableMember(id int64, reason string) (int, erro
 	n, err := res.RowsAffected()
 	return int(n), err
 }
+
+// AutoRecoverMember returns a probe-parked member to rotation. It must clear
+// every health field, not just the error text: a member can be parked while an
+// account-level cooldown is still running (parking leaves cooldown_until alone),
+// and selection skips any candidate whose cooldown has not expired — so leaving
+// it behind means the probe reports the member healthy and "enabled" while no
+// request is allowed to use it until the old window runs out. fail_count goes
+// too, so the next failure starts a fresh backoff cycle instead of escalating
+// from a stale counter. ChannelStore.RecoverAutoDisabled clears the same set.
 func (s *RouteMemberStore) AutoRecoverMember(id int64) (int, error) {
-	res, err := s.db.Exec(`UPDATE route_members SET enabled=1,auto_disabled=0,last_error='',updated_at=datetime('now')
+	res, err := s.db.Exec(`UPDATE route_members SET enabled=1,auto_disabled=0,last_error='',fail_count=0,cooldown_until=NULL,updated_at=datetime('now')
  WHERE id=? AND enabled=0 AND auto_disabled=1 AND manual_override=0
  AND route_id IN (SELECT id FROM routes WHERE enabled=1)`, id)
 	if err != nil {
